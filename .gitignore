@@ -11,6 +11,7 @@ backend/storage/framework/views/*
 backend/storage/logs/*
 backend/bootstrap/cache/*
 backend/vendor
+backend/.env
 backend/.env.*
 backend/!.env.example
 backend/.phpunit.result.cache
