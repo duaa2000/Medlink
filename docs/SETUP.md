@@ -27,8 +27,6 @@ The default values in `.env` are already configured to match the Docker services
 From the project root (not inside `backend/`):
 
 ```bash
-cd ..
-docker compose up -d --build
 ```
 
 This will:
