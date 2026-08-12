@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import '../OTP/otp_screen.dart';
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
@@ -10,7 +9,6 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   final TextEditingController nameController = TextEditingController();
   final TextEditingController phoneController = TextEditingController();
-  String? phoneError;
 
   @override
   void dispose() {
@@ -148,27 +146,16 @@ class _LoginScreenState extends State<LoginScreen> {
                         controller: phoneController,
                         keyboardType: TextInputType.phone,
                         textAlign: TextAlign.right,
-                        onChanged: (value) {
-                          if (phoneError != null) {
-                            final v = value.trim();
-                            final allDigits = v.isNotEmpty && v.codeUnits.every((c) => c >= 48 && c <= 57);
-                            if (allDigits && v.length == 10) {
-                              setState(() { phoneError = null; });
-                            }
-                          }
-                        },
-                        decoration: InputDecoration(
+                        decoration: const InputDecoration(
                           hintText:'مثال: 0999999999',
-                          hintStyle: const TextStyle(
+                          hintStyle: TextStyle(
 
                             color: Colors.grey,
                           ),
-                          prefixIcon: const Icon(
+                          prefixIcon: Icon(
                             Icons.phone_outlined,
                             color: Colors.grey,
                           ),
-                          errorText: phoneError,
-                          errorStyle: const TextStyle(color: Colors.red),
                           border: InputBorder.none,
                           filled: true,
                           fillColor: Colors.white,
@@ -185,38 +172,8 @@ class _LoginScreenState extends State<LoginScreen> {
                   height: 60,
                   child: ElevatedButton(
                     onPressed: () {
-                      final phone = phoneController.text.trim();
-                      if (nameController.text.trim().isEmpty || phone.isEmpty) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text(
-                              'يرجى إدخال الاسم ورقم الهاتف',
-                              textAlign: TextAlign.center,
-                            ),
-                          ),
-                        );
-                        return;
-                      }
-
-                      final v = phone;
-                      final allDigits = v.isNotEmpty && v.codeUnits.every((c) => c >= 48 && c <= 57);
-                      if (!(allDigits && v.length == 10)) {
-                        setState(() {
-                          phoneError = 'الرقم خاطئ';
-                        });
-                        return;
-                      }
-
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => OtpScreen(
-                            phoneNumber: phone,
-                          ),
-                        ),
-                      );
+                      // سنضيف هنا الانتقال للواجهة التالية
                     },
-
                     style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFF1E6262),
                       foregroundColor: Colors.white,
