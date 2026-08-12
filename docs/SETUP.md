@@ -66,7 +66,7 @@ To also seed sample data (optional, useful for testing):
 docker compose exec app php artisan db:seed
 ```
 
-## 7. Install and build frontend assets (for Filament)
+## 7. Install and build frontend assets (for Filament and the Blade dashboard)
 
 ```bash
 docker compose exec app npm install
@@ -75,12 +75,17 @@ docker compose exec app npm run build
 
 ## 8. Access the application
 
-| Service | URL | Notes |
+MedLink has three user types, each with its own login and access point:
+
+| Service | URL | Used by |
 |---|---|---|
-| Laravel app / API | http://localhost:8000 | Used by Flutter and Blade views |
-| Filament admin panel | http://localhost:8000/admin | Secretary dashboard |
+| Laravel app / API | http://localhost:8000 | Flutter app (clinic staff & patient), Blade views |
+| Filament admin panel | http://localhost:8000/admin | **System admin only** |
+| Clinic staff & patient web dashboard (Blade) | *not yet built — planned* | Clinic staff / patient, as a web alternative to the Flutter app |
 | phpMyAdmin | http://localhost:8080 | Database GUI (user: `medlink_user`, password: `medlink_pass`) |
 | MySQL (external tools) | `127.0.0.1:3306` | For MySQL Workbench or similar |
+
+> Note: `/admin` is the **System Admin** panel (Filament) only — it is not used by doctors, secretaries, or patients. Those user types authenticate through separate guards (`clinic_staff` / `patient`) and will get their own Blade routes once that dashboard is built; in the meantime they use the Flutter app.
 
 ## Common commands
 
@@ -103,7 +108,7 @@ docker compose exec app bash
 
 ## Running the Flutter app
 
-The Flutter app runs outside Docker, directly on your machine or emulator.
+The Flutter app runs outside Docker, directly on your machine or emulator. It is used by both clinic staff (doctor/secretary) and patients — the app determines which experience to show based on the authenticated guard (`clinic_staff` or `patient`).
 
 ```bash
 cd mobile
