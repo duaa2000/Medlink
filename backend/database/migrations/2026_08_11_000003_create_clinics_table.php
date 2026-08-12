@@ -25,6 +25,10 @@ return new class extends Migration
             $table->boolean('show_phone_to_patients')->default(true);
             $table->boolean('allow_patient_time_selection')->default(false);
             $table->boolean('daily_booking_enabled')->default(true);
+            $table->unsignedSmallInteger('standard_appointment_duration_minutes')->default(15);
+            $table->unsignedSmallInteger('advance_booking_window_days')->default(7);
+            $table->unsignedSmallInteger('daily_booking_opens_minutes_before')->nullable();
+            $table->unsignedSmallInteger('daily_booking_closes_minutes_before')->nullable();
             $table->enum('status', ['active', 'inactive'])->default('active');
             $table->timestamps();
             $table->softDeletes();

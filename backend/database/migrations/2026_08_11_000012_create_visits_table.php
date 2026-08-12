@@ -16,7 +16,6 @@ return new class extends Migration
             $table->foreignId('clinic_id')->constrained('clinics')->cascadeOnDelete()->cascadeOnUpdate();
             $table->unsignedBigInteger('session_visit_id');
             $table->unsignedBigInteger('clinic_patient_id');
-            $table->unsignedBigInteger('visit_type_id');
             $table->smallInteger('queue_number');
             $table->enum('status', ['booked', 'called', 'in_progress', 'completed', 'no_show', 'cancelled', 'deferred'])->default('booked');
             $table->dateTime('booked_at')->nullable();
@@ -28,8 +27,10 @@ return new class extends Migration
             $table->foreignId('booked_by_staff_id')->nullable()->constrained('clinic_staff')->nullOnDelete()->cascadeOnUpdate();
             $table->string('attendee_name', 255)->nullable();
             $table->enum('booking_channel', ['advance', 'daily'])->default('advance');
+            $table->boolean('is_over_capacity')->default(false);
             $table->timestamps();
             $table->softDeletes();
+            $table->boolean('is_active')->storedAs('IF(deleted_at IS NULL, 1, NULL)');
 
             $table->foreign(['clinic_id', 'session_visit_id'])
                 ->references(['clinic_id', 'id'])
@@ -49,13 +50,13 @@ return new class extends Migration
                 ->restrictOnDelete()
                 ->cascadeOnUpdate();
 
-            $table->unique(['session_visit_id', 'queue_number', 'deleted_at']);
-            $table->unique(['session_visit_id', 'clinic_patient_id', 'deleted_at']);
+            $table->unique(['session_visit_id', 'queue_number', 'is_active']);
+            $table->unique(['session_visit_id', 'clinic_patient_id', 'is_active']);
             $table->index(['session_visit_id', 'status', 'queue_number']);
             $table->index(['clinic_id', 'clinic_patient_id']);
             $table->index(['clinic_id', 'visit_type_id']);
             $table->index('booked_by_staff_id');
-            $table->index(['session_visit_id', 'booking_channel', 'deleted_at']);
+            $table->index(['session_visit_id', 'booking_channel', 'is_active']);
         });
     }
 

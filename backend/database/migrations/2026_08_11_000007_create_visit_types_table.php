@@ -16,7 +16,7 @@ return new class extends Migration
             $table->foreignId('clinic_id')->constrained('clinics')->cascadeOnDelete()->cascadeOnUpdate();
             $table->enum('name', ['new_visit', 'follow_up', 'consultation'])->default('consultation');
             $table->smallInteger('priority_weight')->default(0);
-            $table->smallInteger('expected_duration_minutes');
+            $table->unsignedSmallInteger('expected_duration_minutes');
             $table->boolean('is_visible')->default(true);
             $table->timestamps();
             $table->softDeletes();

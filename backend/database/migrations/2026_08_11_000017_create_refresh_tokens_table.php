@@ -21,7 +21,7 @@ return new class extends Migration
             $table->unsignedBigInteger('last_access_token_id')->nullable();
             $table->dateTime('expires_at');
             $table->dateTime('revoked_at')->nullable();
-            $table->timestamps();
+            $table->dateTime('created_at')->useCurrent();
 
             $table->foreign('last_access_token_id')
                 ->references('id')

@@ -20,11 +20,13 @@ return new class extends Migration
             $table->time('end_time');
             $table->smallInteger('max_patients')->nullable();
             $table->smallInteger('advance_booking_quota')->nullable();
+            $table->boolean('is_over_capacity')->default(false);
             $table->enum('status', ['open', 'paused', 'completed', 'cancelled'])->default('open');
             $table->timestamps();
             $table->softDeletes();
+            $table->boolean('is_active')->storedAs('IF(deleted_at IS NULL, 1, NULL)');
 
-            $table->unique(['clinic_id', 'session_date', 'start_time', 'deleted_at']);
+            $table->unique(['clinic_id', 'session_date', 'start_time', 'is_active']);
             $table->unique(['clinic_id', 'id']);
             $table->index(['clinic_id', 'session_date']);
             $table->index('schedule_template_id');

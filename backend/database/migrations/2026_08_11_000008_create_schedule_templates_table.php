@@ -19,8 +19,6 @@ return new class extends Migration
             $table->time('end_time');
             $table->smallInteger('max_patients')->nullable();
             $table->smallInteger('advance_booking_quota')->nullable();
-            $table->smallInteger('daily_booking_opens_minutes_before')->nullable();
-            $table->smallInteger('daily_booking_closes_minutes_before')->nullable();
             $table->timestamps();
             $table->softDeletes();
 
