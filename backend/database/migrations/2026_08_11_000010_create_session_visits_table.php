@@ -27,7 +27,6 @@ return new class extends Migration
             $table->boolean('is_active')->storedAs('IF(deleted_at IS NULL, 1, NULL)');
 
             $table->unique(['clinic_id', 'session_date', 'start_time', 'is_active']);
-            $table->unique(['clinic_id', 'id']);
             $table->index(['clinic_id', 'session_date']);
             $table->index('schedule_template_id');
         });

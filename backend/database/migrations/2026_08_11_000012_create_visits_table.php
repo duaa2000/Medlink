@@ -44,17 +44,10 @@ return new class extends Migration
                 ->restrictOnDelete()
                 ->cascadeOnUpdate();
 
-            $table->foreign(['clinic_id', 'visit_type_id'])
-                ->references(['clinic_id', 'id'])
-                ->on('visit_types')
-                ->restrictOnDelete()
-                ->cascadeOnUpdate();
-
             $table->unique(['session_visit_id', 'queue_number', 'is_active']);
             $table->unique(['session_visit_id', 'clinic_patient_id', 'is_active']);
             $table->index(['session_visit_id', 'status', 'queue_number']);
             $table->index(['clinic_id', 'clinic_patient_id']);
-            $table->index(['clinic_id', 'visit_type_id']);
             $table->index('booked_by_staff_id');
             $table->index(['session_visit_id', 'booking_channel', 'is_active']);
         });

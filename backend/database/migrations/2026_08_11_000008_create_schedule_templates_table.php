@@ -22,7 +22,6 @@ return new class extends Migration
             $table->timestamps();
             $table->softDeletes();
 
-            $table->unique(['clinic_id', 'id']);
             $table->index(['clinic_id', 'day_of_week']);
         });
     }
