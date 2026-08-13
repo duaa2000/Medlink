@@ -44,12 +44,12 @@ return new class extends Migration
                 ->restrictOnDelete()
                 ->cascadeOnUpdate();
 
-            $table->unique(['session_visit_id', 'queue_number', 'is_active']);
-            $table->unique(['session_visit_id', 'clinic_patient_id', 'is_active']);
-            $table->index(['session_visit_id', 'status', 'queue_number']);
+            $table->unique(['session_visit_id', 'queue_number', 'is_active'],'v_sv_qn_uq');
+            $table->unique(['session_visit_id', 'clinic_patient_id', 'is_active'],'v_sv_cp_uq');
+            $table->index(['session_visit_id', 'status', 'queue_number'], 'v_sv_st_qn_idx');
             $table->index(['clinic_id', 'clinic_patient_id']);
             $table->index('booked_by_staff_id');
-            $table->index(['session_visit_id', 'booking_channel', 'is_active']);
+            $table->index(['session_visit_id', 'booking_channel', 'is_active'], 'v_sv_bc_active_idx');
         });
     }
 

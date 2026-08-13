@@ -26,7 +26,8 @@ return new class extends Migration
             $table->softDeletes();
             $table->boolean('is_active')->storedAs('IF(deleted_at IS NULL, 1, NULL)');
 
-            $table->unique(['clinic_id', 'session_date', 'start_time', 'is_active']);
+            $table->unique(['clinic_id', 'session_date', 'start_time', 'is_active'],'sv_csac_uq');
+            $table->index(['clinic_id', 'id'], 'sv_clinic_id_id_idx');
             $table->index(['clinic_id', 'session_date']);
             $table->index('schedule_template_id');
         });

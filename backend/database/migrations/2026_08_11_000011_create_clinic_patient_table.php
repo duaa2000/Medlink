@@ -23,6 +23,7 @@ return new class extends Migration
             $table->boolean('is_active')->storedAs('IF(deleted_at IS NULL, 1, NULL)');
 
             $table->unique(['clinic_id', 'patient_id', 'is_active']);
+            $table->index(['clinic_id', 'id'], 'cp_clinic_id_id_idx');
             $table->index('patient_id');
         });
     }
