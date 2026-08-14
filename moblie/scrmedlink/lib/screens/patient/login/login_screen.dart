@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import '../OTP/otp_screen.dart';
+import 'package:get/get.dart';
+import '../../../controllers/auth_controller.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -12,6 +14,9 @@ class _LoginScreenState extends State<LoginScreen> {
   final TextEditingController nameController = TextEditingController();
   final TextEditingController phoneController = TextEditingController();
 
+  // 🟢 API: ربط شاشة Login مع AuthController
+  final AuthController authController = Get.put(AuthController());
+
   bool phoneError = false;
 
   @override
@@ -19,6 +24,69 @@ class _LoginScreenState extends State<LoginScreen> {
     nameController.dispose();
     phoneController.dispose();
     super.dispose();
+  }
+
+  // 🟢 API: دالة إرسال بيانات المريض إلى Backend
+  Future<void> _requestOtp() async {
+    final name = nameController.text.trim();
+    final phone = phoneController.text.trim();
+
+    // التحقق من الاسم ورقم الهاتف
+    if (name.isEmpty || phone.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'يرجى إدخال الاسم ورقم الهاتف',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+
+      return;
+    }
+
+    // التحقق من رقم الهاتف
+    if (phone.length != 10 || !phone.startsWith('09')) {
+      setState(() {
+        phoneError = true;
+      });
+
+      return;
+    }
+
+    // 🟢 API: إظهار Loading أثناء الاتصال بالـ Backend
+    // 🟢 API: إرسال بيانات المريض إلى Backend
+    final success = await authController.requestOtp(
+      phone: phone,
+      fullName: name,
+    );
+
+    if (!mounted) return;
+
+    if (success) {
+      // 🟢 API: إذا نجح إرسال OTP ننتقل إلى شاشة OTP
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => OtpScreen(
+            phoneNumber: phone,
+
+            // 🟢 API - إرسال اسم المريض إلى OTP
+            fullName: name,
+          ),
+        ),
+      );
+    } else {
+      // 🟢 API: إذا فشل الاتصال أو الـ API
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'تعذر إرسال رمز التحقق، حاول مرة أخرى',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
   }
 
   @override
@@ -215,43 +283,12 @@ class _LoginScreenState extends State<LoginScreen> {
                 SizedBox(
                   height: 60,
                   child: ElevatedButton(
-                    onPressed: () {
-                      if (nameController.text.trim().isEmpty ||
-                          phoneController.text.trim().isEmpty) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text(
-                              'يرجى إدخال الاسم ورقم الهاتف',
-                              textAlign: TextAlign.center,
-                            ),
-                          ),
-                        );
 
-                        return;
-                      }
+                    // 🟢 API:
+                    // بدل الانتقال المباشر إلى OTP،
+                    // أصبحنا نستدعي Backend أولاً.
+                    onPressed: _requestOtp,
 
-                      // التحقق من رقم الهاتف
-                      final phone = phoneController.text.trim();
-
-                      if (phone.length != 10 ||
-                          !phone.startsWith('09')) {
-                        setState(() {
-                          phoneError = true;
-                        });
-
-                        return;
-                      }
-
-                      // الرقم صحيح، الانتقال إلى شاشة OTP
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => OtpScreen(
-                            phoneNumber: phone,
-                          ),
-                        ),
-                      );
-                    },
                     style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFF1E6262),
                       foregroundColor: Colors.white,
@@ -260,11 +297,25 @@ class _LoginScreenState extends State<LoginScreen> {
                         borderRadius: BorderRadius.circular(35),
                       ),
                     ),
-                    child: const Text(
-                      'متابعة',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
+
+                    // 🟢 API:
+                    // تغيير نص الزر أثناء الاتصال بالـ Backend
+                    child: Obx(
+                          () => authController.isLoading.value
+                          ? const SizedBox(
+                        width: 25,
+                        height: 25,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                          : const Text(
+                        'متابعة',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
                     ),
                   ),

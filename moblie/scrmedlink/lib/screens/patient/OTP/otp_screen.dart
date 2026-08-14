@@ -391,13 +391,24 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:get/get.dart';
+
+// 🟢 API - إضافة جديدة
+import '../../../controllers/auth_controller.dart';
 
 class OtpScreen extends StatefulWidget {
   final String phoneNumber;
 
+  // 🟢 API - إضافة جديدة
+  // نحتاج الاسم عند إعادة إرسال OTP
+  final String fullName;
+
   const OtpScreen({
     super.key,
     required this.phoneNumber,
+
+    // 🟢 API - إضافة جديدة
+    required this.fullName,
   });
 
   @override
@@ -405,6 +416,12 @@ class OtpScreen extends StatefulWidget {
 }
 
 class _OtpScreenState extends State<OtpScreen> {
+
+  // 🟢 API - إضافة جديدة
+  // الاتصال بـ AuthController
+  final AuthController authController =
+  Get.put(AuthController());
+
   // =========================
   // خانات OTP - عددها 6
   // =========================
@@ -465,40 +482,69 @@ class _OtpScreenState extends State<OtpScreen> {
   // =========================
   // إعادة إرسال الرمز
   // =========================
-  void resendCode() {
+
+  // 🟢 API - تم تعديل الدالة لتصبح async
+  Future<void> resendCode() async {
     if (!isCodeExpired) {
       return;
     }
 
-    // مسح جميع الخانات
-    for (var controller in otpControllers) {
-      controller.clear();
-    }
-
-    // تشغيل العداد من جديد
-    startTimer();
-
-    // الانتقال لأول خانة
-    FocusScope.of(context).requestFocus(
-      focusNodes[0],
+    // 🟢 API
+    // إرسال طلب OTP جديد إلى Backend
+    final success = await authController.requestOtp(
+      phone: widget.phoneNumber,
+      fullName: widget.fullName,
     );
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'تم إعادة إرسال رمز التحقق',
-          textAlign: TextAlign.center,
+    // التأكد أن الشاشة ما زالت موجودة
+    if (!mounted) return;
+
+    if (success) {
+
+      // مسح جميع الخانات
+      for (var controller in otpControllers) {
+        controller.clear();
+      }
+
+      // تشغيل العداد من جديد
+      startTimer();
+
+      // الانتقال لأول خانة
+      FocusScope.of(context).requestFocus(
+        focusNodes[0],
+      );
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'تم إعادة إرسال رمز التحقق',
+            textAlign: TextAlign.center,
+          ),
         ),
-      ),
-    );
+      );
 
-    // لاحقًا نضع هنا كود إرسال OTP الحقيقي
+    } else {
+
+      // 🟢 API
+      // في حال فشل الاتصال بالـ Backend
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'تعذر إعادة إرسال رمز التحقق',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
   }
 
   // =========================
   // التحقق من الرمز
   // =========================
-  void verifyCode() {
+
+  // 🟢 API - تم تحويل الدالة إلى Future
+  Future<void> verifyCode() async {
+
     // إذا انتهت صلاحية الرمز
     if (isCodeExpired) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -535,21 +581,52 @@ class _OtpScreenState extends State<OtpScreen> {
     }
 
     // =========================
-    // التحقق الحقيقي لاحقًا
+    // 🟢 API
+    // إرسال OTP إلى Backend
     // =========================
-    print('OTP: $otp');
-    print('Phone: ${widget.phoneNumber}');
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'تم التحقق بنجاح',
-          textAlign: TextAlign.center,
-        ),
-      ),
+    final success = await authController.verifyOtp(
+      phone: widget.phoneNumber,
+      code: otp,
     );
 
-    // لاحقًا ننتقل إلى الواجهة التالية
+    // التأكد أن الشاشة ما زالت موجودة
+    if (!mounted) return;
+
+    // =========================
+    // نتيجة التحقق
+    // =========================
+
+    if (success) {
+
+      // 🟢 API
+      // تم التحقق والحصول على Token
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'تم التحقق بنجاح',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+
+      // 🟢 API
+      // هنا سنضيف الانتقال إلى Home Screen
+      // بعد تحديد اسم شاشة Home عندك.
+
+    } else {
+
+      // 🟢 API
+      // OTP غير صحيح أو حصل خطأ في Backend
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'رمز التحقق غير صحيح',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
   }
 
   // =========================
@@ -720,6 +797,7 @@ class _OtpScreenState extends State<OtpScreen> {
                                     ),
                                   ),
                                   onChanged: (value) {
+
                                     // الانتقال للخانة التالية
                                     if (value.isNotEmpty &&
                                         index < 5) {
