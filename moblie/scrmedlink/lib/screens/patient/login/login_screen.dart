@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../OTP/otp_screen.dart';
+
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
@@ -9,6 +11,8 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   final TextEditingController nameController = TextEditingController();
   final TextEditingController phoneController = TextEditingController();
+
+  bool phoneError = false;
 
   @override
   void dispose() {
@@ -31,7 +35,9 @@ class _LoginScreenState extends State<LoginScreen> {
               children: [
                 const SizedBox(height: 20),
 
+                // =========================
                 // العنوان
+                // =========================
                 const Text(
                   'مرحباً بك في MedLink',
                   textAlign: TextAlign.center,
@@ -44,7 +50,9 @@ class _LoginScreenState extends State<LoginScreen> {
 
                 const SizedBox(height: 8),
 
+                // =========================
                 // الوصف
+                // =========================
                 const Text(
                   'سجل دخولك للبدء في تنظيم مواعيدك الطبية بكل\nسهولة',
                   textAlign: TextAlign.center,
@@ -57,9 +65,11 @@ class _LoginScreenState extends State<LoginScreen> {
 
                 const SizedBox(height: 24),
 
+                // =========================
                 // صورة العيادة
+                // =========================
                 Container(
-                  height: 320,
+                  height: 220,
                   decoration: BoxDecoration(
                     border: Border.all(
                       color: const Color(0xFF1976D2),
@@ -78,7 +88,9 @@ class _LoginScreenState extends State<LoginScreen> {
 
                 const SizedBox(height: 28),
 
+                // =========================
                 // الاسم الكامل
+                // =========================
                 const Text(
                   'الاسم بالكامل',
                   textAlign: TextAlign.right,
@@ -91,27 +103,41 @@ class _LoginScreenState extends State<LoginScreen> {
 
                 const SizedBox(height: 8),
 
-                TextField(
-                  controller: nameController,
-                  textAlign: TextAlign.right,
-                  decoration: InputDecoration(
-                    hintText: 'ادخل اسمك الكامل',
-                    hintStyle: const TextStyle(
-                      color: Colors.grey,
+                // =========================
+                // حقل الاسم
+                // =========================
+                Container(
+                  height: 55,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF2F2F2),
+                    borderRadius: BorderRadius.circular(35),
+                  ),
+                  child: TextField(
+                    controller: nameController,
+                    textAlign: TextAlign.right,
+                    decoration: const InputDecoration(
+                      hintText: 'ادخل اسمك الكامل',
+                      hintStyle: TextStyle(
+                        color: Colors.grey,
+                      ),
+                      prefixIcon: Icon(
+                        Icons.person_outline,
+                        color: Colors.grey,
+                      ),
+                      border: InputBorder.none,
+                      contentPadding: EdgeInsets.symmetric(
+                        vertical: 16,
+                        horizontal: 12,
+                      ),
                     ),
-                    prefixIcon: const Icon(
-                      Icons.person_outline,
-                      color: Colors.grey,
-                    ),
-                    border: InputBorder.none,
-                    filled: true,
-                    fillColor: Colors.white,
                   ),
                 ),
 
                 const SizedBox(height: 20),
 
+                // =========================
                 // رقم الهاتف
+                // =========================
                 const Text(
                   'رقم الهاتف',
                   textAlign: TextAlign.right,
@@ -124,55 +150,107 @@ class _LoginScreenState extends State<LoginScreen> {
 
                 const SizedBox(height: 8),
 
-                Row(
-                  children: [
-                    // رمز الدولة
-                    const SizedBox(
-                      width: 65,
-                      child: Text(
-                        '+963',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 16,
-                          color: Colors.black87,
-                        ),
+                // =========================
+                // حقل رقم الهاتف
+                // =========================
+                Container(
+                  height: 55,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF2F2F2),
+                    borderRadius: BorderRadius.circular(35),
+                  ),
+                  child: TextField(
+                    controller: phoneController,
+                    keyboardType: TextInputType.phone,
+                    textAlign: TextAlign.right,
+                    onChanged: (value) {
+                      if (phoneError) {
+                        setState(() {
+                          phoneError = false;
+                        });
+                      }
+                    },
+                    decoration: const InputDecoration(
+                      hintText: 'مثال: 0999999999',
+                      hintStyle: TextStyle(
+                        color: Colors.grey,
+                      ),
+                      prefixIcon: Icon(
+                        Icons.phone_outlined,
+                        color: Colors.grey,
+                      ),
+                      border: InputBorder.none,
+                      contentPadding: EdgeInsets.symmetric(
+                        vertical: 16,
+                        horizontal: 12,
                       ),
                     ),
-
-                    const SizedBox(width: 8),
-
-                    Expanded(
-                      child: TextField(
-                        controller: phoneController,
-                        keyboardType: TextInputType.phone,
-                        textAlign: TextAlign.right,
-                        decoration: const InputDecoration(
-                          hintText:'مثال: 0999999999',
-                          hintStyle: TextStyle(
-
-                            color: Colors.grey,
-                          ),
-                          prefixIcon: Icon(
-                            Icons.phone_outlined,
-                            color: Colors.grey,
-                          ),
-                          border: InputBorder.none,
-                          filled: true,
-                          fillColor: Colors.white,
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
+
+                // =========================
+                // رسالة خطأ رقم الهاتف
+                // =========================
+                if (phoneError)
+                  const Padding(
+                    padding: EdgeInsets.only(
+                      top: 8,
+                      right: 12,
+                    ),
+                    child: Text(
+                      'الرقم خاطئ',
+                      textAlign: TextAlign.right,
+                      style: TextStyle(
+                        color: Colors.red,
+                        fontSize: 14,
+                      ),
+                    ),
+                  ),
 
                 const SizedBox(height: 35),
 
+                // =========================
                 // زر متابعة
+                // =========================
                 SizedBox(
                   height: 60,
                   child: ElevatedButton(
                     onPressed: () {
-                      // سنضيف هنا الانتقال للواجهة التالية
+                      if (nameController.text.trim().isEmpty ||
+                          phoneController.text.trim().isEmpty) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'يرجى إدخال الاسم ورقم الهاتف',
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                        );
+
+                        return;
+                      }
+
+                      // التحقق من رقم الهاتف
+                      final phone = phoneController.text.trim();
+
+                      if (phone.length != 10 ||
+                          !phone.startsWith('09')) {
+                        setState(() {
+                          phoneError = true;
+                        });
+
+                        return;
+                      }
+
+                      // الرقم صحيح، الانتقال إلى شاشة OTP
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => OtpScreen(
+                            phoneNumber: phone,
+                          ),
+                        ),
+                      );
                     },
                     style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFF1E6262),
@@ -182,19 +260,12 @@ class _LoginScreenState extends State<LoginScreen> {
                         borderRadius: BorderRadius.circular(35),
                       ),
                     ),
-                    child: const Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(
-                          'متابعة',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        SizedBox(width: 8),
-                        Icon(Icons.arrow_back),
-                      ],
+                    child: const Text(
+                      'متابعة',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                 ),
