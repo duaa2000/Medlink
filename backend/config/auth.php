@@ -40,7 +40,34 @@ return [
     'guards' => [
         'web' => [
             'driver' => 'session',
-            'provider' => 'users',
+            'provider' => 'users',        // Admin - Filament
+        ],
+        'patient_web' => [
+            'driver' => 'session',
+            'provider' => 'patients',     // Patient web dashboard
+        ],
+        'staff' => [
+            'driver' => 'sanctum',
+            'provider' => 'staff',        // Doctor/Secretary - آلية الدخول لسه TBD
+        ],
+        'patient' => [
+            'driver' => 'sanctum',
+            'provider' => 'patients',     // Flutter API
+        ],
+    ],
+
+    'providers' => [
+        'users' => [
+            'driver' => 'eloquent',
+            'model' => App\Models\User::class,
+        ],
+        'staff' => [
+            'driver' => 'eloquent',
+            'model' => App\Models\ClinicStaff::class, 
+        ],
+        'patients' => [
+            'driver' => 'eloquent',
+            'model' => App\Models\Patient::class,
         ],
     ],
 
@@ -60,18 +87,6 @@ return [
     | Supported: "database", "eloquent"
     |
     */
-
-    'providers' => [
-        'users' => [
-            'driver' => 'eloquent',
-            'model' => env('AUTH_MODEL', User::class),
-        ],
-
-        // 'users' => [
-        //     'driver' => 'database',
-        //     'table' => 'users',
-        // ],
-    ],
 
     /*
     |--------------------------------------------------------------------------

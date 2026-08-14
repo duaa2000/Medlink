@@ -19,6 +19,7 @@ class OtpCode extends Model
     protected function casts(): array
     {
         return [
+            'created_at' => 'datetime',
             'expires_at' => 'datetime',
             'verified_at' => 'datetime',
             'attempts' => 'integer',
