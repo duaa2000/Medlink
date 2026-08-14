@@ -1,0 +1,77 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\SoftDeletes;
+
+#[Fillable([
+    'clinic_id',
+    'session_visit_id',
+    'clinic_patient_id',
+    'queue_number',
+    'status',
+    'booked_at',
+    'called_at',
+    'checked_in_at',
+    'started_at',
+    'ended_at',
+    'cancellation_reason',
+    'booked_by_staff_id',
+    'attendee_name',
+    'booking_channel',
+    'is_over_capacity',
+])]
+class Visit extends Model
+{
+    use HasFactory, SoftDeletes;
+
+    protected function casts(): array
+    {
+        return [
+            'booked_at' => 'datetime',
+            'called_at' => 'datetime',
+            'checked_in_at' => 'datetime',
+            'started_at' => 'datetime',
+            'ended_at' => 'datetime',
+            'is_over_capacity' => 'boolean',
+            'queue_number' => 'integer',
+            'is_active' => 'boolean',
+            'deleted_at' => 'datetime',
+        ];
+    }
+
+    public function clinic(): BelongsTo
+    {
+        return $this->belongsTo(Clinic::class);
+    }
+
+    public function sessionVisit(): BelongsTo
+    {
+        return $this->belongsTo(SessionVisit::class);
+    }
+
+    public function clinicPatient(): BelongsTo
+    {
+        return $this->belongsTo(ClinicPatient::class);
+    }
+
+    public function bookedByStaff(): BelongsTo
+    {
+        return $this->belongsTo(ClinicStaff::class, 'booked_by_staff_id');
+    }
+
+    public function adjustmentAffectedVisits(): HasMany
+    {
+        return $this->hasMany(AdjustmentAffectedVisit::class);
+    }
+
+    public function notifications(): HasMany
+    {
+        return $this->hasMany(Notification::class);
+    }
+}

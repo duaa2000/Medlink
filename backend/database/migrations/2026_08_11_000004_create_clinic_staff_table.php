@@ -22,8 +22,9 @@ return new class extends Migration
             $table->enum('status', ['active', 'inactive'])->default('active');
             $table->timestamps();
             $table->softDeletes();
+            $table->boolean('is_active')->storedAs('IF(deleted_at IS NULL, 1, NULL)');
 
-            $table->unique(['clinic_id', 'phone', 'deleted_at']);
+            $table->unique(['clinic_id', 'phone', 'is_active']);
             $table->index('clinic_id');
             $table->index('doctor_id');
         });

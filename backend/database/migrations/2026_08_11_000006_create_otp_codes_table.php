@@ -20,7 +20,7 @@ return new class extends Migration
             $table->smallInteger('attempts')->default(0);
             $table->smallInteger('max_attempts')->default(5);
             $table->dateTime('verified_at')->nullable();
-            $table->timestamps();
+            $table->dateTime('created_at')->useCurrent();
 
             $table->index(['patient_id', 'created_at']);
         });
