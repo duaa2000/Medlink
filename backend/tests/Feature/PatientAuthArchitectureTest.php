@@ -107,4 +107,96 @@ class PatientAuthArchitectureTest extends TestCase
         $this->assertTrue(Auth::guard('patient_web')->check());
         $this->assertSame($patient->id, Auth::guard('patient_web')->id());
     }
+
+    public function test_patient_otp_verification_returns_access_and_refresh_tokens_and_persists_hash(): void
+    {
+        $patient = Patient::factory()->create([
+            'phone' => '+966500000004',
+            'phone_verified_at' => null,
+        ]);
+
+        OtpCode::query()->create([
+            'patient_id' => $patient->id,
+            'code_hash' => bcrypt('222222'),
+            'purpose' => 'login',
+            'expires_at' => now()->addMinutes(5),
+            'attempts' => 0,
+            'max_attempts' => 5,
+        ]);
+
+        $response = $this->postJson('/api/patient/auth/verify-otp', [
+            'phone' => '+966500000004',
+            'code' => '222222',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonStructure([
+                'message',
+                'token_type',
+                'access_token',
+                'refresh_token',
+                'expires_in',
+                'refresh_expires_in',
+                'patient',
+            ])
+            ->assertJsonPath('token_type', 'Bearer');
+
+        $this->assertNotNull($response->json('access_token'));
+        $this->assertNotNull($response->json('refresh_token'));
+        $this->assertDatabaseHas('refresh_tokens', ['tokenable_type' => Patient::class, 'tokenable_id' => $patient->id]);
+
+        $record = \App\Models\RefreshToken::query()->where('tokenable_id', $patient->id)->firstOrFail();
+        $this->assertNotSame($response->json('refresh_token'), $record->token_hash);
+        $this->assertSame(hash('sha256', $response->json('refresh_token')), $record->token_hash);
+    }
+
+    public function test_refresh_endpoint_rotates_tokens_and_revokes_previous_refresh(): void
+    {
+        $patient = Patient::factory()->create([
+            'phone' => '+966500000005',
+            'phone_verified_at' => now(),
+        ]);
+
+        $service = app(\App\Services\Auth\ApiTokenService::class);
+        $pair = $service->issueFor($patient, 'flutter-test', '127.0.0.1', ['*']);
+
+        $response = $this->postJson('/api/auth/refresh', ['refresh_token' => $pair->refreshToken]);
+
+        $response->assertOk()
+            ->assertJsonStructure([
+                'message',
+                'token_type',
+                'access_token',
+                'refresh_token',
+                'expires_in',
+                'refresh_expires_in',
+            ]);
+
+        $oldRecord = \App\Models\RefreshToken::query()->where('token_hash', hash('sha256', $pair->refreshToken))->first();
+        $this->assertNotNull($oldRecord);
+        $this->assertNotNull($oldRecord->revoked_at);
+        $this->assertNotSame($pair->refreshToken, $response->json('refresh_token'));
+
+        $newRecord = \App\Models\RefreshToken::query()->where('tokenable_id', $patient->id)->latest('id')->first();
+        $this->assertNotNull($newRecord);
+        $this->assertNotSame(hash('sha256', $pair->refreshToken), $newRecord->token_hash);
+    }
+
+    public function test_logout_revokes_current_access_and_refresh_tokens(): void
+    {
+        $patient = Patient::factory()->create([
+            'phone' => '+966500000006',
+            'phone_verified_at' => now(),
+        ]);
+
+        $service = app(\App\Services\Auth\ApiTokenService::class);
+        $tokenPair = $service->issueFor($patient, 'flutter-logout', '127.0.0.1', ['*']);
+
+        $response = $this->withHeader('Authorization', 'Bearer '.$tokenPair->accessToken)
+            ->postJson('/api/auth/logout');
+
+        $response->assertOk();
+        $this->assertDatabaseHas('refresh_tokens', ['tokenable_type' => Patient::class, 'tokenable_id' => $patient->id]);
+        $this->assertNotNull(\App\Models\RefreshToken::query()->where('tokenable_id', $patient->id)->first()->revoked_at);
+    }
 }
