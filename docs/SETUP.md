@@ -21,6 +21,11 @@ docker compose exec app composer install
 docker compose exec app php -r "file_exists('.env') || copy('.env.example', '.env');"
 docker compose exec app php artisan key:generate
 
+
+#تثبيت Filament
+docker compose exec app composer require filament/filament:"^5.0" -W
+
+
 # تشغيل المهاجرات (قاعدة بيانات)
 docker compose exec app php artisan migrate --force
 

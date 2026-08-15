@@ -4,13 +4,18 @@ FROM php:8.3-fpm
 RUN apt-get update && apt-get install -y \
     git \
     curl \
-    zip \
     unzip \
+    zip \
     libzip-dev \
     libpng-dev \
+    libjpeg62-turbo-dev \
+    libfreetype6-dev \
+    libwebp-dev \
+    libicu-dev \
     libonig-dev \
     libcurl4-openssl-dev \
     gnupg \
+    ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 # تثبيت Node.js (مطلوب لبناء أصول Filament: Tailwind, Alpine.js)
@@ -27,6 +32,7 @@ RUN docker-php-ext-install \
     pcntl \
     gd \
     curl \
+    intl \
     opcache
 
 # Redis (عبر PECL)
