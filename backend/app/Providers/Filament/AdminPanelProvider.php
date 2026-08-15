@@ -2,6 +2,7 @@
 
 namespace App\Providers\Filament;
 
+use Filament\FontProviders\LocalFontProvider;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
 use Filament\Http\Middleware\DisableBladeIconComponents;
@@ -28,9 +29,15 @@ class AdminPanelProvider extends PanelProvider
             ->id('admin')
             ->path('admin')
             ->login()
+            ->brandName('MedLink')
+            ->brandLogo(asset('images/brands/MedLink.png'))
+            ->brandLogoHeight('2.5rem')
+            ->favicon(asset('images/brands/MedLink.png'))
+            ->font('Tajawal', provider: LocalFontProvider::class)
             ->colors([
-                'primary' => Color::Amber,
+                'primary' => Color::hex('#399391'),
             ])
+            ->viteTheme('resources/css/filament/admin/theme.css')
             ->discoverResources(in: app_path('Filament/Resources'), for: 'App\Filament\Resources')
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([
