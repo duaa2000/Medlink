@@ -1,0 +1,34 @@
+{
+  "version": 1.1,
+  "properties": [],
+  "atDirectives": [
+    {
+      "name": "theme",
+      "description": "Define design tokens for Tailwind CSS v4."
+    },
+    {
+      "name": "source",
+      "description": "Tailwind CSS v4 source directive used to scan files for classes."
+    },
+    {
+      "name": "utility",
+      "description": "Tailwind CSS v4 utility directive."
+    },
+    {
+      "name": "layer",
+      "description": "Tailwind CSS v4 layer directive."
+    },
+    {
+      "name": "variant",
+      "description": "Tailwind CSS v4 variant directive."
+    },
+    {
+      "name": "apply",
+      "description": "Tailwind CSS v4 apply directive."
+    },
+    {
+      "name": "import",
+      "description": "CSS import rule."
+    }
+  ]
+}
