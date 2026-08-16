@@ -40,19 +40,22 @@ return [
     'guards' => [
         'web' => [
             'driver' => 'session',
-            'provider' => 'users',        // Admin - Filament
+            'provider' => 'users',
         ],
+
         'patient_web' => [
             'driver' => 'session',
-            'provider' => 'patients',     // Patient web dashboard
+            'provider' => 'patients',
         ],
+
         'staff' => [
             'driver' => 'sanctum',
-            'provider' => 'staff',        // Doctor/Secretary - آلية الدخول لسه TBD
+            'provider' => 'staff',
         ],
+
         'patient' => [
             'driver' => 'sanctum',
-            'provider' => 'patients',     // Flutter API
+            'provider' => 'patients',
         ],
     ],
 
@@ -61,10 +64,12 @@ return [
             'driver' => 'eloquent',
             'model' => App\Models\User::class,
         ],
+
         'staff' => [
             'driver' => 'eloquent',
-            'model' => App\Models\ClinicStaff::class, 
+            'model' => App\Models\ClinicStaff::class,
         ],
+
         'patients' => [
             'driver' => 'eloquent',
             'model' => App\Models\Patient::class,

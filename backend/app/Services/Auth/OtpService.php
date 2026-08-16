@@ -4,6 +4,7 @@ namespace App\Services\Auth;
 
 use App\Models\OtpCode;
 use App\Models\Patient;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
@@ -17,61 +18,65 @@ class OtpService
 
     public function generate(Patient $patient): string
     {
-        $this->assertNotThrottled($patient);
+        return DB::transaction(function () use ($patient) {
+            $this->assertNotThrottled($patient);
 
-        OtpCode::where('patient_id', $patient->id)
-            ->whereNull('verified_at')
-            ->update(['expires_at' => now()]);
+            OtpCode::where('patient_id', $patient->id)
+                ->whereNull('verified_at')
+                ->update(['expires_at' => now()]);
 
-        $code = (string) random_int(100000, 999999);
+            $code = (string) random_int(100000, 999999);
 
-        OtpCode::create([
-            'patient_id' => $patient->id,
-            'code_hash' => Hash::make($code),
-            'purpose' => self::PURPOSE_LOGIN,
-            'expires_at' => now()->addMinutes(self::EXPIRY_MINUTES),
-            'attempts' => 0,
-            'max_attempts' => self::MAX_ATTEMPTS,
-        ]);
+            OtpCode::create([
+                'patient_id' => $patient->id,
+                'code_hash' => Hash::make($code),
+                'purpose' => self::PURPOSE_LOGIN,
+                'expires_at' => now()->addMinutes(self::EXPIRY_MINUTES),
+                'attempts' => 0,
+                'max_attempts' => self::MAX_ATTEMPTS,
+            ]);
 
-        $this->deliverTemporarily($patient->phone, $code);
+            $this->deliverTemporarily($patient->phone, $code);
 
-        return $code;
+            return $code;
+        });
     }
 
     public function verify(Patient $patient, string $code): void
     {
-        $otp = OtpCode::where('patient_id', $patient->id)
-            ->whereNull('verified_at')
-            ->latest('id')
-            ->first();
+        DB::transaction(function () use ($patient, $code) {
+            $otp = OtpCode::where('patient_id', $patient->id)
+                ->whereNull('verified_at')
+                ->latest('id')
+                ->first();
 
-        if (! $otp) {
-            throw ValidationException::withMessages([
-                'code' => 'لا يوجد رمز تحقق فعال. الرجاء طلب رمز جديد.',
-            ]);
-        }
+            if (! $otp) {
+                throw ValidationException::withMessages([
+                    'code' => 'لا يوجد رمز تحقق فعال. الرجاء طلب رمز جديد.',
+                ]);
+            }
 
-        if ($otp->expires_at->isPast()) {
-            throw ValidationException::withMessages([
-                'code' => 'انتهت صلاحية الرمز. الرجاء طلب رمز جديد.',
-            ]);
-        }
+            if ($otp->expires_at->isPast()) {
+                throw ValidationException::withMessages([
+                    'code' => 'انتهت صلاحية الرمز. الرجاء طلب رمز جديد.',
+                ]);
+            }
 
-        if ($otp->attempts >= $otp->max_attempts) {
-            throw ValidationException::withMessages([
-                'code' => 'تم تجاوز عدد المحاولات المسموحة. الرجاء طلب رمز جديد.',
-            ]);
-        }
+            if ($otp->attempts >= $otp->max_attempts) {
+                throw ValidationException::withMessages([
+                    'code' => 'تم تجاوز عدد المحاولات المسموحة. الرجاء طلب رمز جديد.',
+                ]);
+            }
 
-        if (! Hash::check($code, $otp->code_hash)) {
-            $otp->increment('attempts');
-            throw ValidationException::withMessages([
-                'code' => 'الرمز غير صحيح.',
-            ]);
-        }
+            if (! Hash::check($code, $otp->code_hash)) {
+                $otp->increment('attempts');
+                throw ValidationException::withMessages([
+                    'code' => 'الرمز غير صحيح.',
+                ]);
+            }
 
-        $otp->update(['verified_at' => now()]);
+            $otp->update(['verified_at' => now()]);
+        });
     }
 
     private function assertNotThrottled(Patient $patient): void
