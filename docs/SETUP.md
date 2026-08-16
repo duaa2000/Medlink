@@ -15,7 +15,6 @@ docker compose up -d --build
 
 ```bash
 # تثبيت تبعيات PHP
-docker compose exec app composer install
 
 # توليد ملف .env والمفتاح (إذا لم يكن موجوداً)
 docker compose exec app php -r "file_exists('.env') || copy('.env.example', '.env');"

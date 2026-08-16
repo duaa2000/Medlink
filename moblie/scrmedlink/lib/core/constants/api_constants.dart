@@ -13,8 +13,9 @@ class ApiConstants {
       '$baseUrl/patient/auth/verify-otp';
 }*/
 class ApiConstants {
-  static const String baseUrl = 'http://192.168.1.109:8000/api';
-
+  //static const String baseUrl = 'http://192.168.1.109:8000/api';
+  ///const String baseUrl = 'http://192.168.1.45:8000/api';
+  static const String baseUrl = 'http://192.168.1.45:8000/api';
   static const String patientMe =
       '$baseUrl/patient/me';
 
