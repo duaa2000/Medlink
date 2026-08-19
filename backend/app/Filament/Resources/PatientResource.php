@@ -7,7 +7,6 @@ use App\Models\Patient;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
-use Filament\Forms\Components\Toggle;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
@@ -37,7 +36,10 @@ class PatientResource extends Resource
                 Select::make('governorate_id')
                     ->relationship('governorate', 'name')
                     ->nullable(),
-                Toggle::make('is_active')->default(true)->required(),
+                // No editable "active" input here: `is_active` is a MySQL stored
+                // generated column (IF(deleted_at IS NULL, 1, NULL)), not a real
+                // status field, and `patients` has no separate status column.
+                // Deactivating a patient record is a soft-delete, not a toggle.
             ]);
     }
 

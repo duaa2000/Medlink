@@ -10,6 +10,8 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 #[Fillable([
+    'doctor_id',
+    'governorate_id',
     'address_text',
     'latitude',
     'longitude',
@@ -24,6 +26,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
     'advance_booking_window_days',
     'daily_booking_opens_minutes_before',
     'daily_booking_closes_minutes_before',
+    'status',
 ])]
 class Clinic extends Model
 {

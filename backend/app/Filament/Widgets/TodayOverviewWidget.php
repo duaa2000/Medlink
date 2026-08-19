@@ -9,11 +9,20 @@ use Filament\Widgets\StatsOverviewWidget\Stat;
 
 class TodayOverviewWidget extends StatsOverviewWidget
 {
+    /**
+     * Visit statuses that do not count as an "Active Appointment" per the
+     * approved Booking Policy (docs/MedLink_Booking_Policy.docx, §2):
+     * "an appointment that is not cancelled or deleted". Soft-deleted visits
+     * are already excluded automatically by the model's SoftDeletes scope.
+     */
+    private const INACTIVE_VISIT_STATUSES = ['cancelled'];
+
     protected function getStats(): array
     {
         $bookedToday = Visit::query()
             ->whereNotNull('booked_at')
             ->whereDate('booked_at', today())
+            ->whereNotIn('status', self::INACTIVE_VISIT_STATUSES)
             ->count();
 
         $advanceToday = Visit::query()
@@ -32,7 +41,7 @@ class TodayOverviewWidget extends StatsOverviewWidget
 
         return [
             Stat::make('Active Appointments Today', $bookedToday)
-                ->description('Bookings created today')
+                ->description('Bookings created today, excluding cancelled')
                 ->descriptionIcon('heroicon-o-calendar-days', IconPosition::Before)
                 ->color('primary'),
             Stat::make('Advance Bookings Today', $advanceToday)

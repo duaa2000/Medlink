@@ -29,6 +29,7 @@ class Dashboard extends BaseDashboard
     public function getWidgets(): array
     {
         return [
+            QuickActionsWidget::class,
             AdminOverviewWidget::class,
             TodayOverviewWidget::class,
             BookingChannelChart::class,
@@ -36,7 +37,6 @@ class Dashboard extends BaseDashboard
             TodaySessionsTableWidget::class,
             RecentBookingsTableWidget::class,
             NeedsAttentionWidget::class,
-            QuickActionsWidget::class,
         ];
     }
 }

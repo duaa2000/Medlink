@@ -44,8 +44,30 @@ docker compose exec app sh -c "chown -R www-data:www-data storage bootstrap/cach
 - على Windows مع bind mounts قد لا تنطبق أوامر `chown` كما على لينكس؛ `chmod 0777` هو حل مناسب للتطوير المحلي لكن لا تستخدمه في الإنتاج.
 - تجنّب تشغيل `migrate --force` أو إعطاء `0777` في بيئات الإنتاج دون مراجعة ونسخ احتياطي للبيانات.
 
+3) تجهيز قاعدة بيانات الاختبارات (PHPUnit)
+
+اختبارات PHPUnit (انظر `backend/phpunit.xml`) تعمل على قاعدة بيانات منفصلة تماماً عن قاعدة التشغيل، باسم `medlink_test`. هذه القاعدة **لا يوفّرها** `docker-compose.yaml` تلقائياً — يجب إنشاؤها مرة واحدة (أو بعد أي إعادة تعيين لبيانات الحاوية) عبر السكربت التالي:
+
+```bash
+# على Windows (PowerShell)
+pwsh scripts/provision-test-database.ps1
+
+# على Linux/macOS
+./scripts/provision-test-database.sh
+```
+
+هذا السكربت:
+- يشغّل حاويات Docker إذا لم تكن تعمل (آمن التكرار إن كانت تعمل أصلاً).
+- ينشئ قاعدة `medlink_test` والمستخدم المخصص لها فقط إذا لم يكونا موجودين (idempotent).
+- **لا يمسّ قاعدة `medlink` إطلاقاً** ولا ينفّذ عليها أي `migrate:fresh` أو حذف.
+- يتحقّق في النهاية أن قاعدة التشغيل (`medlink`) وقاعدة الاختبار (`medlink_test`) منفصلتان، ولا يطبع أي كلمة مرور.
+
+بعد تشغيله، يمكن تنفيذ الاختبارات:
+
+```bash
+docker compose exec app php artisan test
+```
+
 الوصول
 - التطبيق / API: http://localhost:8000
-- phpMyAdmin: http://localhost:8080 (user: `medlink_user`, pass: `medlink_pass`)
 
-إذا أردت، أستطيع لاحقاً إضافة سكربت `Makefile` أو `scripts/setup.sh` لتجميع هذه الأوامر وإعادة استخدامها بسهولة.

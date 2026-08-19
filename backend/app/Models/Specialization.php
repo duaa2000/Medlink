@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
-#[Fillable(['name'])]
+#[Fillable(['name', 'is_active'])]
 class Specialization extends Model
 {
     use HasFactory, SoftDeletes;

@@ -11,7 +11,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Laravel\Sanctum\HasApiTokens;
 
-#[Fillable(['full_name', 'phone'])]
+#[Fillable(['clinic_id', 'doctor_id', 'role', 'full_name', 'phone', 'password', 'status', 'is_active'])]
 #[Hidden(['password'])]
 class ClinicStaff extends Authenticatable
 {

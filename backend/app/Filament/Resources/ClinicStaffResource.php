@@ -3,15 +3,18 @@
 namespace App\Filament\Resources;
 
 use App\Filament\Resources\ClinicStaffResource\Pages;
+use App\Models\Clinic;
 use App\Models\ClinicStaff;
+use Filament\Actions\EditAction;
+use Filament\Actions\ViewAction;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
-use Filament\Forms\Components\Toggle;
+use Filament\Infolists\Components\TextEntry;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
-use Filament\Tables\Columns\IconColumn;
+use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 
 class ClinicStaffResource extends Resource
@@ -20,26 +23,99 @@ class ClinicStaffResource extends Resource
 
     protected static string | \BackedEnum | null $navigationIcon = Heroicon::OutlinedUserCircle;
 
+    /**
+     * The fields common to every Clinic Staff form, regardless of how the
+     * clinic context is supplied (relation manager vs. standalone create).
+     *
+     * @return array<int, \Filament\Schemas\Components\Component>
+     */
+    public static function staffFieldComponents(bool $passwordRequired = true): array
+    {
+        return [
+            Select::make('role')
+                ->options([
+                    'doctor' => 'Doctor',
+                    'secretary' => 'Secretary',
+                ])
+                ->required(),
+            TextInput::make('full_name')->required()->maxLength(150),
+            TextInput::make('phone')->required()->tel()->maxLength(20),
+            TextInput::make('password')
+                ->password()
+                ->required($passwordRequired)
+                ->confirmed()
+                ->maxLength(255)
+                ->helperText($passwordRequired ? null : 'Leave blank to keep the current password.'),
+            TextInput::make('password_confirmation')
+                ->password()
+                ->label('Confirm Password')
+                ->required($passwordRequired)
+                ->maxLength(255),
+            Select::make('status')
+                ->options([
+                    'active' => 'Active',
+                    'inactive' => 'Inactive',
+                ])
+                ->default('active')
+                ->required(),
+        ];
+    }
+
+    /**
+     * A searchable clinic picker for the standalone create form, labelled
+     * with real fields only (clinic address + doctor name — Clinic has no
+     * dedicated "name" column).
+     */
+    public static function clinicSelectComponent(): Select
+    {
+        return Select::make('clinic_id')
+            ->label('Clinic')
+            ->relationship(
+                name: 'clinic',
+                titleAttribute: 'address_text',
+                modifyQueryUsing: fn ($query) => $query->with('doctor'),
+            )
+            ->getOptionLabelFromRecordUsing(
+                fn (Clinic $record) => ($record->address_text ?: 'Clinic #' . $record->id)
+                    . ' — Dr. ' . ($record->doctor?->full_name ?? 'Unassigned')
+            )
+            ->searchable(['address_text'])
+            ->preload()
+            ->required();
+    }
+
+    /**
+     * Server-side clinic/doctor assignment shared by the standalone Create
+     * page and the ClinicStaffRelationManager, so the two creation paths
+     * cannot drift. $clinic is always resolved from a real, freshly-fetched
+     * record — never trusted directly from client input.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    public static function applyClinicContext(array $data, Clinic $clinic): array
+    {
+        $data['clinic_id'] = $clinic->id;
+        $data['doctor_id'] = $clinic->doctor_id;
+
+        return $data;
+    }
+
     public static function form(Schema $schema): Schema
+    {
+        return $schema->components(static::staffFieldComponents());
+    }
+
+    public static function infolist(Schema $schema): Schema
     {
         return $schema
             ->components([
-                Select::make('clinic_id')
-                    ->relationship('clinic', 'address_text')
-                    ->required(),
-                Select::make('doctor_id')
-                    ->relationship('doctor', 'full_name')
-                    ->required(),
-                Select::make('role')
-                    ->options([
-                        'doctor' => 'Doctor',
-                        'secretary' => 'Secretary',
-                    ])
-                    ->required(),
-                TextInput::make('full_name')->required()->maxLength(150),
-                TextInput::make('phone')->required()->tel()->maxLength(20),
-                TextInput::make('password')->password()->required()->maxLength(255),
-                Toggle::make('is_active')->default(true)->required(),
+                TextEntry::make('full_name'),
+                TextEntry::make('phone'),
+                TextEntry::make('role'),
+                TextEntry::make('status'),
+                TextEntry::make('clinic.address_text')->label('Clinic'),
+                TextEntry::make('doctor.full_name')->label('Doctor'),
             ]);
     }
 
@@ -53,7 +129,22 @@ class ClinicStaffResource extends Resource
                 TextColumn::make('clinic.address_text')->label('Clinic')->sortable()->searchable()->toggleable(),
                 TextColumn::make('doctor.full_name')->label('Doctor')->sortable()->searchable()->toggleable(),
                 TextColumn::make('phone')->sortable()->searchable(),
-                IconColumn::make('is_active')->boolean()->sortable(),
+                TextColumn::make('status')
+                    ->badge()
+                    ->color(fn (string $state): string => $state === 'active' ? 'success' : 'gray')
+                    ->sortable()
+                    ->searchable(),
+            ])
+            ->filters([
+                SelectFilter::make('status')
+                    ->options([
+                        'active' => 'Active',
+                        'inactive' => 'Inactive',
+                    ]),
+            ])
+            ->actions([
+                ViewAction::make()->label('More Details'),
+                EditAction::make(),
             ])
             ->defaultSort('id', 'desc');
     }
@@ -73,6 +164,7 @@ class ClinicStaffResource extends Resource
         return [
             'index' => Pages\ListClinicStaff::route('/'),
             'create' => Pages\CreateClinicStaff::route('/create'),
+            'view' => Pages\ViewClinicStaff::route('/{record}'),
             'edit' => Pages\EditClinicStaff::route('/{record}/edit'),
         ];
     }

@@ -4,17 +4,21 @@ namespace App\Filament\Resources;
 
 use App\Filament\Resources\DoctorResource\Pages;
 use App\Models\Doctor;
-use Filament\Forms\Components\TextInput;
+use App\Models\Specialization;
+use Filament\Actions\EditAction;
+use Filament\Actions\ViewAction;
 use Filament\Forms\Components\Select;
-use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
+use Filament\Infolists\Components\TextEntry;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
-use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Columns\IconColumn;
+use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
-use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Builder;
 
 class DoctorResource extends Resource
 {
@@ -38,15 +42,42 @@ class DoctorResource extends Resource
                     ->nullable()
                     ->maxLength(150),
                 Select::make('specialization_id')
+                    ->label('Specialization')
                     ->relationship('specialization', 'name')
-                    ->nullable(),
+                    ->searchable()
+                    ->preload()
+                    ->nullable()
+                    ->createOptionForm([
+                        TextInput::make('name')->required()->maxLength(120),
+                        Toggle::make('is_active')->default(true)->required(),
+                    ])
+                    ->createOptionUsing(fn (array $data): int => Specialization::query()->create($data)->getKey()),
                 TextInput::make('photo_path')
                     ->label('Photo Path')
                     ->nullable()
                     ->maxLength(255),
-                Toggle::make('is_active')
-                    ->default(true)
+                Select::make('status')
+                    ->options([
+                        'active' => 'Active',
+                        'inactive' => 'Inactive',
+                    ])
+                    ->default('active')
                     ->required(),
+            ]);
+    }
+
+    public static function infolist(Schema $schema): Schema
+    {
+        return $schema
+            ->components([
+                TextEntry::make('full_name'),
+                TextEntry::make('phone'),
+                TextEntry::make('email'),
+                TextEntry::make('specialization.name')->label('Specialization'),
+                TextEntry::make('status')->label('Status'),
+                TextEntry::make('is_active')->label('Active')->formatStateUsing(fn ($state) => $state ? 'Yes' : 'No'),
+                TextEntry::make('clinics_count')->label('Clinic Count'),
+                TextEntry::make('clinic_staff_count')->label('Clinic Staff Count'),
             ]);
     }
 
@@ -54,14 +85,41 @@ class DoctorResource extends Resource
     {
         return $table
             ->columns([
-                TextColumn::make('id')->sortable(),
                 TextColumn::make('full_name')->sortable()->searchable(),
                 TextColumn::make('phone')->sortable()->searchable(),
                 TextColumn::make('email')->sortable()->searchable()->toggleable(),
                 TextColumn::make('specialization.name')->label('Specialization')->sortable()->searchable(),
+                TextColumn::make('clinics_count')->label('Clinics')->sortable(),
+                TextColumn::make('clinic_staff_count')->label('Clinic Staff')->sortable(),
+                TextColumn::make('status')->sortable()->searchable(),
                 IconColumn::make('is_active')->boolean()->sortable(),
             ])
+            ->filters([
+                SelectFilter::make('specialization_id')
+                    ->relationship('specialization', 'name')
+                    ->label('Specialization'),
+                SelectFilter::make('status')
+                    ->options([
+                        'active' => 'Active',
+                        'inactive' => 'Inactive',
+                    ]),
+            ])
+            ->actions([
+                ViewAction::make()->label('More Details'),
+                EditAction::make(),
+            ])
             ->defaultSort('id', 'desc');
+    }
+
+    /**
+     * Ensures clinics_count/clinic_staff_count are available on every page
+     * that resolves a Doctor record through the default query — not just
+     * ListDoctors' own override — so the "More Details" infolist doesn't
+     * silently show blank counts on View/Edit.
+     */
+    public static function getEloquentQuery(): Builder
+    {
+        return parent::getEloquentQuery()->withCount(['clinics', 'clinicStaff']);
     }
 
     public static function getNavigationGroup(): ?string
@@ -74,11 +132,19 @@ class DoctorResource extends Resource
         return 'Doctors';
     }
 
+    public static function getRelations(): array
+    {
+        return [
+            DoctorResource\RelationManagers\ClinicsRelationManager::class,
+        ];
+    }
+
     public static function getPages(): array
     {
         return [
             'index' => Pages\ListDoctors::route('/'),
             'create' => Pages\CreateDoctor::route('/create'),
+            'view' => Pages\ViewDoctor::route('/{record}'),
             'edit' => Pages\EditDoctor::route('/{record}/edit'),
         ];
     }

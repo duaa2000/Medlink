@@ -9,7 +9,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
-#[Fillable(['phone', 'full_name', 'email', 'photo_path'])]
+#[Fillable(['phone', 'full_name', 'email', 'photo_path', 'specialization_id', 'status'])]
 class Doctor extends Model
 {
     use HasFactory, SoftDeletes;
