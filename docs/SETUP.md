@@ -15,7 +15,6 @@ docker compose up -d --build
 
 ```bash
 # تثبيت تبعيات PHP
-docker compose exec app composer install
 
 # توليد ملف .env والمفتاح (إذا لم يكن موجوداً)
 docker compose exec app php -r "file_exists('.env') || copy('.env.example', '.env');"
@@ -32,8 +31,8 @@ docker compose exec app php artisan migrate --force
 # (اختياري) تعبئة بيانات تجريبية
 docker compose exec app php artisan db:seed
 
-# بناء الأصول إذا لزم الأمر
-docker compose exec app npm install
+# بناء الأصول إذا لزم الأمر (تثبيت مطابق تماماً لما هو مسجّل في package-lock.json)
+docker compose exec app npm ci
 docker compose exec app npm run build
 
 # في حال ظهور أخطاء صلاحيات للكتابة (مثال: storage/pail)
@@ -43,6 +42,8 @@ docker compose exec app sh -c "chown -R www-data:www-data storage bootstrap/cach
 ملاحظات مهمة
 - على Windows مع bind mounts قد لا تنطبق أوامر `chown` كما على لينكس؛ `chmod 0777` هو حل مناسب للتطوير المحلي لكن لا تستخدمه في الإنتاج.
 - تجنّب تشغيل `migrate --force` أو إعطاء `0777` في بيئات الإنتاج دون مراجعة ونسخ احتياطي للبيانات.
+- **لا تشغّل `npm install` على جهازك مباشرة (خارج الحاوية) ولا تعدّل `backend/package-lock.json` يدويًا.** استخدم `npm ci` دائمًا لتشغيل بيئة موجودة — هذا الأمر يثبّت التبعيات كما هي مسجّلة بالضبط في القفل ولا يعدّله أبداً، فيمنع تعارضات Git الناتجة عن اختلاف نسخ npm/node بين الأجهزة.
+- إذا احتجت فعلاً إضافة أو تحديث تبعية npm جديدة، نفّذ ذلك **داخل حاوية `app` حصرًا** (مثال: `docker compose exec app npm install <package>`)، وهذا من مسؤولية مطوّر الـ Back-end فقط — مطوّرو Flutter لا داعي لهم للتعامل مع `backend/package-lock.json` إطلاقاً.
 
 3) تجهيز قاعدة بيانات الاختبارات (PHPUnit)
 

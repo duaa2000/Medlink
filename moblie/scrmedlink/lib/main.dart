@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'core/theme/app_theme.dart';
+import 'screens/patient/splash/splash_screen.dart';
 
 void main() {
   runApp(const MedLinkApp());
@@ -14,11 +15,7 @@ class MedLinkApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: 'MedLink',
       theme: AppTheme.lightTheme,
-      home: const Scaffold(
-        body: Center(
-          child: Text('MedLink'),
-        ),
-      ),
+      home: const SplashScreen(),
     );
   }
 }
