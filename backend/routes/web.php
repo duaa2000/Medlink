@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Web\Patient\AuthController as PatientWebAuthController;
+use App\Http\Controllers\Web\Staff\AuthController as StaffWebAuthController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', function () {
@@ -17,5 +18,17 @@ Route::prefix('patient')->name('patient.')->group(function () {
     Route::middleware('auth:patient_web')->group(function () {
         Route::get('/dashboard', [PatientWebAuthController::class, 'dashboard'])->name('dashboard');
         Route::post('/logout', [PatientWebAuthController::class, 'logout'])->name('logout');
+    });
+});
+
+Route::prefix('staff')->name('staff.')->group(function () {
+    Route::get('/login', [StaffWebAuthController::class, 'showLoginForm'])->name('login');
+    Route::post('/login', [StaffWebAuthController::class, 'login'])
+        ->middleware('throttle:5,1')
+        ->name('login.attempt');
+
+    Route::middleware('auth:staff_web')->group(function () {
+        Route::get('/dashboard', [StaffWebAuthController::class, 'dashboard'])->name('dashboard');
+        Route::post('/logout', [StaffWebAuthController::class, 'logout'])->name('logout');
     });
 });

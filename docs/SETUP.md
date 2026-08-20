@@ -28,7 +28,11 @@ docker compose exec app composer require filament/filament:"^5.0" -W
 # تشغيل المهاجرات (قاعدة بيانات)
 docker compose exec app php artisan migrate --force
 
-# (اختياري) تعبئة بيانات تجريبية
+# (اختياري) تعبئة بيانات تجريبية — قبل تشغيله، عدّل .env محلياً وضع قيماً حقيقية
+# لـ SEED_ADMIN_NAME / SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD (راجع .env.example).
+# السيدر يفشل صراحةً برسالة واضحة إن كانا الإيميل أو كلمة المرور غير معرّفين.
+# باقي الحسابات (طبيبان تجريبيان بعيادتيهما وسكرتيرتيهما) بيانات تطوير ثابتة
+# داخل DatabaseSeeder.php نفسه.
 docker compose exec app php artisan db:seed
 
 # بناء الأصول إذا لزم الأمر (تثبيت مطابق تماماً لما هو مسجّل في package-lock.json)

@@ -53,6 +53,11 @@ return [
             'provider' => 'staff',
         ],
 
+        'staff_web' => [
+            'driver' => 'session',
+            'provider' => 'staff',
+        ],
+
         'patient' => [
             'driver' => 'sanctum',
             'provider' => 'patients',
