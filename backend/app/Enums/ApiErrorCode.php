@@ -1,0 +1,48 @@
+<?php
+
+namespace App\Enums;
+
+/**
+ * Machine-readable error codes for the /api/v1 surface.
+ *
+ * Clients branch on these values, never on the human-readable message, which is
+ * localized and may change. The HTTP status is derived here so a code and its
+ * status can never drift apart across controllers.
+ */
+enum ApiErrorCode: string
+{
+    case VALIDATION_FAILED = 'VALIDATION_FAILED';
+    case UNAUTHENTICATED = 'UNAUTHENTICATED';
+    case PHONE_NOT_VERIFIED = 'PHONE_NOT_VERIFIED';
+    case FORBIDDEN = 'FORBIDDEN';
+    case NOT_FOUND = 'NOT_FOUND';
+    case METHOD_NOT_ALLOWED = 'METHOD_NOT_ALLOWED';
+    case CONFLICT = 'CONFLICT';
+    case SESSION_NOT_ACTIVE = 'SESSION_NOT_ACTIVE';
+    case INVALID_STATUS_TRANSITION = 'INVALID_STATUS_TRANSITION';
+    case CANCELLATION_NOT_ALLOWED = 'CANCELLATION_NOT_ALLOWED';
+    case PATIENT_BANNED = 'PATIENT_BANNED';
+    case RATE_LIMITED = 'RATE_LIMITED';
+    case SCHEDULING_RULE_NOT_SPECIFIED = 'SCHEDULING_RULE_NOT_SPECIFIED';
+    case SERVER_ERROR = 'SERVER_ERROR';
+
+    public function httpStatus(): int
+    {
+        return match ($this) {
+            self::VALIDATION_FAILED => 422,
+            self::UNAUTHENTICATED => 401,
+            self::PHONE_NOT_VERIFIED,
+            self::FORBIDDEN => 403,
+            self::NOT_FOUND => 404,
+            self::METHOD_NOT_ALLOWED => 405,
+            self::CONFLICT,
+            self::SESSION_NOT_ACTIVE,
+            self::INVALID_STATUS_TRANSITION,
+            self::CANCELLATION_NOT_ALLOWED,
+            self::PATIENT_BANNED => 409,
+            self::RATE_LIMITED => 429,
+            self::SCHEDULING_RULE_NOT_SPECIFIED => 501,
+            self::SERVER_ERROR => 500,
+        };
+    }
+}

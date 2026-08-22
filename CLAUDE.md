@@ -36,7 +36,7 @@ At minimum, review the following files when the task concerns their respective a
 | Environment and setup | `SETUP.md` |
 | User-facing behavior | `MedLink_MVP_User_Stories (1).pdf` |
 | Booking, capacity, and queue rules | `MedLink_Booking_Policy.docx` |
-| Scheduling mathematics | The approved Scheduling Algorithm specification, if available |
+| Scheduling mathematics, queue ordering, Expected Time | `docs/SCHEDULING_ALGORITHM_SPECIFICATION.md` (approved) |
 
 ## 3. Mandatory Clean Code Standard
 
@@ -131,17 +131,47 @@ The following are immutable domain contracts unless an approved policy change ex
 
 - `queue_number` becomes stable once assigned. Later bookings or insertions must not renumber existing patients.
 
+- No queue number exists until the queue run assigns it. No provisional or placeholder number is ever stored or shown, and a patient must never see a number that is later replaced. A patient inserted after the queue run receives their number when they are called. While unassigned, the Patient API shows a clear non-final message, never a placeholder number.
+
+- **The queue run is triggered by session start, not by the Daily booking window closing.** The two are independent mechanisms: the Daily window governs when Daily bookings may be accepted, and may still be open when the queue run happens or may close before or after it. Do not conflate them.
+
+- A patient-created Daily booking made after session start claims the next available Daily slot in the already-computed distribution pattern; it is not squeezed between arbitrary neighbours and is not subject to the staff-insertion cap below. A staff-directed insertion at a specific time is the only insertion subject to that cap.
+
+- At most 3 staff-directed insertions may sit between the same two originally-adjacent appointments. A 4th is rejected with a clear error, never silently placed elsewhere and never force-allowed.
+
+- Queue ordering is determined by a separate internal ordering key, never by `queue_number` and never by `Expected Time`. Rebalancing that key must never read or write any `queue_number`.
+
 - `Expected Time` is derived scheduling information and may be recalculated. It is not a database source of truth.
+
+- `Expected Time` may stay the same or move later. It must **never** move earlier, and nothing may pull an appointment forward. Cancellations, no-shows, unfilled gaps, and fast consultations advance nobody.
 
 - `appointment_time` must not become a hidden source of truth.
 
 - Secretary capacity override must be explicit and authorized.
 
-- `is_over_capacity` is historical and immutable after booking creation.
+- A staff manual addition that exceeds capacity is never silently rejected. The employee is warned and shown how many appointments exceed capacity, and decides.
+
+- `is_over_capacity` is historical and immutable after booking creation. It is distinct from the live, computed session over-capacity count.
+
+- Daily Capacity is `Total Appointment Capacity − Advance Appointments Booked Before the Daily Booking Window Opens`, evaluated when the window opens. The Advance quota is a maximum ceiling only and is never used to compute Daily Capacity.
+
+- A late patient keeps their `queue_number`, is represented as late internally via the `deferred` status, and is never auto-moved, auto-renumbered, or auto-marked as a no-show. The Staff API exposes `deferred` directly; the Patient API exposes a safe representation instead, never the raw internal term.
+
+- Expected Time must never tie between two appointments and must stay separated by at least the governing consultation duration. A recalculation may change derived times but must never silently reorder the queue.
+
+- `no_show_score` is reserved for future development and entirely unused. Do not read it, act on it, or expose it in any API response.
+
+- Time zones beyond date interpretation, breaks within a session, and provider-unavailability windows are not modeled. Respect the clinic timezone for interpreting dates and times only.
+
+- No audit trail is required for queue-run or override decisions.
 
 ## 7. Scheduling Specification Protection
 
-Do not implement or invent scheduling mathematics that is not explicitly defined in the approved Scheduling Algorithm specification. This includes Advance/Daily distribution formulas, ratio rounding, first and last queue positions, Expected Time calculations, delay propagation, mid-queue insertion ordering, fraction or sub-sequence representation, insertion limits, and the exact Daily-window continuation boundary.
+The approved scheduling rules live in [`docs/SCHEDULING_ALGORITHM_SPECIFICATION.md`](docs/SCHEDULING_ALGORITHM_SPECIFICATION.md). Implement scheduling behavior only as that document specifies it.
+
+Advance/Daily distribution, the fixed ratio and its rounding direction, Daily Capacity, the Daily-window boundary, the queue-run trigger (session start), the two insertion mechanisms and the 3-per-gap staff-insertion cap, Expected Time calculation and delay propagation, and the full idempotency-key contract are **now approved** and are no longer blocked.
+
+The following remain **UNRESOLVED** and must not be invented or implemented until approved: the exact general-case distribution accumulator, and the internal-key gap width and rebalance trigger for staff-directed insertion. Where and how idempotency keys, unassigned queue numbers, and staff-entered interruption durations are persisted is data-model work excluded from this pass by direction, not an open policy question.
 
 If a task requires an unspecified rule, stop the affected domain implementation and report:
 
@@ -160,6 +190,8 @@ A reasonable-looking implementation is not acceptable when it would create an un
 Use migrations for schema changes. Define appropriate foreign keys, unique constraints, indexes, nullability, and delete behavior. Make migrations reversible where practical. Do not manually modify production data or remove existing columns and states without explicit approval and a migration plan.
 
 Use database transactions for multi-step operations involving bookings, sessions, capacity, queues, cancellations, or insertions. Review race conditions and double-booking scenarios before implementing booking behavior. Use the appropriate locking or concurrency-control mechanism supported by the existing architecture.
+
+Booking creation must be idempotent under a client-supplied idempotency key, so that a client retry after a timeout returns the original booking rather than creating a duplicate. Idempotency is required in addition to transactional safety, not instead of it. Note that MedLink has **no** booking cutoff window — a five-minute pre-boundary cutoff was considered and deliberately dropped; do not reintroduce one.
 
 Do not rely only on application validation for integrity that can be enforced by the database. Do not use derived display values as persistence truth. Preserve historical values that are explicitly defined as immutable.
 
@@ -311,6 +343,6 @@ Use these project documents as applicable:
 
 - `MedLink_Booking_Policy.docx`
 
-- The approved Scheduling Algorithm specification, when available
+- `docs/SCHEDULING_ALGORITHM_SPECIFICATION.md` — the approved scheduling rules
 
-If the Scheduling Algorithm specification is missing for a required behavior, follow the Scheduling Specification Protection rule in this file and stop that part of the implementation until the rule is approved.
+For any behavior the Scheduling Algorithm specification marks **UNRESOLVED**, follow the Scheduling Specification Protection rule in this file and stop that part of the implementation until it is approved.

@@ -63,7 +63,11 @@ At the same time, some clinic staff (e.g., a secretary at a desktop in the clini
 Inside `backend/app/`, business logic is separated from HTTP handling:
 
 - **Controllers** — receive requests, delegate to Services, return responses. Kept thin.
-- **Services** — contain the actual business logic (e.g., `BookingService` calculates the next available slot, `QueueService` computes queue position). This is where most SRS logic lives.
+- **Services** — contain the actual business logic. This is where most SRS logic lives. The scheduling side, as specified in [`SCHEDULING_ALGORITHM_SPECIFICATION.md`](./SCHEDULING_ALGORITHM_SPECIFICATION.md), separates into four responsibilities:
+  - **Booking creation** — classifies the booking channel, evaluates capacity, enforces idempotency, and persists the booking **without** assigning a queue number.
+  - **Queue run** — the one-time event, triggered by **session start** (independent of the Daily booking window's own state), that orders the collected bookings and assigns queue numbers. Runs as a scheduled process under normal operation, with lazy execution on next read as a recovery fallback only.
+  - **Queue ordering / insertion** — two distinct mechanisms: a post-start Daily booking claims the next available slot in the pre-computed distribution pattern (uncapped, bounded by Daily Capacity), while a staff-directed booking at a chosen time is placed via gap-based insertion between two neighbours (capped at 3 per gap; a 4th is rejected).
+  - **Expected Time derivation** — computes Expected Time on read from the average consultation duration, the distribution, and accumulated delay. It is never persisted as truth and never moves an appointment earlier.
 - **Requests** — validate incoming data before it reaches a Controller.
 - **Resources** — format outgoing JSON consistently for the Flutter app.
 - **Models** — represent database entities (Eloquent ORM).
@@ -82,7 +86,9 @@ All routes, regardless of channel, call into the same Services and Models, avoid
 ## Why Redis?
 
 Two independent uses:
-1. **Cache** — faster reads for frequently accessed data (e.g., doctor's schedule).
+1. **Cache** — faster reads for static reference data (governorates, specializations, and similar rarely-changing lookups).
+
+   **Availability, capacity counters, queue state, Expected Time, and daily-window open/closed state are never cached.** They change continuously — and the daily window flips closed at the session midpoint — so a stale read would show a patient a session that is no longer bookable, or a queue position that no longer holds. The API contracts state this explicitly; clients re-fetch rather than cache.
 2. **Queue** — sending notifications asynchronously (in the background), so the request that triggers them doesn't wait on an external gateway's response time. See **Notifications** below.
 
 ## Why Docker?
@@ -100,12 +106,17 @@ The `notifications` table already tracks purpose (`reminder`, `confirmation_24h`
 
 ## Data Flow Example: Booking an Appointment
 
-1. Patient opens the app (or Blade dashboard) → calls `GET /api/doctors` → returns doctor list (via `DoctorResource`).
-2. Patient selects "nearest available slot" → calls `POST /api/bookings`.
-3. `BookingController` validates the request (`StoreBookingRequest`), then delegates to `BookingService`.
-4. `BookingService` calculates the slot, checks for conflicts (double-booking prevention, per NFR 4.3), and creates the `Visit` record.
-5. Response returned to the client via `VisitResource`, showing booking confirmation.
-6. A notification (in-app and/or SMS, per rules to be defined) is queued to confirm the booking.
+The canonical request/response contracts live in [`PATIENT_API_DOCS.md`](./PATIENT_API_DOCS.md) and [`STAFF_API_DOCS.md`](./STAFF_API_DOCS.md); the paths below are illustrative of the flow, not a route reference.
+
+1. Patient opens the app (or Blade dashboard) → fetches the doctor/clinic profile and then the availability window.
+2. Patient picks an available session → submits a booking request carrying an `Idempotency-Key`.
+3. The controller validates the request, then delegates to the booking service.
+4. The booking service classifies the channel (`advance`/`daily`) from when the request arrives relative to the daily window, evaluates capacity, and creates the `Visit` inside a transaction. **No queue number is assigned, and no fixed clock slot is computed** — Expected Time is derived later, on read. A replayed idempotency key returns the original booking instead of creating a duplicate.
+5. Response returned to the client, showing booking confirmation without a queue number.
+6. At **session start** — independent of whether the Daily booking window has closed — the queue run assigns queue numbers for the collected bookings. Later arrivals are placed without disturbing anyone already numbered: a patient-created Daily booking claims the next pattern slot; a staff-directed booking is inserted at a chosen time, subject to a 3-per-gap cap.
+7. A notification (in-app and/or SMS, per rules to be defined) is queued to confirm the booking.
+
+There is **no booking cutoff window** — bookability is governed by the daily-window state and capacity only.
 
 ## Future Considerations (V1 / V2)
 

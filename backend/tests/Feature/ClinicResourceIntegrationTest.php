@@ -8,8 +8,8 @@ use App\Filament\Resources\ClinicResource\Pages\ViewClinic;
 use App\Filament\Resources\DoctorResource\Pages\ViewDoctor;
 use App\Models\Clinic;
 use App\Models\Doctor;
-use App\Models\Governorate;
 use App\Models\User;
+use Database\Factories\GovernorateFactory;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Livewire\Livewire;
 use Tests\TestCase;
@@ -131,7 +131,10 @@ class ClinicResourceIntegrationTest extends TestCase
     {
         $user = User::factory()->create();
         $doctor = Doctor::query()->create(['full_name' => 'Dr. Geo', 'phone' => '+963900001102']);
-        $governorate = Governorate::query()->create(['code' => 'LAT', 'name_ar' => 'اللاذقية', 'is_active' => true]);
+        // governorates.code is a MySQL ENUM of the 14 Syrian governorates, all of
+        // which migration 2026_08_18_000013 already seeds. Fetch the seeded row
+        // rather than inserting an unlisted code.
+        $governorate = GovernorateFactory::ensure('Latakia');
 
         Livewire::actingAs($user)
             ->test(CreateClinic::class)

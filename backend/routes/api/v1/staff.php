@@ -1,0 +1,107 @@
+<?php
+
+use App\Http\Controllers\Api\V1\Staff\ClinicPatientController;
+use App\Http\Controllers\Api\V1\Staff\ClinicSettingsController;
+use App\Http\Controllers\Api\V1\Staff\ScheduleTemplateController;
+use App\Http\Controllers\Api\V1\Staff\SessionController;
+use App\Http\Controllers\Api\V1\Staff\VisitController;
+use Illuminate\Support\Facades\Route;
+
+Route::get('/me', [ClinicSettingsController::class, 'me'])->name('me');
+
+// {clinic} must be the caller's own clinic; ClinicPolicy enforces it. The
+// segment is descriptive, never authoritative.
+Route::get('/clinics/{clinic}/settings', [ClinicSettingsController::class, 'show'])
+    ->whereNumber('clinic')
+    ->name('clinic.settings.show');
+
+Route::patch('/clinics/{clinic}/settings', [ClinicSettingsController::class, 'update'])
+    ->whereNumber('clinic')
+    ->middleware('throttle:api-write')
+    ->name('clinic.settings.update');
+
+Route::get('/schedule-templates', [ScheduleTemplateController::class, 'index'])
+    ->name('schedule-templates.index');
+
+Route::middleware('throttle:api-write')->group(function (): void {
+    Route::post('/schedule-templates', [ScheduleTemplateController::class, 'store'])
+        ->name('schedule-templates.store');
+
+    Route::patch('/schedule-templates/{scheduleTemplate}', [ScheduleTemplateController::class, 'update'])
+        ->whereNumber('scheduleTemplate')
+        ->name('schedule-templates.update');
+
+    Route::delete('/schedule-templates/{scheduleTemplate}', [ScheduleTemplateController::class, 'destroy'])
+        ->whereNumber('scheduleTemplate')
+        ->name('schedule-templates.destroy');
+});
+
+// One session for one date at the caller's clinic. Replaces the old
+// `GET /sessions?date=` collection: staff work a single day at a time, so the
+// date belongs in the path and the answer is the session itself.
+//
+// Registered before the id route for readability; they cannot collide, since
+// `{sessionVisit}` is constrained to digits and this path has two segments.
+Route::get('/sessions/by-date/{date}', [SessionController::class, 'showByDate'])
+    ->name('sessions.by-date');
+
+// Retained for an already-known id: it is how the queue screen reloads its
+// header, and the only way to reach a clinic's second sitting on a date.
+Route::get('/sessions/{sessionVisit}', [SessionController::class, 'show'])
+    ->whereNumber('sessionVisit')
+    ->name('sessions.show');
+
+// THE endpoint for a session's patient bookings.
+Route::get('/sessions/{sessionVisit}/visits', [SessionController::class, 'visits'])
+    ->whereNumber('sessionVisit')
+    ->name('sessions.visits.index');
+
+Route::middleware('throttle:api-write')->group(function (): void {
+    Route::post('/sessions/{sessionVisit}/pause', [SessionController::class, 'pause'])
+        ->whereNumber('sessionVisit')->name('sessions.pause');
+
+    Route::post('/sessions/{sessionVisit}/resume', [SessionController::class, 'resume'])
+        ->whereNumber('sessionVisit')->name('sessions.resume');
+
+    Route::post('/sessions/{sessionVisit}/cancel-day', [SessionController::class, 'cancelDay'])
+        ->whereNumber('sessionVisit')->name('sessions.cancel-day');
+
+    Route::patch('/visits/{visit}/status', [VisitController::class, 'updateStatus'])
+        ->whereNumber('visit')->name('visits.status');
+
+    Route::post('/visits/{visit}/cancel', [VisitController::class, 'cancel'])
+        ->whereNumber('visit')->name('visits.cancel');
+});
+
+Route::get('/patients', [ClinicPatientController::class, 'index'])->name('patients.index');
+
+Route::get('/patients/{clinicPatient}', [ClinicPatientController::class, 'show'])
+    ->whereNumber('clinicPatient')
+    ->name('patients.show');
+
+/*
+|--------------------------------------------------------------------------
+| Absent by design
+|--------------------------------------------------------------------------
+|
+| No manual session completion. A session reaches `completed` only by
+| derivation, once none of its appointments is waiting or active — see
+| SessionLifecycleService::completeIfFinished(). The planned end_time is never
+| a deadline (Spec §15). SessionVisitPolicy::complete() denies unconditionally.
+|
+| No secretary booking: no POST /sessions/{sessionVisit}/visits, no
+| POST /visits, no patient creation, no appointment date/time selection, no
+| over-capacity override, no queue allocation. These need the unassigned
+| queue_number state (Spec §5) and the internal ordering key (§8.2), both
+| requiring schema work that §19 excludes, plus the idempotency contract that
+| is still UNRESOLVED (§17). VisitPolicy::create() denies unconditionally.
+|
+| No postponement or timed-interruption route: Spec §12 delay propagation and
+| the §8.2 internal key are not implementable yet, and §14.2's interruption
+| duration has nowhere to be recorded. SessionVisitPolicy::adjust() denies
+| unconditionally.
+|
+| Tests assert every one of these routes is absent, so the deferral is
+| enforced rather than merely intended.
+|
+*/

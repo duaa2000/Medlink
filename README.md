@@ -77,12 +77,16 @@ For full setup instructions and troubleshooting, see [`docs/SETUP.md`](./docs/SE
 |---|---|
 | [`docs/SETUP.md`](./docs/SETUP.md) | Step-by-step local setup guide |
 | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | System architecture, user types, and design decisions |
-| [`docs/API.md`](./docs/API.md) | API endpoints reference for the Flutter app |
-| [`CONTRIBUTING.md`](./CONTRIBUTING.md) | Branching strategy and contribution guidelines |
+| [`docs/PATIENT_API_DOCS.md`](./docs/PATIENT_API_DOCS.md) | Patient-facing API contract for the Flutter app |
+| [`docs/STAFF_API_DOCS.md`](./docs/STAFF_API_DOCS.md) | Clinic-staff API contract |
+| [`docs/SCHEDULING_ALGORITHM_SPECIFICATION.md`](./docs/SCHEDULING_ALGORITHM_SPECIFICATION.md) | Approved scheduling rules — queue ordering, distribution, Expected Time |
+| `docs/MedLink_Booking_Policy.docx` | Booking, capacity, and queue domain policy |
 
 ## Project Scope
 
-This MVP covers the core booking and queue-tracking flow only. Additional features (doctor photos, visit type selection, custom date settings, notification-channel rules, etc.) are planned for V1 and V2 — see the SRS document for the full roadmap.
+This MVP covers the core booking and queue-tracking flow only. Additional features (doctor photos, visit type selection, custom date settings, notification-channel rules, etc.) are planned for V1 and V2.
+
+Explicitly **out of MVP scope**: time zones beyond date interpretation, breaks within a session, provider-unavailability windows, and any behavior based on `no_show_score` (reserved and entirely unused). See the scheduling specification §19.
 
 ## License
 

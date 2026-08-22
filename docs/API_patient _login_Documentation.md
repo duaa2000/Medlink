@@ -406,3 +406,36 @@ The following screens require APIs whose final routes and response contracts are
 | Appointment Schedule | Load, search, cancel, and postpone appointments |
 
 These endpoints should be added only after their routes, request fields, response schemas, authorization rules, and error states are approved. The mobile application must not calculate booking order, availability, queue number, or expected time locally.
+## 6. Authentication Boundary Update — 2026-08-21
+
+Three changes to how these endpoints authenticate. **No request or response payload changed**; only which callers are admitted.
+
+### 6.1 Tokens are now role-scoped
+
+`GET /api/patient/me` accepts a **patient** access token only. A clinic-staff token now returns `401`.
+
+Previously every protected route used the `auth:sanctum` guard, which Laravel Sanctum registers with a null provider. A null provider accepts a token belonging to *any* model, so a staff token was silently accepted here and a patient token on `GET /api/staff/me`. Each route now names the guard whose provider it requires.
+
+| Endpoint | Accepts |
+| --- | --- |
+| `GET /api/patient/me` | Patient token |
+| `GET /api/staff/me` | Clinic-staff token |
+| `GET /api/user` | Either |
+| `POST /api/auth/logout` | Either |
+| `POST /api/auth/refresh` | No token — refresh token in the body |
+
+No change for a correctly built client: a patient app only ever holds a patient token. If you see a new `401`, the client is sending the wrong token for the endpoint.
+
+### 6.2 Cookie-based authentication is no longer accepted
+
+These endpoints are bearer-token only. A browser session cookie — including a signed-in MedLink admin session — no longer authenticates against them.
+
+Sanctum checked first-party session guards *before* the bearer token, and that path performed no provider check, so an admin browser session could read patient endpoints. Flutter clients are unaffected: they have always sent `Authorization: Bearer`. The Blade patient dashboard is also unaffected — it uses its own session guard and does not call these APIs.
+
+### 6.3 Logout now fully ends the session
+
+`POST /api/auth/logout` revokes **both** the access token and its refresh token.
+
+Previously it revoked only the access token: it deleted that row before looking up the linked refresh token, and the database link is `ON DELETE SET NULL`, so the refresh token survived. A refresh token captured before logout could keep minting new access tokens indefinitely.
+
+Client impact: after `POST /api/auth/logout`, the stored refresh token is dead. Calling `POST /api/auth/refresh` with it returns `401`. This is the intended behaviour — clear both tokens locally on logout, as §3.10 already requires. Logging out on one device does **not** end sessions on the user's other devices.

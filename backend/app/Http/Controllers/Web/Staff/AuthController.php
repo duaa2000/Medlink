@@ -28,7 +28,20 @@ class AuthController extends Controller
         $validated = $request->validated();
         $staff = $this->staffAuthService->attemptLogin($validated['phone'], $validated['password']);
 
-        Auth::guard('staff_web')->login($staff, true);
+        // No "remember me" for staff. Two reasons:
+        //
+        //  1. It was broken: the clinic_staff table has no remember_token column
+        //     (only patients has one), so persisting a remember token raised a
+        //     SQL error and the login returned a 500.
+        //  2. It is the wrong default anyway. Staff sign in on shared clinic
+        //     workstations, where a long-lived cookie would leave the next person
+        //     authenticated as the previous one.
+        //
+        // Enabling persistent staff sessions later needs a remember_token
+        // migration plus a deliberate decision about session lifetime.
+        Auth::guard('staff_web')->login($staff);
+
+        // Regenerate after login to close the session-fixation window.
         $request->session()->regenerate();
 
         return redirect()->intended(route('staff.dashboard'));

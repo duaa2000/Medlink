@@ -62,6 +62,25 @@ return [
             'driver' => 'sanctum',
             'provider' => 'patients',
         ],
+
+        /*
+         * LEGACY — do not use `auth:sanctum` on any route.
+         *
+         * Sanctum's service provider injects this guard whether or not it is
+         * declared here, and it does so with a null provider. A null provider
+         * makes Sanctum's hasValidProvider() check pass for EVERY tokenable
+         * model, so `auth:sanctum` accepts a clinic-staff token on a patient
+         * endpoint and vice versa. It is declared explicitly so the
+         * permissiveness is visible during config review instead of hidden
+         * inside a vendor provider.
+         *
+         * Use the role-scoped guards above: `auth:patient` or `auth:staff`.
+         * tests/Feature/Api/RouteGuardArchitectureTest.php enforces this.
+         */
+        'sanctum' => [
+            'driver' => 'sanctum',
+            'provider' => null,
+        ],
     ],
 
     'providers' => [

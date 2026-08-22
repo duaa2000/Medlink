@@ -1,0 +1,893 @@
+# MedLink — Patient API Documentation
+
+**Status:** Draft contract for review · **Version:** v1 · **Audience:** Flutter mobile developers and Blade/JS web developers
+
+---
+
+## 1. Purpose and Scope
+
+This document is the complete API contract for **patient-facing** MedLink endpoints: clinic and doctor discovery, availability lookup, the patient's own profile, and their own appointments. Clinic-staff endpoints are documented separately in [`STAFF_API_DOCS.md`](./STAFF_API_DOCS.md).
+
+The same endpoints serve the Flutter application and the Blade patient dashboard. Neither client may reimplement business rules.
+
+> **The server is the sole authority** for availability, capacity, booking classification, queue values, and expected times. Clients display server results. A client must never compute booking order, availability, queue position, or expected time locally, and must never cache availability across requests.
+
+### Related documents
+
+| Document | Covers |
+|---|---|
+| [`API_patient _login_Documentation.md`](./API_patient%20_login_Documentation.md) | Patient authentication flows (OTP, refresh, logout) — still authoritative |
+| [`STAFF_API_DOCS.md`](./STAFF_API_DOCS.md) | Clinic staff endpoints |
+| [`ARCHITECTURE.md`](./ARCHITECTURE.md) | System architecture |
+| `MedLink_Booking_Policy.docx` | Domain rules referenced throughout as "Policy §n" |
+
+---
+
+## 2. Base URL and Versioning
+
+| Surface | Base path | Response format |
+|---|---|---|
+| **Versioned API** (this document) | `/api/v1` | Standard envelope (§4) |
+| **Legacy authentication** | `/api` | Flat ad-hoc JSON — unchanged, see the login document |
+
+The eight pre-existing authentication endpoints (`/api/patient/auth/request-otp`, `/api/patient/auth/verify-otp`, `/api/patient/me`, `/api/auth/refresh`, `/api/auth/logout`, `/api/user`, and the two staff auth routes) keep their original flat payloads permanently. Everything under `/api/v1` uses the envelope in §4.
+
+New client code should prefer `/api/v1/patient/me` over the legacy `/api/patient/me`; both work.
+
+---
+
+## 3. Headers
+
+Every request:
+
+```
+Accept: application/json
+```
+
+Every authenticated request:
+
+```
+Authorization: Bearer <access_token>
+```
+
+Every request with a body:
+
+```
+Content-Type: application/json
+```
+
+Booking creation additionally requires an idempotency key:
+
+```
+Idempotency-Key: <client-generated key>
+```
+
+The key is scoped to endpoint + clinic + the authenticated patient. Replaying the same key with the **same payload** returns the **original booking** instead of creating a second one, so retrying after a timeout is safe. Replaying the same key with a **different payload** returns `409 Conflict` and does not modify the original booking. Keys are retained 24 hours. The app should generate the key once per booking attempt and reuse it across retries, not generate a new one on each retry (Scheduling Spec §17).
+
+---
+
+## 4. Standard Response Envelope
+
+Every `/api/v1` response has **exactly four top-level keys**, always present.
+
+### Success
+
+```json
+{
+  "success": true,
+  "message": "optional human-readable string, or null",
+  "data": {},
+  "errors": null
+}
+```
+
+### Error
+
+```json
+{
+  "success": false,
+  "message": "human-readable summary",
+  "data": null,
+  "errors": {
+    "code": "VALIDATION_FAILED",
+    "details": { "full_name": ["حقل الاسم مطلوب."] }
+  }
+}
+```
+
+`errors.code` is a stable machine-readable string — branch on it, never on `message`, which is localized and may change.
+
+### Pagination
+
+Paginated endpoints nest their list inside `data`:
+
+```json
+{
+  "success": true, "message": null, "errors": null,
+  "data": {
+    "items": [],
+    "pagination": { "current_page": 1, "per_page": 15, "total": 48, "last_page": 4, "has_more": true }
+  }
+}
+```
+
+### Error codes
+
+| `errors.code` | HTTP | Meaning |
+|---|---|---|
+| `VALIDATION_FAILED` | 422 | Request failed validation. `details` is keyed by field name |
+| `UNAUTHENTICATED` | 401 | Missing, expired, invalid, or revoked access token |
+| `PHONE_NOT_VERIFIED` | 403 | Patient account has no verified phone |
+| `FORBIDDEN` | 403 | Authenticated but not permitted for this resource |
+| `NOT_FOUND` | 404 | Resource does not exist or is not visible to you |
+| `METHOD_NOT_ALLOWED` | 405 | Wrong HTTP verb |
+| `CONFLICT` | 409 | Request conflicts with current state |
+| `SESSION_NOT_ACTIVE` | 409 | Session is not in a state that permits this |
+| `CANCELLATION_NOT_ALLOWED` | 409 | Appointment cannot be cancelled in its current state |
+| `RATE_LIMITED` | 429 | Throttled. Honour the `Retry-After` header |
+| `SCHEDULING_RULE_NOT_SPECIFIED` | 501 | Reserved for the few rules still marked UNRESOLVED in the Scheduling Algorithm specification (§11). No longer a blanket block |
+| `SERVER_ERROR` | 500 | Unexpected failure. Never contains internal detail |
+
+### Client rules
+
+- **Keys are never omitted.** A field with no value is `null`. Do not treat an absent key and a `null` key as different — model every documented field as nullable-but-present.
+- `404` never echoes an internal model or class name.
+- `500` never contains an exception message, file path, or stack trace outside local development.
+
+---
+
+## 5. Authentication and Token Lifecycle
+
+Authentication is unchanged — see [`API_patient _login_Documentation.md`](./API_patient%20_login_Documentation.md) for the OTP request, OTP verification, refresh, and logout flows.
+
+Two rules that apply to every endpoint in this document:
+
+**Guard scoping.** Patient and clinic-staff tokens are **not interchangeable**. A patient access token is rejected with `401 UNAUTHENTICATED` on any `/api/v1/staff/**` route, and a staff token is rejected on any `/api/v1/patient/**` route. Previously both were accepted on some routes; they are not any more.
+
+**Phone verification.** Every `/api/v1/patient/**` route additionally requires `phone_verified_at` to be set. An unverified account receives `403 PHONE_NOT_VERIFIED` and must complete the OTP flow again.
+
+**Refresh handling** belongs to the shared API client, never to individual screens: on `401`, call `POST /api/auth/refresh` once, replace **both** stored tokens, retry the original request once. If refresh fails, clear both tokens and return to Login. Concurrent failures must await one shared refresh, not fire several.
+
+### Rate limits
+
+| Scope | Limit |
+|---|---|
+| Public endpoints (§6) | 60 requests/minute per IP |
+| Authenticated reads | 120 requests/minute per patient |
+| Authenticated writes | 20 requests/minute per patient |
+
+---
+
+## 6. Public Endpoints
+
+No authentication required.
+
+### 6.1 List governorates
+
+```
+GET /api/v1/governorates
+```
+
+Reference data for the governorate picker: the 14 Syrian governorates, active ones only. Safe to cache client-side for the app session.
+
+```json
+{
+  "success": true, "message": null, "errors": null,
+  "data": { "items": [ { "id": 1, "code": "Damascus", "name_ar": "دمشق" } ] }
+}
+```
+
+### 6.2 List specializations
+
+```
+GET /api/v1/specializations
+```
+
+Active specializations, for the discovery filter. Cacheable for the app session.
+
+```json
+{
+  "success": true, "message": null, "errors": null,
+  "data": { "items": [ { "id": 3, "name": "أطفال" } ] }
+}
+```
+
+### 6.3 Search doctors
+
+```
+GET /api/v1/doctors
+```
+
+**Purpose.** The discovery/search screen. Returns active doctors who have at least one active clinic, paginated — **each with the full public detail of every clinic they practise at.**
+
+> **This is the only request the discovery screen needs.** Because each result already carries its clinics, their working hours and their fees, the patient can pick a clinic and go straight to availability (§7) without a second call. §6.4 remains available for deep links and single-doctor refresh, but a client that lists doctors never has to call it.
+
+**Access:** public.
+
+| Query parameter | Validation | Notes |
+|---|---|---|
+| `q` | `nullable\|string\|max:100` | Matches doctor name |
+| `specialization_id` | `nullable\|integer\|exists:specializations,id` | |
+| `governorate_id` | `nullable\|integer\|exists:governorates,id` | Matches a doctor who has **any** clinic in that governorate. It selects *doctors*, and does **not** narrow the `clinics[]` each doctor returns — see below |
+| `latitude` | `nullable\|numeric\|between:-90,90\|required_with:longitude` | |
+| `longitude` | `nullable\|numeric\|between:-180,180\|required_with:latitude` | |
+| `sort` | `nullable\|in:name,nearest` | `nearest` requires both coordinates, otherwise `422` |
+| `page` | `nullable\|integer\|min:1` | Default `1` |
+| `per_page` | `nullable\|integer\|between:1,25` | Default `10` |
+
+`sort` accepts only the two listed values. Any other value — including a real column name — returns `422`.
+
+**Page size.** The default is `10` and the maximum `25`, lower than a typical list endpoint because every result embeds its clinics and their weekly hours. Use `has_more` to drive infinite scroll.
+
+**A doctor always serialises identically.** Filtering by `governorate_id` narrows *which doctors* appear, never which of their clinics are listed. A doctor practising in Damascus and Aleppo returns both clinics even under `?governorate_id=<Damascus>`, so the card always shows their complete footprint — and matches §6.4 byte for byte.
+
+#### Response fields
+
+Everything from §6.4's `clinics[]` applies unchanged here: the same fields, the same Sunday-first `working_hours` with `daily_booking_opening_time`, the same `phone_number`-is-`null`-when-hidden rule, and the same withheld internal configuration. The two endpoints share one server-side serialiser, so they cannot drift apart.
+
+Per-doctor fields:
+
+| Field | Type | Notes |
+|---|---|---|
+| `id`, `full_name`, `photo_url`, `specialization` | — | As in §6.4 |
+| `clinic_count` | int | Number of clinics in `clinics[]` |
+| `governorates[]` | array | Distinct governorates across those clinics — a convenience for a compact card header; the same data is inside `clinics[]` |
+| `nearest_distance_km` | float \| null | `null` unless both coordinates were supplied. Measures the doctor's **closest** clinic |
+| `clinics[]` | array | Every active clinic, in the §6.4 shape |
+
+```json
+{
+  "success": true, "message": null, "errors": null,
+  "data": {
+    "items": [
+      {
+        "id": 12,
+        "full_name": "د. ليلى حداد",
+        "photo_url": "https://api.medlink.sy/storage/doctors/12.jpg",
+        "specialization": { "id": 3, "name": "أطفال" },
+        "clinic_count": 1,
+        "governorates": [ { "id": 1, "code": "Damascus", "name_ar": "دمشق" } ],
+        "nearest_distance_km": null,
+        "clinics": [
+          {
+            "clinic_id": 45,
+            "address": {
+              "governorate": { "id": 1, "code": "Damascus", "name_ar": "دمشق" },
+              "text": "المزة، شارع الجلاء، بناء 12، طابق 3",
+              "latitude": "33.510414",
+              "longitude": "36.278336"
+            },
+            "phone_number": "+963112345678",
+            "working_hours": [
+              { "day_of_week": "sunday", "start_time": "09:00", "end_time": "13:00", "daily_booking_opening_time": "07:30" }
+            ],
+            "is_available": true,
+            "notes": "يرجى الحضور قبل الموعد بعشر دقائق وإحضار التقارير السابقة.",
+            "examination_fee": "50000.00",
+            "timezone": "Asia/Damascus"
+          }
+        ]
+      }
+    ],
+    "pagination": { "current_page": 1, "per_page": 10, "total": 48, "last_page": 5, "has_more": true }
+  }
+}
+```
+
+`nearest_distance_km` is `null` unless both coordinates were supplied — which is the normal case today, since the app does not yet use geolocation. Ignore the field until it does.
+
+**Clinic ordering** within a doctor is stable across requests, so a card does not reshuffle between pages or refreshes.
+
+| Status | `errors.code` | Condition |
+|---|---|---|
+| 422 | `VALIDATION_FAILED` | `per_page` out of range, unknown `sort`, `sort=nearest` without coordinates, one coordinate without the other |
+| 429 | `RATE_LIMITED` | Public throttle exceeded |
+
+### 6.4 Doctor profile with clinics
+
+```
+GET /api/v1/doctors/{doctor}
+```
+
+**Purpose.** The single endpoint for the doctor-detail screen. One request returns the doctor's profile **and every clinic they practise at**, with public-only detail — enough for the patient to choose where to book.
+
+**Access:** public. Only active, non-deleted doctors are returned.
+
+> **Consolidation note.** This endpoint replaces the earlier `GET /api/v1/clinics` and `GET /api/v1/clinics/{clinic}`. There is no public clinic-by-id endpoint. A clinic always belongs to exactly one doctor, so the doctor is the entry point for public browsing.
+
+> **Optional for list clients.** §6.3 now returns this same `clinics[]` payload for every doctor in the search results, so a client that lists doctors never needs to call this endpoint. It remains available for deep links into a single doctor and for refreshing one doctor without re-fetching a page.
+
+#### Response fields
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | int | Doctor id |
+| `full_name` | string | |
+| `photo_url` | string \| null | Absolute URL |
+| `specialization` | object \| null | `{id, name}` |
+| `clinics[]` | array | Every active clinic, see below |
+
+Each entry in `clinics[]`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `clinic_id` | int | Use this for the availability endpoints in §7 |
+| `address.governorate` | object \| null | `{id, code, name_ar}` |
+| `address.text` | string \| null | Free-text street address |
+| `address.latitude` | string \| null | Decimal string, 6 places |
+| `address.longitude` | string \| null | Decimal string, 6 places |
+| `phone_number` | string \| null | **`null` means the clinic chose not to publish its phone.** The key is always present. Hide the call button when `null` |
+| `working_hours[]` | array | Weekly operating hours, ordered Sunday→Saturday then by start time |
+| `working_hours[].day_of_week` | string | `sunday` … `saturday` |
+| `working_hours[].start_time` | string | `HH:MM` |
+| `working_hours[].end_time` | string | `HH:MM` |
+| `working_hours[].daily_booking_opening_time` | string \| null | **When daily booking opens for that session.** The clinic employee configures this, and it may fall **one day before the session or on the same day** — so treat it as an absolute point in time, not necessarily a same-day clock time. `null` when the clinic does not accept daily bookings or has not configured an opening. Computed **per entry** — a clinic with a morning and an evening session has two different opening times |
+| `is_available` | boolean | **Whether the clinic's MedLink subscription is active.** `false` means the clinic is not currently subscribed and cannot be booked at all — hide it, or show it as unavailable with no booking action. It is **not** an opening-hours flag and **not** a capacity flag: a subscribed clinic outside its working hours, or one that is fully booked today, still returns `true`. For real bookability use §7 |
+| `notes` | string \| null | Instructions for visitors. **Render as plain text, never as HTML** |
+| `examination_fee` | string \| null | Decimal string, e.g. `"50000.00"` |
+| `timezone` | string | IANA zone, e.g. `Asia/Damascus`. Interpret every time in this payload in this zone |
+
+#### Fields deliberately not returned
+
+Internal booking configuration is **never** exposed publicly: average consultation duration, advance booking window, advance quota, maximum patients, Daily Capacity, the daily-booking toggle and its configured opening offset, patient time-selection capability, and the raw clinic status. The only daily-window information that is public is `daily_booking_opening_time` above. Per-session capacity is not part of `working_hours`. These are available to authenticated clinic staff only — see [`STAFF_API_DOCS.md`](./STAFF_API_DOCS.md) §5. Doctor phone and email are also never public.
+
+Do not build UI that expects these fields on this endpoint.
+
+#### Example
+
+```json
+{
+  "success": true, "message": null, "errors": null,
+  "data": {
+    "id": 12,
+    "full_name": "د. ليلى حداد",
+    "photo_url": "https://api.medlink.sy/storage/doctors/12.jpg",
+    "specialization": { "id": 3, "name": "أطفال" },
+    "clinics": [
+      {
+        "clinic_id": 45,
+        "address": {
+          "governorate": { "id": 1, "code": "Damascus", "name_ar": "دمشق" },
+          "text": "المزة، شارع الجلاء، بناء 12، طابق 3",
+          "latitude": "33.510414",
+          "longitude": "36.278336"
+        },
+        "phone_number": "+963112345678",
+        "working_hours": [
+          { "day_of_week": "sunday",  "start_time": "09:00", "end_time": "13:00", "daily_booking_opening_time": "07:30" },
+          { "day_of_week": "tuesday", "start_time": "16:00", "end_time": "20:00", "daily_booking_opening_time": "14:30" }
+        ],
+        "is_available": true,
+        "notes": "يرجى الحضور قبل الموعد بعشر دقائق وإحضار التقارير السابقة.",
+        "examination_fee": "50000.00",
+        "timezone": "Asia/Damascus"
+      },
+      {
+        "clinic_id": 61,
+        "address": {
+          "governorate": { "id": 9, "code": "Aleppo", "name_ar": "حلب" },
+          "text": "الفرقان، شارع النيل",
+          "latitude": null,
+          "longitude": null
+        },
+        "phone_number": null,
+        "working_hours": [
+          { "day_of_week": "thursday", "start_time": "10:00", "end_time": "14:00", "daily_booking_opening_time": null }
+        ],
+        "is_available": false,
+        "notes": null,
+        "examination_fee": null,
+        "timezone": "Asia/Damascus"
+      }
+    ]
+  }
+}
+```
+
+In the example above, clinic `61` has `is_available: false` — its subscription is inactive. Render it without a booking action, and do not call the availability endpoints in §7 for it. Clinic `45` is subscribed and bookable.
+
+| Status | `errors.code` | Condition | Client behaviour |
+|---|---|---|---|
+| 404 | `NOT_FOUND` | Unknown, inactive, or deleted doctor | Show a not-found state |
+| 429 | `RATE_LIMITED` | Public throttle | Honour `Retry-After` |
+
+---
+
+## 7. Patient Endpoints
+
+All require `Authorization: Bearer <patient access_token>` and a verified phone.
+
+### 7.1 Get own profile
+
+```
+GET /api/v1/patient/me
+```
+
+Validates the session and returns the authenticated patient. Called at app start, after OTP verification, and after a successful token refresh.
+
+```json
+{
+  "success": true, "message": null, "errors": null,
+  "data": {
+    "id": 501,
+    "phone": "+963991112233",
+    "full_name": "سامر خليل",
+    "date_of_birth": "1988-04-12",
+    "gender": "male",
+    "governorate": { "id": 1, "code": "Damascus", "name_ar": "دمشق" },
+    "is_phone_verified": true,
+    "created_at": "2026-07-02T14:31:07+03:00"
+  }
+}
+```
+
+| Status | `errors.code` | Client behaviour |
+|---|---|---|
+| 401 | `UNAUTHENTICATED` | Shared client refreshes once, then retries |
+| 403 | `PHONE_NOT_VERIFIED` | Clear session, restart the OTP flow |
+
+### 7.2 Update own profile
+
+```
+PATCH /api/v1/patient/me
+```
+
+| Field | Validation |
+|---|---|
+| `full_name` | `required\|string\|min:3\|max:255` |
+| `date_of_birth` | `nullable\|date\|after:1900-01-01\|before:today` |
+| `gender` | `nullable\|in:male,female` |
+| `governorate_id` | `nullable\|integer\|exists (active governorates only)` |
+| `phone` | **`prohibited`** |
+
+Sending `phone` returns `422`, it is not silently ignored. Phone changes must go through the OTP flow.
+
+```json
+{ "full_name": "سامر خليل", "date_of_birth": "1988-04-12", "gender": "male", "governorate_id": 1 }
+```
+
+Returns the same shape as §7.1 with `message: "تم تحديث البيانات بنجاح."`.
+
+| Status | `errors.code` | Condition |
+|---|---|---|
+| 422 | `VALIDATION_FAILED` | Rule violation, or `phone` was sent |
+| 429 | `RATE_LIMITED` | Write throttle |
+
+### 7.3 Availability window — which days can take an Advance booking
+
+```
+GET /api/v1/patient/clinics/{clinic}/availability
+```
+
+**Purpose.** The date-picker data source. Returns the upcoming days at this clinic that can still take an **Advance booking**.
+
+> ### Read this before using `remaining_capacity`
+>
+> **Every capacity number in this endpoint is Advance-booking capacity.** It is never Daily Capacity and never the session's total operational capacity. The response states this explicitly as `capacity_basis: "advance"`.
+>
+> A session can be nowhere near full and still return `remaining_capacity: 0` — because the Advance Quota is used up, or because the Daily window has opened and Advance booking is no longer reachable at all. That is correct, not a bug.
+
+#### The three capacity ideas, kept apart
+
+| Idea | Who sees it | Meaning |
+|---|---|---|
+| **Advance capacity** | Patients — this endpoint | How many more **Advance** bookings the session can take. Bounded by the Advance Quota *and* by total capacity, whichever is tighter (Scheduling Spec §18.1) |
+| **Daily Capacity** | Nobody, currently | `C − A`, fixed once when the Daily window opens, from the Advance count held at that instant (§6.1). That historical count is not stored, so it cannot be reconstructed — this API never reports it |
+| **Total capacity** | Clinic staff only | The session's planned total. Staff see it as `max_patients`; it is not a number a patient books against |
+
+#### How it works
+
+1. Read the clinic's configured advance booking window (default **7 days**).
+2. Walk forward day by day from today, in the clinic's timezone.
+3. A date is a **candidate** only if the clinic's weekly schedule has a session on that weekday. Unscheduled days are skipped and **do not count** toward the 7.
+4. A session is returned only if **all three** hold:
+   - the session is `open`;
+   - its **Daily window has not opened yet** — Spec §2 defines an Advance booking as one created *before* that moment;
+   - **Advance capacity remains**.
+5. A day whose sessions all fail that test is skipped entirely and **does not consume one of the 7 slots**. So the 7 days returned are the nearest 7 genuinely Advance-bookable days, not the next 7 calendar days.
+6. Stop after 7 available days, or at the hard **180-day calendar cap**, whichever comes first.
+7. If the cap is reached with none found, `days` is `[]` and `no_availability` is `true`.
+
+**The client cannot change the window.** There is no window parameter — the range is server-computed and recalculated on every request. Do not cache this response; capacity changes continuously.
+
+| Field | Notes |
+|---|---|
+| `capacity_basis` | Always `"advance"`. Present so a client can never mistake these numbers for total capacity |
+| `window_days` | The clinic's configured window, informational |
+| `calendar_cap_date` | The 180-day hard limit the search stopped at |
+| `no_availability` | `true` → display *"No appointments currently available, please try again later"*. A normal `200`, not an error |
+| `days[].sessions[].session_visit_id` | `null` means the session exists in the schedule but has no bookings yet. Still bookable — never invent an id |
+| `days[].sessions[].advance_booking_quota` | The Advance ceiling for the session, so a client can show "4 of 12 advance places left" without inferring it. `null` = no quota configured |
+| `days[].sessions[].remaining_capacity` | Remaining **Advance** capacity. `null` = unlimited. Never negative |
+| `days[].sessions[].accepting_bookings` | `true` when the session can take an Advance booking right now. Always `true` here, because sessions that cannot are filtered out — it is returned for shape-compatibility with §7.4, where it varies |
+
+> `accepting_bookings` intentionally ignores `end_time`. Per Booking Policy §12 the planned end is **not** a hard deadline — a session running past its scheduled end is not closed by that fact, and no warning is raised.
+
+> **There is no booking cutoff.** A five-minute pre-boundary cutoff was considered and deliberately dropped (Spec §16). Bookability depends on the Daily-window state and capacity, never on proximity to a boundary.
+
+> Once the Daily window has opened, a **clinic employee may still add patients manually**. That is a staff operation and never appears as patient-facing availability.
+
+```json
+{
+  "success": true, "message": null, "errors": null,
+  "data": {
+    "clinic_id": 45,
+    "timezone": "Asia/Damascus",
+    "capacity_basis": "advance",
+    "window_days": 7,
+    "calendar_cap_date": "2027-02-19",
+    "no_availability": false,
+    "days": [
+      {
+        "date": "2026-08-23", "day_of_week": "sunday",
+        "sessions": [
+          { "session_visit_id": 812, "start_time": "09:00", "end_time": "13:00",
+            "advance_booking_quota": 12, "remaining_capacity": 4, "accepting_bookings": true }
+        ]
+      },
+      {
+        "date": "2026-08-25", "day_of_week": "tuesday",
+        "sessions": [
+          { "session_visit_id": null, "start_time": "16:00", "end_time": "20:00",
+            "advance_booking_quota": 10, "remaining_capacity": 10, "accepting_bookings": true }
+        ]
+      }
+    ]
+  }
+}
+```
+
+In the first session, 8 of the 12 Advance places are taken, so 4 remain — even though the session's total capacity may leave far more places free overall. `2026-08-24` is absent: it is unscheduled, out of Advance capacity, or its Daily window has already opened. **Render only the dates returned.** Never fill gaps or extrapolate a calendar.
+
+| Status | `errors.code` | Condition |
+|---|---|---|
+| 401 | `UNAUTHENTICATED` | Token invalid — refresh once |
+| 403 | `PHONE_NOT_VERIFIED` | Restart OTP flow |
+| 403 | `FORBIDDEN` | Clinic is inactive |
+| 404 | `NOT_FOUND` | Unknown clinic |
+
+### 7.4 Availability for a single date
+
+```
+GET /api/v1/patient/clinics/{clinic}/availability/{date}
+```
+
+**Purpose.** After the patient picks a day, fetch that day's sessions, live **Advance** capacity, and Daily-window state — without re-fetching the whole window.
+
+`{date}` is `YYYY-MM-DD`. It must be today or later and within 180 days; a malformed or out-of-range date returns `422` rather than an empty result, so the client can explain *why* the day is unavailable.
+
+**This endpoint does not filter.** Unlike §7.3, every scheduled session on the date is returned — including ones with no Advance capacity left and ones whose Daily window has already opened. The patient asked about this date specifically, so the honest answer is the session plus the reason it cannot be booked in advance.
+
+**Use this endpoint for today to learn whether today's Daily window is open.** There is no separate daily-availability endpoint, and deliberately so: `daily_booking` below already carries that state per session, and a second endpoint would duplicate it and risk the two disagreeing.
+
+| Field | Notes |
+|---|---|
+| `capacity_basis` | Always `"advance"` |
+| `allow_patient_time_selection` | **Capability flag only** — whether a time-preference UI should be offered at all. It carries no list of selectable times |
+| `is_within_booking_window` | Whether this date is one of the Advance-bookable days §7.3 would return |
+| `sessions[].max_patients` | The session's total capacity, for display context. **Not** what `remaining_capacity` counts against |
+| `sessions[].booked_count` | All active appointments, both channels |
+| `sessions[].advance_booked_count` | Active **Advance** appointments only — the number `remaining_capacity` is measured against |
+| `sessions[].remaining_capacity` | Remaining **Advance** capacity. `0` once the Daily window opens. `null` = unlimited |
+| `sessions[].accepting_bookings` | Whether this session can take an Advance booking right now |
+| `sessions[].daily_booking` | Daily-window state — see below |
+
+#### `daily_booking`
+
+Reports only what the approved specification defines, and `null` for the rest rather than guessing.
+
+| Field | Notes |
+|---|---|
+| `enabled` | Whether the clinic accepts Daily bookings at all |
+| `opens_at` | ISO-8601. When the Daily window opens for this session. Configured by the clinic and may fall on the **previous day** (Spec §7.1). `null` when Daily booking is disabled or no opening offset is configured |
+| `has_opened` | Whether `opens_at` has passed. `null` when there is no opening moment to compare against. **Once `true`, Advance booking is closed for this session** |
+| `closes_at` | Always `null` — **undetermined**, see below |
+| `is_open_now` | Always `null` — **undetermined**, see below |
+| `undetermined` | Names the fields that could not be determined, so "unknown" is distinguishable from "not applicable" |
+
+**Why `closes_at` and `is_open_now` are `null`.** Spec §7.2 closes the window at the *earliest* of three events, and none is currently available:
+
+1. **Session midpoint** — §20 item 8 is **UNRESOLVED**: whether the midpoint uses the *planned* duration or the *actual* elapsed duration when a session started late has not been decided.
+2. **Staff stopping intake** — an explicit employee action that nothing persists.
+3. **Daily Capacity reached** — needs the Advance count held at the moment the window opened (§6.1), which is not stored.
+
+The clinic's `daily_booking_closes_minutes_before` setting is *not* the answer: Booking Policy §4 states it describes when the window *would* close under normal circumstances and "does not force-close Daily booking". Publishing it as `closes_at` would present a nominal value as an authoritative one. These fields will be populated when the specification resolves those points — the keys exist now so the contract does not change then.
+
+```json
+{
+  "success": true, "message": null, "errors": null,
+  "data": {
+    "clinic_id": 45,
+    "date": "2026-08-23",
+    "day_of_week": "sunday",
+    "timezone": "Asia/Damascus",
+    "capacity_basis": "advance",
+    "allow_patient_time_selection": false,
+    "is_within_booking_window": true,
+    "sessions": [
+      {
+        "session_visit_id": 812,
+        "start_time": "14:00",
+        "end_time": "18:00",
+        "status": "open",
+        "max_patients": 20,
+        "booked_count": 14,
+        "advance_booked_count": 8,
+        "advance_booking_quota": 12,
+        "remaining_capacity": 4,
+        "accepting_bookings": true,
+        "daily_booking": {
+          "enabled": true,
+          "opens_at": "2026-08-23T12:30:00+03:00",
+          "has_opened": false,
+          "closes_at": null,
+          "is_open_now": null,
+          "undetermined": ["closes_at", "is_open_now"]
+        }
+      }
+    ]
+  }
+}
+```
+
+Read that session as: 20 places planned, 14 taken (8 advance + 6 daily), 12 advance places allowed, 8 used — so **4 Advance places remain**, and Advance booking stays open until 12:30, when the Daily window opens.
+
+| Status | `errors.code` | Condition |
+|---|---|---|
+| 422 | `VALIDATION_FAILED` | Malformed date, past date, or beyond the 180-day cap |
+| 200 | — | Valid date with no scheduled session → `sessions: []` |
+| 403 | `FORBIDDEN` | Clinic is inactive |
+| 404 | `NOT_FOUND` | Unknown clinic |
+
+### 7.5 List own active appointments
+
+```
+GET /api/v1/patient/visits
+```
+
+Returns only the authenticated patient's own appointments. There is no patient-id parameter and no way to request another patient's records.
+
+> **Active appointments only.** This endpoint returns exactly the four live states — `booked`, `called`, `in_progress`, `late`. Completed, no-show and cancelled appointments are **not** returned and cannot be requested.
+>
+> `late` is included on purpose. It is the patient-facing name for *turn passed, patient present and waiting* (Scheduling Spec §10) — an appointment very much in progress from the patient's side. Internally the clinic tracks it as `deferred`, but **that staff-facing term is never sent to a patient and is not accepted as a filter value** (§9). Use `late`.
+>
+> **There is no appointment-history endpoint.** One has not been approved. A cancelled or completed appointment simply disappears from this list — clients should not treat that as an error or retain a stale copy.
+
+| Query parameter | Validation |
+|---|---|
+| `status` | `nullable\|in:booked,called,in_progress,late` |
+| `scope` | `nullable\|in:upcoming,past` — filters by the session's date, not by status |
+| `page` | `nullable\|integer\|min:1` |
+| `per_page` | `nullable\|integer\|between:1,50` |
+
+Passing `completed`, `no_show` or `cancelled` as `status` returns **`422 VALIDATION_FAILED`**, not an empty list, so a client is told plainly that the value is outside this contract.
+
+`GET /api/v1/patient/visits/{visit}` (§7.6) is unaffected: a patient may still read one of their own appointments by id in any status, which is what makes the cancellation response in §7.7 meaningful.
+
+```json
+{
+  "success": true, "message": null, "errors": null,
+  "data": {
+    "items": [
+      {
+        "id": 9001,
+        "clinic": {
+          "clinic_id": 45,
+          "doctor": { "id": 12, "full_name": "د. ليلى حداد" },
+          "address": { "governorate": { "id": 1, "code": "Damascus", "name_ar": "دمشق" },
+                       "text": "المزة، شارع الجلاء، بناء 12، طابق 3" },
+          "phone_number": "+963112345678",
+          "timezone": "Asia/Damascus"
+        },
+        "session": { "session_date": "2026-08-23", "start_time": "09:00", "end_time": "13:00", "status": "open" },
+        "status": "booked",
+        "booking_channel": "advance",
+        "attendee_name": null,
+        "booked_at": "2026-08-16T10:22:41+03:00",
+        "checked_in_at": null,
+        "cancellation_reason": null
+      }
+    ],
+    "pagination": { "current_page": 1, "per_page": 15, "total": 3, "last_page": 1, "has_more": false }
+  }
+}
+```
+
+#### `queue_number` and `expected_time`
+
+Both are returned, and both need care on the client.
+
+**`queue_number` may be `null`.** It is assigned when the day's queue is run — **triggered by session start**, not by the Daily booking window closing (Scheduling Spec §7.3, §5). A patient added after the queue run keeps `null` until they are called. While `null`, show the approved copy: **"Queue number will be assigned when the session queue starts."** Never substitute a placeholder, a provisional number, or a computed guess. Once a number appears it is permanent: MedLink will never show a patient one number and later replace it.
+
+**`expected_time` only ever moves later.** It is an approximate, server-derived estimate (Scheduling Spec §12) and may be revised as the session runs — but **never to an earlier time.** Build the UI on that guarantee: a patient told 11:20 will never be told 11:05.
+
+**No two appointments ever share the same `expected_time`.** Values are always sequential in queue order and separated by at least the clinic's consultation duration (Scheduling Spec §12.7). Do not treat two visible appointments with the same time as a valid state to render — it cannot occur.
+
+Consequently, none of the following will pull an appointment forward: another patient cancelling, a no-show, an unfilled gap in the queue, or consultations running unusually fast. If the clinic can see a waiting patient sooner, staff do that explicitly, and it changes nobody else's number or time.
+
+Never compute either value locally, and never sort by `expected_time` — order comes from the server.
+
+### 7.6 Get one appointment
+
+```
+GET /api/v1/patient/visits/{visit}
+```
+
+Same object shape as one `items[]` entry in §7.5.
+
+| Status | `errors.code` | Condition |
+|---|---|---|
+| 403 / 404 | `FORBIDDEN` / `NOT_FOUND` | The appointment belongs to another patient |
+
+### 7.7 Cancel own appointment
+
+```
+POST /api/v1/patient/visits/{visit}/cancel
+```
+
+**Purpose.** Patient-initiated cancellation, implementing Booking Policy §13 and §14.
+
+| Field | Validation |
+|---|---|
+| `reason` | `nullable\|string\|max:255` |
+
+#### Policy behaviour
+
+- **Cancelling before the appointment day (§13)** frees the capacity; it becomes available again for advance booking.
+- **Cancelling on the appointment day (§14)** does **not** reopen advance capacity. It creates an operational gap that clinic staff may use for a patient physically present at the clinic.
+- Cancellation **never renumbers anyone.** Other patients' positions are unaffected, and the cancelled appointment retains its own number. This is a status change, not a deletion.
+- **Cancellation advances nobody.** No other patient's `expected_time` is moved earlier as a result, whether or not the gap is filled. The same applies to a no-show (Scheduling Spec §11).
+- Only an appointment in `booked` status can be cancelled by the patient. Once called, in progress, completed, or already cancelled, it returns `409`.
+
+```json
+{ "reason": "ظرف طارئ" }
+```
+
+```json
+{
+  "success": true, "message": "تم إلغاء الموعد.", "errors": null,
+  "data": { "id": 9001, "status": "cancelled", "cancellation_reason": "ظرف طارئ",
+            "cancelled_on_appointment_day": false }
+}
+```
+
+| Status | `errors.code` | Condition | Client behaviour |
+|---|---|---|---|
+| 409 | `CANCELLATION_NOT_ALLOWED` | Not in `booked` status | Refresh the appointment and show its real state |
+| 403 / 404 | `FORBIDDEN` / `NOT_FOUND` | Another patient's appointment | Generic error |
+| 422 | `VALIDATION_FAILED` | `reason` too long | Field error |
+
+---
+
+## 8. Client Integration Notes
+
+**Every documented key is always present.** Absent-vs-null is not a meaningful distinction in this API; model all optional values as nullable.
+
+**Times and dates.** Dates are `YYYY-MM-DD`. Times of day are `HH:MM` (24-hour). Timestamps are ISO-8601 with offset. **Times of day are in the clinic's `timezone`, not the device's** — always render them against the `timezone` field, never the device locale, or a patient travelling will see the wrong hour.
+
+**Money** is a decimal string (`"50000.00"`), not a float. Parse it as a decimal type.
+
+**`phone_number: null` means hidden, not missing.** The clinic chose not to publish it. Hide the call action; do not show an empty field or a placeholder.
+
+**Different notions of "can I book here?"** — do not conflate them:
+
+| Signal | Source | Means |
+|---|---|---|
+| `is_available` | §6.4 | The clinic's subscription is active. `false` → not bookable at all |
+| `working_hours` | §6.4 | The recurring weekly schedule. Reference information only; it does not prove a given date is open |
+| `remaining_capacity` | §7.3 / §7.4 | How many more **Advance** bookings this session can take. Never Daily Capacity, never total capacity |
+| `daily_booking.has_opened` | §7.4 | Whether the Daily window has opened for this session. **Once `true`, Advance booking is closed** and `remaining_capacity` is `0` |
+| `accepting_bookings` | §7.3 / §7.4 | Whether this session can take an **Advance** booking right now: open, Advance capacity remaining, Daily window not yet opened. **This is the field that means "advance-bookable now"** |
+
+### Advance capacity vs. the Daily window
+
+These are two different gates, and a session must pass both:
+
+1. **Advance capacity** is a *quantity* — how many Advance places are left. It shrinks as bookings are made, in either channel, because a Daily booking still consumes one of the session's total places.
+2. **The Daily window** is a *deadline* — the moment Advance booking stops being possible at all. Before `opens_at` a session accepts Advance bookings; from `opens_at` onward it does not, however much quota is left, because Spec §2 defines an Advance booking as one created before that moment.
+
+So `remaining_capacity: 0` has two possible causes, and the UI should read them differently:
+
+- **Quota exhausted** (`daily_booking.has_opened` is `false`) — the advance places are gone; try another day.
+- **Window opened** (`daily_booking.has_opened` is `true`) — advance booking has closed for the day; the remaining places are Daily, which this API does not currently quantify.
+
+**Daily Capacity is never reported.** It is fixed when the window opens, from the Advance count held at that instant (Spec §6.1), and that historical count is not stored — so it cannot be reconstructed. Do not infer it from `max_patients − booked_count`; that is total remaining capacity, which is a staff-facing number and not what a patient can book against.
+
+**Never render `notes` or any patient/clinic-supplied text as HTML.** These are user-controlled strings.
+
+**Availability is never cacheable.** Capacity changes continuously and Policy §7 requires recalculation per request. Re-fetch on screen focus.
+
+**Pagination.** Use `pagination.has_more` to drive infinite scroll rather than comparing page numbers.
+
+**Errors.** Branch on `errors.code`. `message` is human-facing, localized, and may change without notice.
+
+---
+
+## 9. Enumerations
+
+| Enum | Values |
+|---|---|
+| Appointment status | `booked`, `called`, `in_progress`, `late`, `completed`, `no_show`, `cancelled`. Only the first four are returned by §7.5; the rest can appear on a single appointment read by id (§7.6) |
+
+> **Late-patient visibility — do not expose the internal term.** Internally, a late appointment (turn passed, patient present and waiting) is tracked as `deferred` — but that is a **staff-facing term** (see `STAFF_API_DOCS.md` §8.1). The Patient API represents the same state with a safe, understandable value instead, distinct from the raw internal enum: **`status: "late"`**, returned wherever a patient reads their own appointment (§7.5, §7.6). `deferred` is never sent to a patient and is rejected as a filter value with `422`. A late patient keeps their existing `queue_number` and is never automatically moved to the end of the queue, renumbered, or converted to `no_show`. The system does not automatically change their position or automatically insert them into consultation — only an explicit staff action does either (Scheduling Spec §10).
+| Booking channel | `advance`, `daily` — classification and reporting only; it does **not** create separate queues or affect ordering (Policy §3) |
+| Session status | `open`, `paused`, `completed`, `cancelled` |
+| Day of week | `sunday`, `monday`, `tuesday`, `wednesday`, `thursday`, `friday`, `saturday` |
+| Gender | `male`, `female` |
+
+### Governorates
+
+| `code` | `name_ar` | | `code` | `name_ar` |
+|---|---|---|---|---|
+| `Damascus` | دمشق | | `Tartus` | طرطوس |
+| `Rif Dimashq` | ريف دمشق | | `Latakia` | اللاذقية |
+| `Quneitra` | القنيطرة | | `Hama` | حماة |
+| `Daraa` | درعا | | `Idlib` | إدلب |
+| `As-Suwayda` | السويداء | | `Aleppo` | حلب |
+| `Homs` | حمص | | `Raqqa` | الرقة |
+| | | | `Deir ez-Zor` | دير الزور |
+| | | | `Hasakah` | الحسكة |
+
+---
+
+## 10. Endpoint Summary
+
+| Method | URI | Auth |
+|---|---|---|
+| GET | `/api/v1/governorates` | Public |
+| GET | `/api/v1/specializations` | Public |
+| GET | `/api/v1/doctors` | Public |
+| GET | `/api/v1/doctors/{doctor}` | Public |
+| GET | `/api/v1/patient/me` | Patient |
+| PATCH | `/api/v1/patient/me` | Patient |
+| GET | `/api/v1/patient/clinics/{clinic}/availability` | Patient |
+| GET | `/api/v1/patient/clinics/{clinic}/availability/{date}` | Patient |
+| GET | `/api/v1/patient/visits` | Patient |
+| GET | `/api/v1/patient/visits/{visit}` | Patient |
+| POST | `/api/v1/patient/visits/{visit}/cancel` | Patient |
+
+---
+
+## 11. Scheduling Rules — Approved, and What Remains Open
+
+The scheduling rules are now approved in [`SCHEDULING_ALGORITHM_SPECIFICATION.md`](./SCHEDULING_ALGORITHM_SPECIFICATION.md). The blanket block previously imposed by Booking Policy §20 is **lifted** for everything that specification settles.
+
+### Approved and no longer blocked
+
+| Capability | Governing rule |
+|---|---|
+| Patient-visible `queue_number`, its `null` state before assignment, and the exact copy shown while unassigned | Spec §5 |
+| `expected_time`, the guarantee that it never moves earlier, and that no two appointments ever share one | Spec §12, §12.7, §13 |
+| Advance distribution across the session and the fixed advance:daily ratio | Spec §6 |
+| Daily Capacity and the daily-window open/close rules | Spec §6.1, §7.1, §7.2 |
+| **The queue run — triggered by session start, independent of the Daily window's state** | Spec §7.3 |
+| Live queue position, including post-start Daily claims (uncapped) and staff-directed insertions (capped at 3 per gap) | Spec §8.4, §8.5 |
+| Cancellation and no-show behavior | Spec §11 |
+| Late-patient handling — a safe patient-facing representation, distinct from the internal `deferred` term | Spec §10 |
+| Session continuation past the planned end | Spec §15 |
+| The full Idempotency-Key contract | Spec §17 |
+
+### Still UNRESOLVED — do not build against these
+
+1. **The exact general-case distribution accumulator** (Spec §6.3) — required inputs, rounding direction, and the one-Advance/zero-Advance special cases are approved; the general position-allocation function is not.
+2. **Internal-key gap width for staff-directed insertion** (Spec §8.5).
+3. The exact field name and shape for the patient-facing "late" representation (Spec §10) — the *behavior* is approved; the response schema is not yet written here.
+
+**Persistence — excluded from this documentation pass by direction:** where idempotency keys and unassigned queue numbers are stored (Spec §17, §5).
+
+### Endpoint status
+
+Booking creation and rescheduling are **unblocked by rule**, but their request and response schemas are not yet written into this document, and the data-model work supporting the unassigned `queue_number` state is **deferred to a separate authorized pass**.
+
+**For client developers:** the *rules* above are stable and safe to design against — in particular, build on the guarantee that `expected_time` never moves earlier and that an assigned `queue_number` never changes. Do not build against a guessed booking *payload*; the schema will be added here before implementation.
+
+---
+
+## 12. Change Log
+
+| Version | Date | Change |
+|---|---|---|
+| v1 draft | 2026-08-21 | Initial contract. Discovery consolidated into `GET /api/v1/doctors/{doctor}`; standard envelope introduced for all `/api/v1` endpoints; booking creation deferred under Policy §20 |
+| v2 draft | 2026-08-22 | Aligned to the approved Scheduling Algorithm specification. `daily_booking_opening_time` documented as clinic-configured and possibly one day before the session; `accepting_bookings` now reflects the daily-window close (midpoint / staff stop / Daily Capacity). Availability capacity restated against Daily Capacity (`max_patients − advance booked at window-open`). `queue_number` (nullable until assigned) and `expected_time` (never moves earlier) both documented. Cancellation and no-show clarified to advance nobody. `deferred` defined as *late*. `Idempotency-Key` added; booking cutoff explicitly dropped. §11 rewritten from a governance block to an approved-rules summary. **No schema changes specified.** |
+| v3 draft | 2026-08-22 | **The internal `deferred` term is no longer exposed to patients** — the status enum now documents a distinct, safe patient-facing representation instead (superseding v2's direct exposure). **Queue run corrected to session start**, independent of the Daily window's state. `queue_number`-unassigned copy set to the exact approved text. `expected_time` documented as never shared between two appointments. Idempotency-Key contract fully specified (24-hour retention, same/different-payload behavior). §11's UNRESOLVED list narrowed accordingly. |
+| v4 draft | 2026-08-22 | **`remaining_capacity` now means remaining Advance-booking capacity only** on §7.3 and §7.4 — never Daily Capacity, never total capacity — and the responses carry `capacity_basis: "advance"` to say so. §7.3 returns only days that can still take an Advance booking, skipping unscheduled days, days out of Advance quota, and sessions whose Daily window has already opened. §7.4 adds a per-session `daily_booking` block (`enabled`, `opens_at`, `has_opened`), with `closes_at` and `is_open_now` reported as **undetermined** because Spec §7.2's three close conditions are unresolved or unpersisted; §7.4 answers "is today's Daily window open", so **no separate daily-availability endpoint was created**. §7.5 now returns **active appointments only** (`booked`, `called`, `in_progress`, `late`); history statuses are excluded and rejected as filter values. The internal `deferred` term is mapped to the patient-facing `late` everywhere. |

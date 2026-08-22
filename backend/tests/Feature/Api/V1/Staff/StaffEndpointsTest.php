@@ -1,0 +1,793 @@
+<?php
+
+namespace Tests\Feature\Api\V1\Staff;
+
+use App\Models\Clinic;
+use App\Models\ClinicPatient;
+use App\Models\ClinicStaff;
+use App\Models\Patient;
+use App\Models\ScheduleTemplate;
+use App\Models\SessionVisit;
+use App\Models\Visit;
+use App\Services\Auth\ApiTokenService;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Route;
+use Tests\TestCase;
+
+class StaffEndpointsTest extends TestCase
+{
+    use RefreshDatabase;
+
+    /**
+     * Sanctum's RequestGuard memoises the resolved user and a test shares one
+     * application instance across requests, so switching principals mid-test
+     * would otherwise keep authenticating as the first one — and an assertion
+     * about the second principal would silently be about the first. Each real
+     * HTTP request starts with clean guard state; this restores it.
+     */
+    private function actingAsStaff(?ClinicStaff $staff = null, string $role = 'secretary'): ClinicStaff
+    {
+        Auth::forgetGuards();
+
+        $staff ??= ClinicStaff::factory()->create(['role' => $role, 'status' => 'active']);
+
+        $token = app(ApiTokenService::class)
+            ->issueFor($staff, 'staff-endpoint-test', '127.0.0.1', ['*'])
+            ->accessToken;
+
+        $this->withHeader('Authorization', 'Bearer '.$token);
+
+        return $staff;
+    }
+
+    // ---------------------------------------------------------------- profile
+
+    public function test_staff_profile_returns_clinic_context_and_never_the_password(): void
+    {
+        $staff = $this->actingAsStaff();
+
+        $response = $this->getJson('/api/v1/staff/me')->assertOk();
+
+        $response->assertJsonPath('data.id', $staff->id)
+            ->assertJsonPath('data.clinic.clinic_id', $staff->clinic_id);
+
+        $this->assertStringNotContainsString('password', $response->getContent());
+    }
+
+    // --------------------------------------------------------------- settings
+
+    public function test_both_roles_can_read_and_update_clinic_settings(): void
+    {
+        foreach (['doctor', 'secretary'] as $role) {
+            $staff = $this->actingAsStaff(role: $role);
+
+            $this->getJson("/api/v1/staff/clinics/{$staff->clinic_id}/settings")
+                ->assertOk()
+                ->assertJsonPath('data.clinic_id', $staff->clinic_id);
+
+            $this->patchJson("/api/v1/staff/clinics/{$staff->clinic_id}/settings", [
+                'standard_appointment_duration_minutes' => 20,
+            ])
+                ->assertOk()
+                ->assertJsonPath('data.standard_appointment_duration_minutes', 20);
+        }
+    }
+
+    public function test_settings_expose_the_full_booking_configuration(): void
+    {
+        $staff = $this->actingAsStaff();
+
+        $data = $this->getJson("/api/v1/staff/clinics/{$staff->clinic_id}/settings")->json('data');
+
+        foreach ([
+            'standard_appointment_duration_minutes',
+            'advance_booking_window_days',
+            'daily_booking_enabled',
+            'daily_booking_opens_minutes_before',
+            'daily_booking_closes_minutes_before',
+            'allow_patient_time_selection',
+            'show_phone_to_patients',
+            'contact_phone',
+            'status',
+        ] as $field) {
+            $this->assertArrayHasKey($field, $data, "[{$field}] should be visible to staff.");
+        }
+    }
+
+    public function test_another_clinics_settings_are_forbidden_on_read_and_write(): void
+    {
+        $other = Clinic::factory()->create();
+        $this->actingAsStaff();
+
+        $this->getJson("/api/v1/staff/clinics/{$other->id}/settings")->assertForbidden();
+
+        $this->patchJson("/api/v1/staff/clinics/{$other->id}/settings", [
+            'standard_appointment_duration_minutes' => 30,
+        ])->assertForbidden();
+
+        $this->assertSame(15, $other->fresh()->standard_appointment_duration_minutes);
+    }
+
+    public function test_administrative_settings_are_rejected(): void
+    {
+        $staff = $this->actingAsStaff();
+        $uri = "/api/v1/staff/clinics/{$staff->clinic_id}/settings";
+
+        foreach (['doctor_id' => 1, 'governorate_id' => 1, 'status' => 'inactive', 'clinic_id' => 1] as $field => $value) {
+            $this->patchJson($uri, [$field => $value])
+                ->assertStatus(422)
+                ->assertJsonPath('errors.code', 'VALIDATION_FAILED');
+        }
+
+        // Subscription state is untouched: staff cannot deactivate their clinic.
+        $this->assertSame('active', $staff->clinic->fresh()->status);
+    }
+
+    public function test_settings_bounds_are_enforced(): void
+    {
+        $staff = $this->actingAsStaff();
+        $uri = "/api/v1/staff/clinics/{$staff->clinic_id}/settings";
+
+        $this->patchJson($uri, ['advance_booking_window_days' => 181])->assertStatus(422);
+        $this->patchJson($uri, ['standard_appointment_duration_minutes' => 4])->assertStatus(422);
+
+        // Both offsets count backwards from the session start, so closing must
+        // not sit further back than opening.
+        $this->patchJson($uri, [
+            'daily_booking_opens_minutes_before' => 30,
+            'daily_booking_closes_minutes_before' => 90,
+        ])->assertStatus(422);
+
+        // Scheduling Spec §7.1 permits opening on the previous day.
+        $this->patchJson($uri, [
+            'daily_booking_opens_minutes_before' => 1500,
+            'daily_booking_closes_minutes_before' => 30,
+        ])->assertOk();
+    }
+
+    // ------------------------------------------------------- schedule templates
+
+    public function test_both_roles_can_manage_schedule_templates(): void
+    {
+        foreach (['doctor', 'secretary'] as $role) {
+            $this->actingAsStaff(role: $role);
+
+            $created = $this->postJson('/api/v1/staff/schedule-templates', [
+                'day_of_week' => 'sunday',
+                'start_time' => '09:00',
+                'end_time' => '13:00',
+                'max_patients' => 20,
+                'advance_booking_quota' => 12,
+            ])->assertCreated()->json('data');
+
+            $this->patchJson('/api/v1/staff/schedule-templates/'.$created['id'], ['max_patients' => 25])
+                ->assertOk()
+                ->assertJsonPath('data.max_patients', 25);
+
+            $this->deleteJson('/api/v1/staff/schedule-templates/'.$created['id'])->assertOk();
+        }
+    }
+
+    public function test_advance_quota_cannot_exceed_capacity(): void
+    {
+        $this->actingAsStaff();
+
+        $this->postJson('/api/v1/staff/schedule-templates', [
+            'day_of_week' => 'sunday',
+            'start_time' => '09:00',
+            'end_time' => '13:00',
+            'max_patients' => 10,
+            'advance_booking_quota' => 11,
+        ])->assertStatus(422);
+    }
+
+    public function test_overlapping_templates_on_the_same_day_are_rejected(): void
+    {
+        $staff = $this->actingAsStaff();
+
+        ScheduleTemplate::factory()->forClinic($staff->clinic)
+            ->onDay('sunday')->between('09:00:00', '13:00:00')->create();
+
+        $this->postJson('/api/v1/staff/schedule-templates', [
+            'day_of_week' => 'sunday',
+            'start_time' => '12:00',
+            'end_time' => '15:00',
+        ])->assertStatus(422);
+
+        // Adjacent is not overlapping.
+        $this->postJson('/api/v1/staff/schedule-templates', [
+            'day_of_week' => 'sunday',
+            'start_time' => '13:00',
+            'end_time' => '15:00',
+        ])->assertCreated();
+    }
+
+    public function test_end_time_must_follow_start_time_and_clinic_id_is_rejected(): void
+    {
+        $this->actingAsStaff();
+
+        $this->postJson('/api/v1/staff/schedule-templates', [
+            'day_of_week' => 'sunday',
+            'start_time' => '13:00',
+            'end_time' => '09:00',
+        ])->assertStatus(422);
+
+        $this->postJson('/api/v1/staff/schedule-templates', [
+            'day_of_week' => 'sunday',
+            'start_time' => '09:00',
+            'end_time' => '13:00',
+            'clinic_id' => 999,
+        ])->assertStatus(422);
+    }
+
+    public function test_a_created_template_always_belongs_to_the_callers_clinic(): void
+    {
+        $staff = $this->actingAsStaff();
+
+        $id = $this->postJson('/api/v1/staff/schedule-templates', [
+            'day_of_week' => 'monday',
+            'start_time' => '09:00',
+            'end_time' => '13:00',
+        ])->assertCreated()->json('data.id');
+
+        $this->assertSame($staff->clinic_id, ScheduleTemplate::find($id)->clinic_id);
+    }
+
+    public function test_another_clinics_template_cannot_be_touched(): void
+    {
+        $foreign = ScheduleTemplate::factory()->create();
+        $this->actingAsStaff();
+
+        $this->patchJson('/api/v1/staff/schedule-templates/'.$foreign->id, ['max_patients' => 5])
+            ->assertForbidden();
+
+        $this->deleteJson('/api/v1/staff/schedule-templates/'.$foreign->id)->assertForbidden();
+    }
+
+    // --------------------------------------------------------------- sessions
+
+    public function test_a_session_can_be_fetched_by_date_for_the_callers_clinic(): void
+    {
+        $staff = $this->actingAsStaff();
+        $template = ScheduleTemplate::factory()->forClinic($staff->clinic)->create();
+
+        $today = Carbon::now($staff->clinic->timezone)->startOfDay();
+
+        $mine = SessionVisit::factory()->fromTemplate($template)
+            ->onDate($today->toDateString())->create();
+
+        SessionVisit::factory()->create(); // another clinic, same date range
+
+        $this->getJson('/api/v1/staff/sessions/by-date/'.$today->toDateString())
+            ->assertOk()
+            ->assertJsonPath('data.id', $mine->id)
+            ->assertJsonPath('data.session_date', $today->toDateString());
+    }
+
+    public function test_by_date_returns_404_when_the_clinic_has_no_session_that_day(): void
+    {
+        $staff = $this->actingAsStaff();
+        ScheduleTemplate::factory()->forClinic($staff->clinic)->create();
+
+        $this->getJson('/api/v1/staff/sessions/by-date/'.Carbon::today()->addYear()->toDateString())
+            ->assertNotFound()
+            ->assertJsonPath('errors.code', 'NOT_FOUND');
+    }
+
+    public function test_by_date_never_reaches_another_clinics_session(): void
+    {
+        $foreign = SessionVisit::factory()->create();
+        $this->actingAsStaff();
+
+        // The date exists — but not for this clinic, so it is a 404, never data.
+        $this->getJson('/api/v1/staff/sessions/by-date/'.$foreign->session_date)
+            ->assertNotFound();
+    }
+
+    public function test_by_date_rejects_a_malformed_date_distinctly_from_an_empty_day(): void
+    {
+        $this->actingAsStaff();
+
+        foreach (['not-a-date', '2026-13-45', '20260823'] as $bad) {
+            $this->getJson('/api/v1/staff/sessions/by-date/'.$bad)
+                ->assertStatus(422)
+                ->assertJsonPath('errors.code', 'VALIDATION_FAILED');
+        }
+    }
+
+    public function test_by_date_uses_the_clinic_timezone(): void
+    {
+        $staff = $this->actingAsStaff();
+        $staff->clinic->update(['timezone' => 'Asia/Damascus']);
+
+        $template = ScheduleTemplate::factory()->forClinic($staff->clinic)->create();
+        $clinicToday = Carbon::now('Asia/Damascus')->startOfDay();
+
+        SessionVisit::factory()->fromTemplate($template)
+            ->onDate($clinicToday->toDateString())->create();
+
+        $this->getJson('/api/v1/staff/sessions/by-date/'.$clinicToday->toDateString())
+            ->assertOk();
+    }
+
+    public function test_the_old_session_list_endpoint_is_gone(): void
+    {
+        $this->actingAsStaff();
+
+        $this->getJson('/api/v1/staff/sessions')->assertNotFound();
+        $this->assertFalse(Route::has('api.v1.staff.sessions.index'));
+    }
+
+    public function test_a_cross_clinic_session_is_not_found(): void
+    {
+        $foreign = SessionVisit::factory()->create();
+        $this->actingAsStaff();
+
+        $this->getJson('/api/v1/staff/sessions/'.$foreign->id)->assertForbidden();
+    }
+
+    public function test_capacity_counters_follow_the_specification(): void
+    {
+        $staff = $this->actingAsStaff();
+        $template = ScheduleTemplate::factory()->forClinic($staff->clinic)->withCapacity(3, 2)->create();
+        $session = SessionVisit::factory()->fromTemplate($template)->create();
+
+        Visit::factory()->forSession($session)->create();
+        Visit::factory()->forSession($session)->dailyChannel()->create();
+        Visit::factory()->forSession($session)->cancelled()->create();
+
+        $capacity = $this->getJson('/api/v1/staff/sessions/'.$session->id)
+            ->assertOk()
+            ->json('data.capacity');
+
+        // Cancelled rows stop consuming capacity but keep their queue number.
+        $this->assertSame(2, $capacity['booked_count']);
+        $this->assertSame(1, $capacity['remaining_capacity']);
+        $this->assertSame(1, $capacity['advance_count']);
+        $this->assertSame(1, $capacity['daily_count']);
+        $this->assertSame(1, $capacity['remaining_advance_quota']);
+        $this->assertSame(0, $capacity['over_capacity_count']);
+    }
+
+    public function test_over_capacity_count_is_total_based_and_never_negative(): void
+    {
+        // Scheduling Spec §18.2 — total-based, superseding an earlier
+        // Daily-based formulation, and reported as 0 rather than negative.
+        $staff = $this->actingAsStaff();
+        $template = ScheduleTemplate::factory()->forClinic($staff->clinic)->withCapacity(1, 1)->create();
+        $session = SessionVisit::factory()->fromTemplate($template)->create();
+
+        Visit::factory()->forSession($session)->create();
+
+        $this->assertSame(
+            0,
+            $this->getJson('/api/v1/staff/sessions/'.$session->id)->json('data.capacity.over_capacity_count')
+        );
+
+        Visit::factory()->forSession($session)->create();
+        Visit::factory()->forSession($session)->create();
+
+        $capacity = $this->getJson('/api/v1/staff/sessions/'.$session->id)->json('data.capacity');
+
+        $this->assertSame(2, $capacity['over_capacity_count']);
+        // Negative remaining is real information for staff, so it is not clamped.
+        $this->assertSame(-2, $capacity['remaining_capacity']);
+    }
+
+    // ------------------------------------------------------------ queue view
+
+    public function test_the_queue_is_ordered_by_queue_number_not_by_channel(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+
+        // Interleave channels so a channel-based sort would produce a different
+        // order. There is one unified queue per session (Spec §3 rules 1-2).
+        Visit::factory()->forSession($session)->dailyChannel()->create();
+        Visit::factory()->forSession($session)->create();
+        Visit::factory()->forSession($session)->dailyChannel()->create();
+
+        $items = $this->getJson("/api/v1/staff/sessions/{$session->id}/visits")
+            ->assertOk()
+            ->assertJsonPath('data.ordering', 'queue_number_asc')
+            ->json('data.items');
+
+        $numbers = array_column($items, 'internal_queue_number');
+        $sorted = $numbers;
+        sort($sorted);
+
+        $this->assertSame($sorted, $numbers);
+        $this->assertSame(['daily', 'advance', 'daily'], array_column($items, 'booking_channel'));
+    }
+
+    public function test_cancelled_appointments_are_hidden_but_keep_their_number(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+
+        Visit::factory()->forSession($session)->create();
+        $cancelled = Visit::factory()->forSession($session)->cancelled()->create();
+        Visit::factory()->forSession($session)->create();
+
+        $visible = $this->getJson("/api/v1/staff/sessions/{$session->id}/visits")->json('data.items');
+        $this->assertCount(2, $visible);
+
+        // The sequence legitimately has a gap where the cancelled row sits.
+        $this->assertSame([1, 3], array_column($visible, 'internal_queue_number'));
+        $this->assertSame(2, $cancelled->fresh()->queue_number);
+
+        $withCancelled = $this->getJson("/api/v1/staff/sessions/{$session->id}/visits?include_cancelled=1")
+            ->json('data.items');
+        $this->assertCount(3, $withCancelled);
+    }
+
+    public function test_booking_origin_is_independent_of_booking_channel(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+
+        Visit::factory()->forSession($session)->create();
+        Visit::factory()->forSession($session)->dailyChannel()->bookedByStaff($staff)->create();
+
+        $items = $this->getJson("/api/v1/staff/sessions/{$session->id}/visits")->json('data.items');
+
+        $this->assertNull($items[0]['booked_by_staff']);
+        $this->assertSame('advance', $items[0]['booking_channel']);
+        $this->assertSame($staff->id, $items[1]['booked_by_staff']['id']);
+        $this->assertSame('daily', $items[1]['booking_channel']);
+    }
+
+    public function test_the_queue_carries_no_expected_time(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        Visit::factory()->forSession($session)->create();
+
+        $item = $this->getJson("/api/v1/staff/sessions/{$session->id}/visits")->json('data.items.0');
+
+        $this->assertArrayHasKey('expected_time', $item);
+        $this->assertNull($item['expected_time']);
+    }
+
+    // ------------------------------------------------------------- lifecycle
+
+    public function test_pause_and_resume_toggle_the_operational_state(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+
+        $this->postJson("/api/v1/staff/sessions/{$session->id}/pause")
+            ->assertOk()->assertJsonPath('data.status', 'paused');
+
+        $this->postJson("/api/v1/staff/sessions/{$session->id}/resume")
+            ->assertOk()->assertJsonPath('data.status', 'open');
+    }
+
+    public function test_manual_session_completion_is_not_exposed(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+
+        // A session finishes by derivation, never by assertion — otherwise a day
+        // could be closed while a patient is still waiting.
+        $this->postJson("/api/v1/staff/sessions/{$session->id}/complete")->assertNotFound();
+        $this->assertFalse(Route::has('api.v1.staff.sessions.complete'));
+        $this->assertFalse($staff->can('complete', $session));
+
+        $this->assertSame('open', $session->fresh()->status);
+    }
+
+    public function test_pause_and_resume_touch_nothing_but_the_session_status(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+
+        $first = Visit::factory()->forSession($session)->create();
+        $second = Visit::factory()->forSession($session)->called()->create();
+
+        $before = [
+            [$first->queue_number, $first->status],
+            [$second->queue_number, $second->status],
+        ];
+
+        $this->postJson("/api/v1/staff/sessions/{$session->id}/pause")->assertOk();
+        $this->postJson("/api/v1/staff/sessions/{$session->id}/resume")->assertOk();
+
+        $after = [
+            [$first->fresh()->queue_number, $first->fresh()->status],
+            [$second->fresh()->queue_number, $second->fresh()->status],
+        ];
+
+        // No renumbering, no silent postponement, no status churn.
+        $this->assertSame($before, $after);
+    }
+
+    public function test_repeating_pause_is_rejected_rather_than_applied_twice(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+
+        $this->postJson("/api/v1/staff/sessions/{$session->id}/pause")->assertOk();
+
+        $this->postJson("/api/v1/staff/sessions/{$session->id}/pause")
+            ->assertStatus(409)
+            ->assertJsonPath('errors.code', 'SESSION_NOT_ACTIVE')
+            ->assertJsonPath('errors.details.current_status', 'paused');
+
+        $this->assertSame('paused', $session->fresh()->status);
+    }
+
+    public function test_resume_is_rejected_on_a_session_that_is_not_paused(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+
+        $this->postJson("/api/v1/staff/sessions/{$session->id}/resume")
+            ->assertStatus(409)
+            ->assertJsonPath('errors.details.current_status', 'open');
+    }
+
+    public function test_pause_and_resume_are_denied_to_another_clinic(): void
+    {
+        $foreign = SessionVisit::factory()->create();
+        $this->actingAsStaff();
+
+        $this->postJson("/api/v1/staff/sessions/{$foreign->id}/pause")->assertForbidden();
+        $this->postJson("/api/v1/staff/sessions/{$foreign->id}/resume")->assertForbidden();
+
+        $this->assertSame('open', $foreign->fresh()->status);
+    }
+
+    public function test_no_postpone_or_interruption_route_exists(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+
+        // Deferred: Spec §12 delay propagation and the §8.2 internal ordering key
+        // are not implementable, and §14.2's interruption duration has nowhere to
+        // be recorded.
+        $this->postJson("/api/v1/staff/sessions/{$session->id}/postpone")->assertNotFound();
+        $this->postJson("/api/v1/staff/sessions/{$session->id}/interrupt")->assertNotFound();
+        $this->assertFalse($staff->can('adjust', $session));
+    }
+
+    public function test_an_illegal_transition_reports_the_current_status(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->completed()->create();
+
+        foreach (['pause', 'resume'] as $action) {
+            $this->postJson("/api/v1/staff/sessions/{$session->id}/{$action}")
+                ->assertStatus(409)
+                ->assertJsonPath('errors.code', 'SESSION_NOT_ACTIVE')
+                ->assertJsonPath('errors.details.current_status', 'completed');
+        }
+    }
+
+    public function test_a_paused_session_stops_accepting_bookings(): void
+    {
+        $staff = $this->actingAsStaff();
+        $template = ScheduleTemplate::factory()->forClinic($staff->clinic)->create();
+        $session = SessionVisit::factory()->fromTemplate($template)->paused()->create();
+
+        $patient = Patient::factory()->create();
+        $token = app(ApiTokenService::class)->issueFor($patient, 'p', '127.0.0.1', ['*'])->accessToken;
+
+        $sessions = $this->withHeader('Authorization', 'Bearer '.$token)
+            ->getJson("/api/v1/patient/clinics/{$staff->clinic_id}/availability/{$session->session_date}")
+            ->assertOk()
+            ->json('data.sessions');
+
+        $this->assertFalse($sessions[0]['accepting_bookings']);
+    }
+
+    public function test_cancel_day_records_an_adjustment_and_cancels_the_appointments(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+
+        $visit = Visit::factory()->forSession($session)->create();
+        $number = $visit->queue_number;
+
+        $this->postJson("/api/v1/staff/sessions/{$session->id}/cancel-day", [
+            'action' => 'cancel_day',
+            'reason' => 'ظرف طارئ للطبيب',
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.session.status', 'cancelled')
+            ->assertJsonPath('data.adjustment.action', 'cancel_day')
+            ->assertJsonPath('data.cancelled_visits_count', 1);
+
+        $this->assertDatabaseHas('session_adjustments', [
+            'session_visit_id' => $session->id,
+            'action' => 'cancel_day',
+        ]);
+
+        // Nobody is renumbered by a day cancellation.
+        $this->assertSame('cancelled', $visit->fresh()->status);
+        $this->assertSame($number, $visit->fresh()->queue_number);
+    }
+
+    public function test_postponing_is_rejected(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+
+        $this->postJson("/api/v1/staff/sessions/{$session->id}/cancel-day", [
+            'action' => 'postpone_day',
+            'reason' => 'x',
+        ])->assertStatus(422);
+    }
+
+    // ----------------------------------------------------------- visit status
+
+    public function test_status_transitions_never_change_a_queue_number(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+
+        $visit = Visit::factory()->forSession($session)->create();
+        $neighbour = Visit::factory()->forSession($session)->create();
+        $numbers = [$visit->queue_number, $neighbour->queue_number];
+
+        foreach (['called', 'in_progress', 'completed'] as $status) {
+            $this->patchJson("/api/v1/staff/visits/{$visit->id}/status", ['status' => $status])
+                ->assertOk()
+                ->assertJsonPath('data.visit.status', $status);
+        }
+
+        $this->assertSame($numbers[0], $visit->fresh()->queue_number);
+        $this->assertSame($numbers[1], $neighbour->fresh()->queue_number);
+    }
+
+    public function test_status_is_allowlisted_and_transitions_are_validated(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $visit = Visit::factory()->forSession($session)->create();
+
+        $this->patchJson("/api/v1/staff/visits/{$visit->id}/status", ['status' => 'booked'])
+            ->assertStatus(422);
+
+        $this->patchJson("/api/v1/staff/visits/{$visit->id}/status", ['status' => 'cancelled'])
+            ->assertStatus(422);
+
+        // booked -> completed skips the queue; not a legal transition.
+        $this->patchJson("/api/v1/staff/visits/{$visit->id}/status", ['status' => 'completed'])
+            ->assertStatus(409)
+            ->assertJsonPath('errors.code', 'INVALID_STATUS_TRANSITION');
+    }
+
+    public function test_a_late_patient_is_deferred_and_keeps_their_number(): void
+    {
+        // Spec §10: deferred means "turn passed, patient present and waiting".
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $visit = Visit::factory()->forSession($session)->called()->create();
+        $number = $visit->queue_number;
+
+        $this->patchJson("/api/v1/staff/visits/{$visit->id}/status", ['status' => 'deferred'])
+            ->assertOk()
+            ->assertJsonPath('data.visit.status', 'deferred');
+
+        $this->assertSame($number, $visit->fresh()->queue_number);
+
+        // "Consult this patient now" is status-only.
+        $this->patchJson("/api/v1/staff/visits/{$visit->id}/status", ['status' => 'in_progress'])
+            ->assertOk();
+
+        $this->assertSame($number, $visit->fresh()->queue_number);
+    }
+
+    public function test_staff_cancellation_requires_a_reason_and_renumbers_nobody(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $visit = Visit::factory()->forSession($session)->create();
+        $neighbour = Visit::factory()->forSession($session)->create();
+        $neighbourNumber = $neighbour->queue_number;
+
+        $this->postJson("/api/v1/staff/visits/{$visit->id}/cancel")->assertStatus(422);
+
+        $this->postJson("/api/v1/staff/visits/{$visit->id}/cancel", [
+            'cancellation_reason' => 'المريض اعتذر عن الحضور',
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'cancelled');
+
+        $this->assertSame($neighbourNumber, $neighbour->fresh()->queue_number);
+    }
+
+    public function test_a_visit_in_another_clinic_cannot_be_touched(): void
+    {
+        $foreignSession = SessionVisit::factory()->create();
+        $foreignVisit = Visit::factory()->forSession($foreignSession)->create();
+
+        $this->actingAsStaff();
+
+        $this->patchJson("/api/v1/staff/visits/{$foreignVisit->id}/status", ['status' => 'called'])
+            ->assertForbidden();
+
+        $this->postJson("/api/v1/staff/visits/{$foreignVisit->id}/cancel", ['cancellation_reason' => 'x'])
+            ->assertForbidden();
+    }
+
+    // ------------------------------------------------------------- patients
+
+    public function test_the_patient_roster_is_clinic_scoped_and_omits_the_reserved_score(): void
+    {
+        $staff = $this->actingAsStaff();
+
+        ClinicPatient::factory()->forClinic($staff->clinic)->create();
+        ClinicPatient::factory()->create(); // another clinic
+
+        $response = $this->getJson('/api/v1/staff/patients')->assertOk();
+
+        $this->assertCount(1, $response->json('data.items'));
+
+        // Spec §19: no_show_score is reserved, entirely unused, and must not
+        // appear in any API response.
+        $this->assertStringNotContainsString('no_show_score', $response->getContent());
+    }
+
+    public function test_the_roster_can_be_searched_and_filtered(): void
+    {
+        $staff = $this->actingAsStaff();
+
+        $target = Patient::factory()->create(['full_name' => 'سامر خليل']);
+        ClinicPatient::factory()->forClinic($staff->clinic)->forPatient($target)->create();
+        ClinicPatient::factory()->forClinic($staff->clinic)->banned()->create();
+
+        $this->assertCount(1, $this->getJson('/api/v1/staff/patients?q=سامر')->json('data.items'));
+        $this->assertCount(1, $this->getJson('/api/v1/staff/patients?status=banned')->json('data.items'));
+    }
+
+    public function test_a_patient_record_from_another_clinic_is_not_found(): void
+    {
+        $foreign = ClinicPatient::factory()->create();
+        $this->actingAsStaff();
+
+        $this->getJson('/api/v1/staff/patients/'.$foreign->id)->assertForbidden();
+    }
+
+    // -------------------------------------------------------------- deferrals
+
+    public function test_no_booking_creation_or_postpone_route_exists(): void
+    {
+        foreach (Route::getRoutes()->getRoutes() as $route) {
+            $uri = $route->uri();
+
+            if (! str_starts_with($uri, 'api/v1/')) {
+                continue;
+            }
+
+            $this->assertStringNotContainsString('postpone', $uri);
+            $this->assertFalse(
+                in_array('POST', $route->methods(), true) && str_ends_with($uri, '/visits'),
+                "Route [{$uri}] creates a booking, which is deferred."
+            );
+        }
+    }
+
+    public function test_a_patient_token_cannot_reach_any_staff_route(): void
+    {
+        $patient = Patient::factory()->create();
+        $token = app(ApiTokenService::class)->issueFor($patient, 'p', '127.0.0.1', ['*'])->accessToken;
+
+        $this->withHeader('Authorization', 'Bearer '.$token)
+            ->getJson('/api/v1/staff/me')
+            ->assertUnauthorized();
+    }
+
+    public function test_an_inactive_staff_member_authorizes_nothing(): void
+    {
+        $staff = ClinicStaff::factory()->create(['status' => 'active']);
+        $this->actingAsStaff($staff);
+
+        $staff->update(['status' => 'inactive']);
+
+        $this->getJson("/api/v1/staff/clinics/{$staff->clinic_id}/settings")->assertForbidden();
+    }
+}

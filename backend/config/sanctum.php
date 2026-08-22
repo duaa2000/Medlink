@@ -37,7 +37,24 @@ return [
     |
     */
 
-    'guard' => ['web'],
+    /*
+     * Deliberately empty. Sanctum checks these guards BEFORE the bearer token,
+     * and that path performs no provider check — see Guard::__invoke(), where the
+     * session branch returns the user immediately while only the bearer branch
+     * reaches hasValidProvider(). With 'web' listed, a signed-in Filament system
+     * admin's session cookie authenticated successfully against `auth:patient`
+     * and `auth:staff`, so an admin browser session could read patient and staff
+     * API endpoints.
+     *
+     * MedLink has no first-party SPA: the Flutter clients are stateless and
+     * bearer-only, and the Blade dashboards authenticate through their own
+     * session guards (`patient_web`, `staff_web`) rather than through Sanctum.
+     * Nothing therefore depends on cookie-based Sanctum authentication.
+     *
+     * Adding a guard back here re-opens that cross-boundary path. Don't, unless a
+     * genuine first-party SPA is introduced and its guard's provider is verified.
+     */
+    'guard' => [],
 
     /*
     |--------------------------------------------------------------------------

@@ -1,0 +1,117 @@
+<?php
+
+namespace App\Services\Sessions;
+
+use App\Models\Clinic;
+use App\Models\ScheduleTemplate;
+use App\Models\SessionVisit;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use InvalidArgumentException;
+
+/**
+ * Materializes the concrete session row for a templated day.
+ *
+ * Booking Policy §8: sessions are only ever generated from schedule templates.
+ * This service never invents one outside a template, and never chooses a date
+ * the template does not cover.
+ *
+ * It performs no scheduling mathematics — no ordering, no distribution, no
+ * Expected Time. It only ensures the row exists so capacity can be counted
+ * against it.
+ */
+class SessionProvisioner
+{
+    /**
+     * @var array<string, int>
+     */
+    private const WEEKDAYS = [
+        'sunday' => Carbon::SUNDAY,
+        'monday' => Carbon::MONDAY,
+        'tuesday' => Carbon::TUESDAY,
+        'wednesday' => Carbon::WEDNESDAY,
+        'thursday' => Carbon::THURSDAY,
+        'friday' => Carbon::FRIDAY,
+        'saturday' => Carbon::SATURDAY,
+    ];
+
+    /**
+     * Idempotent: concurrent callers converge on one row.
+     *
+     * Capacity is snapshotted from the template at creation and never refreshed,
+     * so editing a template cannot retroactively change a day that is already
+     * running or already booked.
+     */
+    public function ensureSessionFor(Clinic $clinic, ScheduleTemplate $template, Carbon $date): SessionVisit
+    {
+        $this->assertTemplateBelongsToClinic($clinic, $template);
+        $this->assertDateMatchesTemplateWeekday($template, $date);
+
+        return DB::transaction(function () use ($clinic, $template, $date) {
+            $existing = SessionVisit::query()
+                ->where('clinic_id', $clinic->id)
+                ->where('session_date', $date->toDateString())
+                ->where('start_time', $template->start_time)
+                ->lockForUpdate()
+                ->first();
+
+            if ($existing) {
+                return $existing;
+            }
+
+            // The unique index (clinic_id, session_date, start_time, is_active)
+            // is the final guard if two requests race past the lock.
+            return SessionVisit::query()->create([
+                'clinic_id' => $clinic->id,
+                'schedule_template_id' => $template->id,
+                'session_date' => $date->toDateString(),
+                'start_time' => $template->start_time,
+                'end_time' => $template->end_time,
+                'max_patients' => $template->max_patients,
+                'advance_booking_quota' => $template->advance_booking_quota,
+                'is_over_capacity' => false,
+                'status' => 'open',
+            ]);
+        });
+    }
+
+    /**
+     * The already-materialized session for a template on a date, if any.
+     *
+     * Used by read paths, which must not create rows as a side effect of a GET.
+     */
+    public function findExisting(Clinic $clinic, ScheduleTemplate $template, Carbon $date): ?SessionVisit
+    {
+        return SessionVisit::query()
+            ->where('clinic_id', $clinic->id)
+            ->where('session_date', $date->toDateString())
+            ->where('start_time', $template->start_time)
+            ->first();
+    }
+
+    public function weekdayFor(string $dayOfWeek): int
+    {
+        return self::WEEKDAYS[$dayOfWeek] ?? throw new InvalidArgumentException("Unknown day_of_week [{$dayOfWeek}].");
+    }
+
+    public function dayOfWeekFor(Carbon $date): string
+    {
+        return strtolower($date->englishDayOfWeek);
+    }
+
+    private function assertTemplateBelongsToClinic(Clinic $clinic, ScheduleTemplate $template): void
+    {
+        if ($template->clinic_id !== $clinic->id) {
+            throw new InvalidArgumentException('The schedule template does not belong to this clinic.');
+        }
+    }
+
+    private function assertDateMatchesTemplateWeekday(ScheduleTemplate $template, Carbon $date): void
+    {
+        if ($date->dayOfWeek !== $this->weekdayFor($template->day_of_week)) {
+            throw new InvalidArgumentException(
+                "Date {$date->toDateString()} is not a {$template->day_of_week}."
+            );
+        }
+    }
+}
