@@ -166,6 +166,7 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
               alignment: Alignment.center,
               child: Text(
                 'الإعدادات العامة',
+                textDirection: TextDirection.rtl,
                 style: const TextStyle(
                   fontFamily: 'Tajawal',
                   fontSize: 28,
@@ -237,6 +238,7 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
           ),
           child: Text(
             number,
+            textDirection: TextDirection.rtl,
             style: const TextStyle(
               fontFamily: 'Tajawal',
               fontSize: 17,
@@ -248,6 +250,7 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
         const SizedBox(height: 7),
         Text(
           title,
+          textDirection: TextDirection.rtl,
           style: TextStyle(
             fontFamily: 'Tajawal',
             fontSize: 31 / 2,
@@ -279,6 +282,7 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
               children: [
                 Text(
                   day.name,
+                  textDirection: TextDirection.rtl,
                   textAlign: TextAlign.right,
                   style: TextStyle(
                     fontFamily: 'Tajawal',
@@ -339,6 +343,7 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
                               Expanded(
                                 child: Text(
                                   'من الساعة',
+                                  textDirection: TextDirection.rtl,
                                   textAlign: TextAlign.right,
                                   style: TextStyle(
                                     fontFamily: 'Tajawal',
@@ -351,6 +356,7 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
                               Expanded(
                                 child: Text(
                                   'إلى الساعة',
+                                  textDirection: TextDirection.rtl,
                                   textAlign: TextAlign.right,
                                   style: TextStyle(
                                     fontFamily: 'Tajawal',
@@ -407,6 +413,7 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
                       ),
                       child: const Text(
                         '+ إضافة فترة زمنية أخرى',
+                        textDirection: TextDirection.rtl,
                         style: TextStyle(
                           fontFamily: 'Tajawal',
                           fontSize: 17,
@@ -484,6 +491,7 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
         ),
         child: const Text(
           'حفظ البيانات',
+          textDirection: TextDirection.rtl,
           style: TextStyle(
             fontFamily: 'Tajawal',
             fontSize: 29 / 2,

@@ -1,10 +1,12 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:get/get.dart';
 
+import '../../controllers/login_controller.dart';
 import '../../core/constants/app_colors.dart';
 import 'setting1.dart';
-
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -14,20 +16,22 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  final TextEditingController _phoneController = TextEditingController(
-    text: '0949759275',
-  );
-
-  final TextEditingController _passwordController =
-  TextEditingController();
-
-  bool _obscurePassword = true;
+  final LoginController controller = Get.put(LoginController());
 
   @override
   void dispose() {
-    _phoneController.dispose();
-    _passwordController.dispose();
+    Get.delete<LoginController>();
     super.dispose();
+  }
+
+  Future<void> _handleLoginPressed() async {
+    final result = await controller.submit();
+    if (result != null && mounted) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (context) => GeneralSettingsScreen()),
+      );
+    }
   }
 
   @override
@@ -101,12 +105,31 @@ class _LoginScreenState extends State<LoginScreen> {
 
                           const SizedBox(height: 9),
 
-                          _buildInputField(
-                            controller: _phoneController,
-                            keyboardType: TextInputType.phone,
-                            textInputAction: TextInputAction.next,
-                            obscureText: false,
-                            rightIcon: Icons.phone_iphone_rounded,
+                          Obx(
+                            () => _buildInputField(
+                              controller: controller.phoneController,
+                              keyboardType: TextInputType.phone,
+                              textInputAction: TextInputAction.next,
+                              obscureText: false,
+                              // أيقونة الهاتف يجب أن تظهر على يمين الحقل
+                              // (كما في التصميم، بنفس موضع أيقونة القفل
+                              // بحقل كلمة السر تحته) — تحت
+                              // Directionality(RTL) هذا يعني تمريرها كـ
+                              // leftIcon (prefixIcon)، لا rightIcon
+                              // (suffixIcon يظهر يسارًا في RTL).
+                              leftIcon: const Icon(
+                                Icons.phone_iphone_rounded,
+                                color: AppColors.navyBlue,
+                                size: 23,
+                              ),
+                              inputFormatters: [
+                                FilteringTextInputFormatter.digitsOnly,
+                                LengthLimitingTextInputFormatter(10),
+                              ],
+                              hintText: '0912121212',
+                              onChanged: controller.onPhoneChanged,
+                              errorText: controller.phoneError.value,
+                            ),
                           ),
 
                           const SizedBox(height: 28),
@@ -119,34 +142,66 @@ class _LoginScreenState extends State<LoginScreen> {
 
                           const SizedBox(height: 9),
 
-                          _buildInputField(
-                            controller: _passwordController,
-                            keyboardType:
-                            TextInputType.visiblePassword,
-                            textInputAction: TextInputAction.done,
-                            obscureText: _obscurePassword,
+                          Obx(
+                            () => _buildInputField(
+                              controller: controller.passwordController,
+                              keyboardType: TextInputType.number,
+                              textInputAction: TextInputAction.done,
+                              obscureText: controller.obscurePassword.value,
 
-                            // العين أصبحت في اليمين
-                            rightIcon: _obscurePassword
-                                ? Icons.visibility_outlined
-                                : Icons.visibility_off_outlined,
+                              // العين أصبحت في اليمين
+                              rightIcon: controller.obscurePassword.value
+                                  ? Icons.visibility_outlined
+                                  : Icons.visibility_off_outlined,
 
-                            // القفل أصبح في اليسار
-                            leftIcon: const Icon(
-                              Icons.lock_outline_rounded,
-                              color: AppColors.navyBlue,
-                              size: 23,
+                              // القفل أصبح في اليسار
+                              leftIcon: const Icon(
+                                Icons.lock_outline_rounded,
+                                color: AppColors.navyBlue,
+                                size: 23,
+                              ),
+
+                              onRightIconPressed:
+                                  controller.toggleObscurePassword,
+
+                              // TODO(auth-policy): مؤقتًا أرقام فقط للتجربة
+                              // مع الحسابات التجريبية الحالية (راجع
+                              // Validators.testPasswordDigitsOnly). يُستبدل
+                              // بسياسة تعقيد كاملة (حرف+رقم+رمز) لاحقًا.
+                              inputFormatters: [
+                                FilteringTextInputFormatter.digitsOnly,
+                              ],
+                              onChanged: controller.onPasswordChanged,
+                              errorText: controller.passwordError.value,
                             ),
-
-                            onRightIconPressed: () {
-                              setState(() {
-                                _obscurePassword =
-                                !_obscurePassword;
-                              });
-                            },
                           ),
 
-                          const SizedBox(height: 48),
+                          const SizedBox(height: 14),
+
+                          // =================================================
+                          // Server Error (فشل تسجيل الدخول من الباكند)
+                          // =================================================
+
+                          Obx(() {
+                            final error = controller.serverError.value;
+                            if (error == null || error.isEmpty) {
+                              return const SizedBox.shrink();
+                            }
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 14),
+                              child: Text(
+                                error,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  color: Color(0xFFD32F2F),
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            );
+                          }),
+
+                          const SizedBox(height: 20),
 
                           // =================================================
                           // Login Button
@@ -172,46 +227,55 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ),
                               ],
                             ),
-                            child: ElevatedButton(
-                              onPressed: () {
-                                Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder: (context) =>
-                                        GeneralSettingsScreen(),
+                            child: Obx(
+                              () => ElevatedButton(
+                                onPressed: controller.isLoading.value
+                                    ? null
+                                    : _handleLoginPressed,
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.transparent,
+                                  foregroundColor: AppColors.white,
+                                  disabledBackgroundColor: Colors.transparent,
+                                  disabledForegroundColor: AppColors.white,
+                                  shadowColor: Colors.transparent,
+                                  elevation: 0,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 20,
                                   ),
-                                );
-                              },
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.transparent,
-                                foregroundColor: AppColors.white,
-                                shadowColor: Colors.transparent,
-                                elevation: 0,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 20,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(18),
+                                  ),
                                 ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius:
-                                  BorderRadius.circular(18),
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisAlignment:
-                                MainAxisAlignment.center,
-                                children: const [
-                                  Icon(
-                                    Icons.login_rounded,
-                                    size: 21,
-                                  ),
-                                  SizedBox(width: 6),
-                                  Text(
-                                    'دخول',
-                                    style: TextStyle(
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ],
+                                child: controller.isLoading.value
+                                    ? const SizedBox(
+                                        width: 22,
+                                        height: 22,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2.4,
+                                          valueColor:
+                                              AlwaysStoppedAnimation<Color>(
+                                                AppColors.white,
+                                              ),
+                                        ),
+                                      )
+                                    : Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: const [
+                                          Icon(
+                                            Icons.login_rounded,
+                                            size: 21,
+                                          ),
+                                          SizedBox(width: 6),
+                                          Text(
+                                            'دخول',
+                                            style: TextStyle(
+                                              fontSize: 18,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                               ),
                             ),
                           ),
@@ -369,90 +433,127 @@ class _LoginScreenState extends State<LoginScreen> {
     required TextInputType keyboardType,
     required TextInputAction textInputAction,
     required bool obscureText,
-    required IconData rightIcon,
+    IconData? rightIcon,
     Widget? leftIcon,
     VoidCallback? onRightIconPressed,
+    List<TextInputFormatter>? inputFormatters,
+    ValueChanged<String>? onChanged,
+    String? hintText,
+    String? errorText,
   }) {
-    return Container(
-      height: 57,
-      decoration: BoxDecoration(
-        color: AppColors.white,
-        borderRadius: BorderRadius.circular(19),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x22000000),
-            blurRadius: 6,
-            offset: Offset(0, 2),
-          ),
-        ],
-      ),
-      child: TextField(
-        controller: controller,
-        keyboardType: keyboardType,
-        textInputAction: textInputAction,
-        obscureText: obscureText,
-
-        textDirection: TextDirection.rtl,
-        textAlign: TextAlign.right,
-
-        style: const TextStyle(
-          color: Color(0xFF78909C),
-          fontSize: 16,
-          fontWeight: FontWeight.w500,
-        ),
-
-        decoration: InputDecoration(
-          border: InputBorder.none,
-
-          // ---------------------------------------------------------------
-          // رفع/خفض النص داخل الحقل
-          // ---------------------------------------------------------------
-          //
-          // الرقم أصبح أخفض قليلًا داخل الحقل
-          //
-          contentPadding: const EdgeInsets.only(
-            left: 16,
-            right: 16,
-            top: 19,
-            bottom: 13,
-          ),
-
-          // ---------------------------------------------------------------
-          // الأيقونة الموجودة في اليمين
-          // ---------------------------------------------------------------
-
-          suffixIcon: GestureDetector(
-            onTap: onRightIconPressed,
-            child: Padding(
-              padding: const EdgeInsetsDirectional.only(
-                start: 10,
-                end: 12,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          height: 57,
+          decoration: BoxDecoration(
+            color: AppColors.white,
+            borderRadius: BorderRadius.circular(19),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x22000000),
+                blurRadius: 6,
+                offset: Offset(0, 2),
               ),
-              child: Icon(
-                rightIcon,
-                color: AppColors.navyBlue,
-                size: 23,
+            ],
+          ),
+          child: TextField(
+            controller: controller,
+            keyboardType: keyboardType,
+            textInputAction: textInputAction,
+            obscureText: obscureText,
+            inputFormatters: inputFormatters,
+            onChanged: onChanged,
+
+            textDirection: TextDirection.rtl,
+            textAlign: TextAlign.right,
+
+            style: const TextStyle(
+              color: Color(0xFF78909C),
+              fontSize: 16,
+              fontWeight: FontWeight.w500,
+            ),
+
+            decoration: InputDecoration(
+              border: InputBorder.none,
+              hintText: hintText,
+              hintStyle: const TextStyle(
+                color: AppColors.darkGray,
+                fontSize: 16,
+                fontWeight: FontWeight.w500,
+              ),
+
+              // ---------------------------------------------------------------
+              // رفع/خفض النص داخل الحقل
+              // ---------------------------------------------------------------
+              //
+              // الرقم أصبح أخفض قليلًا داخل الحقل
+              //
+              contentPadding: const EdgeInsets.only(
+                left: 16,
+                right: 16,
+                top: 19,
+                bottom: 13,
+              ),
+
+              // ---------------------------------------------------------------
+              // الأيقونة الموجودة في اليمين (تُعرض فقط إذا وُجدت)
+              // ---------------------------------------------------------------
+
+              suffixIcon: rightIcon == null
+                  ? null
+                  : GestureDetector(
+                      onTap: onRightIconPressed,
+                      child: Padding(
+                        padding: const EdgeInsetsDirectional.only(
+                          start: 10,
+                          end: 12,
+                        ),
+                        child: Icon(
+                          rightIcon,
+                          color: AppColors.navyBlue,
+                          size: 23,
+                        ),
+                      ),
+                    ),
+
+              suffixIconConstraints: const BoxConstraints(
+                minWidth: 48,
+                minHeight: 48,
+              ),
+
+              // ---------------------------------------------------------------
+              // الأيقونة الموجودة في اليسار
+              // ---------------------------------------------------------------
+
+              prefixIcon: leftIcon,
+
+              prefixIconConstraints: const BoxConstraints(
+                minWidth: 48,
+                minHeight: 48,
               ),
             ),
           ),
-
-          suffixIconConstraints: const BoxConstraints(
-            minWidth: 48,
-            minHeight: 48,
-          ),
-
-          // ---------------------------------------------------------------
-          // الأيقونة الموجودة في اليسار
-          // ---------------------------------------------------------------
-
-          prefixIcon: leftIcon,
-
-          prefixIconConstraints: const BoxConstraints(
-            minWidth: 48,
-            minHeight: 48,
-          ),
         ),
-      ),
+
+        if (errorText != null && errorText.isNotEmpty)
+          Padding(
+            padding: const EdgeInsetsDirectional.only(
+              top: 6,
+              start: 4,
+              end: 8,
+            ),
+            child: Text(
+              errorText,
+              textAlign: TextAlign.right,
+              style: const TextStyle(
+                color: Color(0xFFD32F2F),
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

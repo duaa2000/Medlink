@@ -2,7 +2,13 @@
     <application
         android:label="scrmedlink"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="true">
+        <!-- usesCleartextTraffic مفعّل مؤقتًا للتطوير فقط: الباكند المحلي
+             حاليًا http (بلا TLS)، وAndroid 9+ (API 28+) يحجب طلبات http
+             العادية افتراضيًا. يجب إزالة هذا السطر عند الانتقال لبيئة
+             إنتاج حقيقية تستخدم https. -->
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

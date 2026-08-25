@@ -1,23 +1,37 @@
 import 'package:flutter/material.dart';
+import 'package:get/get.dart';
 import 'core/theme/app_theme.dart';
-import 'screens/secretary/hom2-screen.dart';
+import 'screens/secretary/login_screen.dart';
+import 'screens/secretary/setting1.dart';
+import 'services/auth_service.dart';
 
-void main() {
-  runApp(const MedLinkApp());
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  // إن كان هناك تسجيل دخول محفوظ من مرة سابقة (تم حفظه عند نجاح تسجيل
+  // الدخول في AuthService.loginStaff)، نتخطى شاشة تسجيل الدخول ولا نطلبها
+  // مرة ثانية.
+  final hasSession = await AuthService().hasStoredSession();
+
+  runApp(MedLinkApp(startLoggedIn: hasSession));
 }
 
 class MedLinkApp extends StatelessWidget {
-  const MedLinkApp({super.key});
+  const MedLinkApp({super.key, this.startLoggedIn = false});
+
+  final bool startLoggedIn;
 
   @override
   Widget build(BuildContext context) {
     return Directionality(
       textDirection: TextDirection.rtl,
-      child: MaterialApp(
+      child: GetMaterialApp(
         debugShowCheckedModeBanner: false,
         title: 'MedLink',
         theme: AppTheme.lightTheme,
-        home: const HomeEmptyScreen(),
+        home: startLoggedIn
+            ? const GeneralSettingsScreen()
+            : const LoginScreen(),
       ),
     );
   }
