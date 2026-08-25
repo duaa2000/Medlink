@@ -9,6 +9,13 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
+// `actual_started_at` and `accumulated_delay_seconds` are deliberately absent.
+// Both are operational state owned by the session lifecycle and delay services,
+// never by request input: `actual_started_at` is the single fact gating whether
+// patients are told examinations have begun (Spec §7.6), and `accumulated_delay_seconds`
+// must only ever move in one direction (§12.3). Keeping them out of mass
+// assignment means no controller can set either by accident, however the
+// request body is shaped. Their writers assign them explicitly.
 #[Fillable([
     'clinic_id',
     'schedule_template_id',
@@ -17,6 +24,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
     'end_time',
     'max_patients',
     'advance_booking_quota',
+    'consultation_duration_minutes',
     'is_over_capacity',
     'status',
 ])]
@@ -24,10 +32,31 @@ class SessionVisit extends Model
 {
     use HasFactory, SoftDeletes;
 
+    /**
+     * Mirrors the column default so a freshly instantiated session reports the
+     * same `Δ` as one read back from the database. Without it the attribute is
+     * null in memory until the row is reloaded, and `Δ + slip` on a
+     * just-created session would silently evaluate against null (Spec §12.3).
+     *
+     * @var array<string, mixed>
+     */
+    protected $attributes = [
+        'accumulated_delay_seconds' => 0,
+    ];
+
     protected function casts(): array
     {
         return [
             'is_over_capacity' => 'boolean',
+            // Spec §7.6. Null means the session has not been started — never
+            // inferred from the clock, so `session_date`/`start_time` say
+            // nothing about it. Those two stay uncast strings on purpose: the
+            // API contract renders them as `YYYY-MM-DD` and `HH:MM`, and
+            // `start_time` is a SQL TIME that a datetime cast would wrongly
+            // attach to today's date rather than to `session_date`.
+            'actual_started_at' => 'datetime',
+            'accumulated_delay_seconds' => 'integer',
+            'consultation_duration_minutes' => 'integer',
             'is_active' => 'boolean',
             'deleted_at' => 'datetime',
         ];

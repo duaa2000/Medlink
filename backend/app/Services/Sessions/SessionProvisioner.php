@@ -40,7 +40,8 @@ class SessionProvisioner
      *
      * Capacity is snapshotted from the template at creation and never refreshed,
      * so editing a template cannot retroactively change a day that is already
-     * running or already booked.
+     * running or already booked. The consultation duration is snapshotted from
+     * the clinic for the same reason (Spec §12.1).
      */
     public function ensureSessionFor(Clinic $clinic, ScheduleTemplate $template, Carbon $date): SessionVisit
     {
@@ -69,6 +70,12 @@ class SessionProvisioner
                 'end_time' => $template->end_time,
                 'max_patients' => $template->max_patients,
                 'advance_booking_quota' => $template->advance_booking_quota,
+                // Snapshotted from the clinic, not the template, which has no
+                // duration of its own. Frozen for the same reason capacity is
+                // (Spec §12.1): `D` drives Expected Time, so letting a later
+                // settings change reach a session already booked could compute
+                // earlier times for patients who have been given later ones.
+                'consultation_duration_minutes' => $clinic->standard_appointment_duration_minutes,
                 'is_over_capacity' => false,
                 'status' => 'open',
             ]);
