@@ -11,10 +11,11 @@ use Illuminate\Http\Resources\Json\JsonResource;
  *
  * `internal_queue_number` exposes the stored `visits.queue_number`. Scheduling
  * Spec §8.1 separates the patient-facing number from an internal ordering key
- * that is the real sort authority — but that key needs a column, and §19
- * excludes schema changes. Until it exists, the stored integer is the only
- * persisted ordering signal, so it serves both roles and is named to make clear
- * it is not the queue-run-assigned patient-facing number.
+ * that is the real sort authority. That key now has a column — `visits.sort_key`
+ * — but nothing writes it yet, so the stored integer remains the only populated
+ * ordering signal and still serves both roles here. The name is kept to make
+ * clear it is not the patient-facing number. Once `sort_key` is populated at
+ * booking creation, this field must order by it instead.
  *
  * `expected_time` is null for the reason given in VisitResource.
  *

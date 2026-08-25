@@ -14,8 +14,8 @@ use Illuminate\Validation\ValidationException;
  * Patient-facing availability.
  *
  * Capacity information only — no slot times, positions, queue numbers, or
- * expected times. Those come from the distribution and queue run, which are not
- * implemented.
+ * expected times. Those are established when a booking is created
+ * (Scheduling Spec §4), which is not implemented yet.
  */
 class AvailabilityController extends Controller
 {

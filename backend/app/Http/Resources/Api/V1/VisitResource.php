@@ -12,13 +12,16 @@ use Illuminate\Http\Resources\Json\JsonResource;
  * `queue_number` and `expected_time` are always null. This is deliberate, not an
  * oversight:
  *
- *  - `queue_number` is assigned at the queue run (Scheduling Spec §5), which is
- *    not implemented — it needs an "unassigned" state that the current NOT NULL
- *    column cannot represent, and §19 excludes schema changes from that pass.
- *    §5 also requires that a patient never sees a number that is later replaced,
- *    so surfacing the stored value now would be worse than surfacing nothing.
- *  - `expected_time` needs the Advance spreading function, which is UNRESOLVED
- *    (§20 item 1), plus accumulated delay that nothing yet persists.
+ *  - `queue_number` is assigned at booking creation (Scheduling Spec §5), and
+ *    booking creation is not implemented yet. §5 requires that a patient never
+ *    sees a number that is later replaced, so surfacing the stored value now
+ *    would be worse than surfacing nothing.
+ *  - `expected_time` needs the placement map (§6.3.2) and the accumulated delay
+ *    (§12.3), neither of which is wired up yet.
+ *
+ * Neither is blocked by an unapproved rule any more: Spec v6 leaves nothing
+ * UNRESOLVED, `visits.queue_number` is nullable, and `visits.sort_key` exists.
+ * What remains is implementation.
  *
  * Both keys are present so the client contract stays stable when the values
  * start arriving.
