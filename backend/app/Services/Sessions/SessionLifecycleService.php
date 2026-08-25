@@ -22,7 +22,11 @@ use Illuminate\Support\Facades\DB;
  *  - **It never completes a session by staff request.** Completion is derived
  *    from appointment state, not asserted by a person — see completeIfFinished().
  *  - **It never touches a queue number, an internal ordering key, or an Expected
- *    Time.** Pausing and resuming change one column on one row.
+ *    Time directly.** Pausing and resuming change the session's status and
+ *    record the pause/resume timestamps (Spec §14.2); applying the resulting
+ *    interruption duration to Expected Time is a separate, not-yet-built
+ *    concern (the delay accumulator, Spec §12.3) that reads this history —
+ *    it is not computed or written here.
  */
 class SessionLifecycleService
 {
@@ -37,14 +41,54 @@ class SessionLifecycleService
      */
     private const COMPLETABLE_FROM = ['open', 'paused'];
 
+    /**
+     * Scheduling Spec §14.2 — an interruption's duration is computed
+     * automatically, as the elapsed time between this call and the matching
+     * `resume()`, never entered manually by staff.
+     *
+     * Recorded as a `session_adjustments` row (`action='pause'`) using its
+     * existing `occurred_at` column for the pause moment — no new duration
+     * column is needed. `resume()` locates this row and fills its existing
+     * `resolved_at` column; the two together give the duration
+     * (`SessionAdjustment::interruptionDurationInSeconds()`).
+     */
     public function pause(SessionVisit $session): SessionVisit
     {
-        return $this->transition($session, from: ['open'], to: 'paused', action: 'pause');
+        return DB::transaction(function () use ($session) {
+            $locked = $this->transition($session, from: ['open'], to: 'paused', action: 'pause');
+
+            SessionAdjustment::query()->create([
+                'session_visit_id' => $locked->id,
+                'action' => 'pause',
+                'occurred_at' => now(),
+            ]);
+
+            return $locked;
+        });
     }
 
+    /**
+     * Resolves the session's currently open pause adjustment (if any) by
+     * setting its `resolved_at`, so the interruption contributes to
+     * accumulated delay exactly once (Spec §12.3, §14.2) — never again after
+     * this point, and never before it either.
+     */
     public function resume(SessionVisit $session): SessionVisit
     {
-        return $this->transition($session, from: ['paused'], to: 'open', action: 'resume');
+        return DB::transaction(function () use ($session) {
+            $locked = $this->transition($session, from: ['paused'], to: 'open', action: 'resume');
+
+            SessionAdjustment::query()
+                ->where('session_visit_id', $locked->id)
+                ->where('action', 'pause')
+                ->whereNull('resolved_at')
+                ->lockForUpdate()
+                ->latest('occurred_at')
+                ->first()
+                ?->update(['resolved_at' => now()]);
+
+            return $locked;
+        });
     }
 
     /**

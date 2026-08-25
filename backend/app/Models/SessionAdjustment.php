@@ -29,6 +29,21 @@ class SessionAdjustment extends Model
         return $this->belongsTo(SessionVisit::class);
     }
 
+    /**
+     * Scheduling Spec §14.2 — an interruption's duration is computed
+     * automatically as `resolved_at - occurred_at`, never entered manually.
+     * `null` for an `action='pause'` row that has not been resumed yet, or
+     * for any non-`pause` adjustment, which has no interruption duration.
+     */
+    public function interruptionDurationInSeconds(): ?int
+    {
+        if ($this->action !== 'pause' || $this->resolved_at === null) {
+            return null;
+        }
+
+        return $this->occurred_at->diffInSeconds($this->resolved_at);
+    }
+
     public function adjustmentAffectedVisits(): HasMany
     {
         return $this->hasMany(AdjustmentAffectedVisit::class);
