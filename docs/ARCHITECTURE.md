@@ -63,11 +63,13 @@ At the same time, some clinic staff (e.g., a secretary at a desktop in the clini
 Inside `backend/app/`, business logic is separated from HTTP handling:
 
 - **Controllers** — receive requests, delegate to Services, return responses. Kept thin.
-- **Services** — contain the actual business logic. This is where most SRS logic lives. The scheduling side, as specified in [`SCHEDULING_ALGORITHM_SPECIFICATION.md`](./SCHEDULING_ALGORITHM_SPECIFICATION.md), separates into four responsibilities:
-  - **Booking creation** — classifies the booking channel, evaluates capacity, enforces idempotency, and persists the booking **without** assigning a queue number.
-  - **Queue run** — the one-time event, triggered by **session start** (independent of the Daily booking window's own state), that orders the collected bookings and assigns queue numbers. Runs as a scheduled process under normal operation, with lazy execution on next read as a recovery fallback only.
-  - **Queue ordering / insertion** — two distinct mechanisms: a post-start Daily booking claims the next available slot in the pre-computed distribution pattern (uncapped, bounded by Daily Capacity), while a staff-directed booking at a chosen time is placed via gap-based insertion between two neighbours (capped at 3 per gap; a 4th is rejected).
-  - **Expected Time derivation** — computes Expected Time on read from the average consultation duration, the distribution, and accumulated delay. It is never persisted as truth and never moves an appointment earlier.
+- **Services** — contain the actual business logic. This is where most SRS logic lives. The scheduling side, as specified in [`SCHEDULING_ALGORITHM_SPECIFICATION.md`](./SCHEDULING_ALGORITHM_SPECIFICATION.md) (v5), separates into four responsibilities:
+  - **Booking creation** — resolves the patient's identity by phone, determines the booking channel, evaluates capacity, enforces idempotency, claims a position, **assigns the queue number and derives the Expected Time**, and persists the booking. All of it in one transaction under a row lock on the session.
+  - **Position allocation** — turns the placement pattern into a concrete position and internal ordering key. Two distinct mechanisms: a slot claim takes an unclaimed position from the pattern (uncapped, bounded by capacity), while a staff-directed booking at a time falling between two already-claimed appointments is a gap insertion (capped at 3 per gap; a 4th is rejected). The sole writer of `queue_number` and `sort_key`.
+  - **Session lifecycle** — the explicit staff Start action (rejected before the planned start, idempotent, recording no actor), pause/resume, and derived completion.
+  - **Expected Time derivation** — computes Expected Time from the planned start, the consultation duration, the position, and accumulated delay. It is never persisted as truth and never moves an appointment earlier.
+
+  > **Removed in Spec v5: the queue run.** An earlier version of this document described a *queue run* — "the one-time event, triggered by session start… Runs as a scheduled process… with lazy execution as a recovery fallback." **That mechanism no longer exists**, and it was never implemented. Numbers are assigned at booking creation, and **no scheduled process may start a session, assign a number, or advance an appointment's status.**
 - **Requests** — validate incoming data before it reaches a Controller.
 - **Resources** — format outgoing JSON consistently for the Flutter app.
 - **Models** — represent database entities (Eloquent ORM).
@@ -111,10 +113,11 @@ The canonical request/response contracts live in [`PATIENT_API_DOCS.md`](./PATIE
 1. Patient opens the app (or Blade dashboard) → fetches the doctor/clinic profile and then the availability window.
 2. Patient picks an available session → submits a booking request carrying an `Idempotency-Key`.
 3. The controller validates the request, then delegates to the booking service.
-4. The booking service classifies the channel (`advance`/`daily`) from when the request arrives relative to the daily window, evaluates capacity, and creates the `Visit` inside a transaction. **No queue number is assigned, and no fixed clock slot is computed** — Expected Time is derived later, on read. A replayed idempotency key returns the original booking instead of creating a duplicate.
-5. Response returned to the client, showing booking confirmation without a queue number.
-6. At **session start** — independent of whether the Daily booking window has closed — the queue run assigns queue numbers for the collected bookings. Later arrivals are placed without disturbing anyone already numbered: a patient-created Daily booking claims the next pattern slot; a staff-directed booking is inserted at a chosen time, subject to a 3-per-gap cap.
-7. A notification (in-app and/or SMS, per rules to be defined) is queued to confirm the booking.
+4. The booking service takes a row lock on the session, then — in one transaction — classifies the channel (`advance`/`daily`) from when the request arrives relative to the daily window, evaluates capacity, claims a position, **assigns the `queue_number` and derives the Expected Time**, and creates the `Visit`. A replayed idempotency key returns the original booking instead of creating a duplicate. Expected Time is a derived value and is still never persisted as truth.
+5. Response returned to the client, showing the booking confirmation **with its queue number and expected time**. A patient inserted between two already-numbered appointments is the one case with no number yet; they receive one when called.
+6. Later arrivals are placed without disturbing anyone already numbered: a Daily booking claims the next unclaimed pattern position; a staff-directed booking at a time falling between two claimed appointments is a gap insertion, subject to a 3-per-gap cap.
+7. Separately, when the doctor actually arrives, a clinic employee presses **Start Today's Appointment Session**. This is rejected before the planned start, and it assigns and changes no numbers. Until it happens, patients are told the doctor has not started and see a delay accruing in five-minute steps.
+8. A notification (in-app and/or SMS, per rules to be defined) is queued to confirm the booking.
 
 There is **no booking cutoff window** — bookability is governed by the daily-window state and capacity only.
 

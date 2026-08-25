@@ -179,7 +179,7 @@ GET /api/v1/staff/clinics/{clinic}/settings
 | `advance_booking_window_days` | How many *bookable* days ahead patients may book. Full days are skipped and do not count toward this number (Policy §7). Capped at 180 |
 | `daily_booking_enabled` | When `false`, the whole session capacity is treated as advance booking; there is no daily split (Policy §5) |
 | `daily_booking_opens_minutes_before` | **The clinic employee configures when the daily window opens.** It may open one day before the session or on the same day — there is no fixed opening time and no mandatory one-day-before rule. Expressed as minutes before the session's planned start (`1440` = one day before). This is what patients see as `daily_booking_opening_time`, computed per session |
-| `daily_booking_closes_minutes_before` | **Superseded as the closing authority.** Per Scheduling Spec §7.2 the daily window closes at the **earliest** of: the session midpoint, an employee stopping intake, or Daily Capacity being reached — and the midpoint close is automatic. This field no longer determines closure. Its retained configuration role is **UNRESOLVED** pending the deferred data-model pass |
+| `daily_booking_closes_minutes_before` | **Superseded as the closing authority.** Per Scheduling Spec §7.2 the daily window closes at the **earliest** of: the session midpoint, an employee stopping intake, or Daily Capacity being reached — and the midpoint close is automatic. This field no longer determines closure. Whether it is repurposed or retired is **UNRESOLVED** — a standalone open question, no longer gated on any deferred data-model pass |
 | `allow_patient_time_selection` | Whether patients are offered a time-preference UI at all |
 | `status` | **The clinic's MedLink subscription state**, `active` or `inactive`. When `inactive` the clinic disappears from patient booking entirely — patients see `is_available: false` on the public doctor profile. **Read-only here**; it is managed by MedLink administration, not by clinic staff, which is why it is `prohibited` on the update endpoint (§5.2) |
 
@@ -213,7 +213,7 @@ The prohibited fields are administrative and belong to the system-admin panel. S
 
 `daily_booking_opens_minutes_before` is the employee's choice of when the daily window opens, counted backwards from the session start — `1440` opens it one day before, a smaller value opens it on the same day. Both are valid; MedLink imposes no fixed opening time.
 
-`daily_booking_closes_minutes_before` retains its `lte` validation for now, but **it no longer governs closure.** Closure is the earliest of the session midpoint, an employee stopping intake, or Daily Capacity being reached (Scheduling Spec §7.2). Whether this field is repurposed or retired is **UNRESOLVED** and belongs to the deferred data-model pass.
+`daily_booking_closes_minutes_before` retains its `lte` validation for now, but **it no longer governs closure.** Closure is the earliest of the session midpoint, an employee stopping intake, or Daily Capacity being reached (Scheduling Spec §7.2). Whether this field is repurposed or retired is **UNRESOLVED** — a standalone open question, no longer gated on any deferred data-model pass.
 
 Returns the same shape as §5.1 with `message: "تم تحديث إعدادات العيادة."`.
 
@@ -330,7 +330,14 @@ GET /api/v1/staff/sessions/by-date/{date}
   "data": {
     "id": 812, "clinic_id": 45, "schedule_template_id": 7,
     "session_date": "2026-08-23", "start_time": "09:00", "end_time": "13:00",
-    "status": "open", "is_over_capacity": false, "is_past_planned_end": false,
+    "status": "open", "is_past_planned_end": false,
+
+    "planned_start_at": "2026-08-23T09:00:00+03:00",
+    "actual_started_at": null,
+    "is_started": false,
+    "delay_minutes": 0,
+    "can_start": false,
+
     "capacity": {
       "max_patients": 20, "booked_count": 14, "remaining_capacity": 6,
       "advance_booking_quota": 12, "advance_count": 11, "daily_count": 3,
@@ -339,6 +346,28 @@ GET /api/v1/staff/sessions/by-date/{date}
   }
 }
 ```
+
+#### Session start fields — new in Spec v5
+
+| Field | Meaning |
+|---|---|
+| `planned_start_at` | The **planned** start, as a full timestamp in the clinic's timezone. A plan, not an event |
+| `actual_started_at` | When staff confirmed the doctor actually began. `null` means examinations have **not** started, whatever the clock says |
+| `is_started` | Convenience boolean — `actual_started_at !== null` on a live session |
+| `delay_minutes` | While unstarted and past the planned start: how late the doctor is, in whole **5-minute floor steps**. Once started: the frozen value carried into the session's delay |
+| `can_start` | Whether the Start action (§7.8) would be accepted right now — session is `open`, not yet started, and `now >= planned_start_at`. Drive the button's enabled state from this, not from your own clock arithmetic |
+
+> **`is_over_capacity` has been removed from this payload.** *(Breaking change, Spec v5 §18.3, §20 F2.)* The session-level boolean was redundant with `capacity.over_capacity_count`, was never written to anything but `false`, and gave a second, staler answer to a question the derived count already answers correctly. **Use `capacity.over_capacity_count`.** The per-booking `is_over_capacity` flag on each appointment is a different thing entirely and is retained — see §7.3.
+
+#### `over_capacity_count` is derived, never stored
+
+`capacity.over_capacity_count` is computed from live state on every request:
+
+```
+over_capacity_count = max(0, active booked visits − max_patients)     // 0 when max_patients is null
+```
+
+It changes the instant a booking is created or cancelled, and it is **not a database field**. Do not cache it, and do not reconcile it against any per-booking flag — they measure different things (§7.3).
 
 ### 7.2 Session detail by id
 
@@ -386,9 +415,9 @@ Appointments are returned **ordered strictly by `internal_queue_number` ascendin
 2. **Numbers are stable.** Once assigned, a patient's number never changes. Reading this endpoint, cancelling an appointment, and every session lifecycle action all leave existing numbers untouched.
 3. **The sequence may contain gaps.** A cancelled appointment keeps its number — cancellation is a status change, not a deletion. Cancelled rows are excluded unless `include_cancelled=true`, so `1, 2, 4, 5` is a normal, correct response. **Render `internal_queue_number` exactly as given. Never use the array index as the displayed number.**
 4. **Two distinct values exist, and only one of them orders the queue.** `internal_queue_number` is the **internal ordering key** — it is the sort authority and the only thing that determines order. `queue_number` is the **stable patient-facing integer**, an identity rather than a sort field. Never sort by `queue_number`, and never sort by `expected_time` (Scheduling Spec §12.7).
-5. **`queue_number` may be absent.** It is `null` from booking creation until the queue run assigns it, and a patient inserted *after* the queue run stays `null` until they are called (Scheduling Spec §5). Render an unassigned patient by position, never with a placeholder number — a patient must never be shown a number that later changes.
-6. **The queue run happens at session start, not at Daily-window close.** These are independent: the Daily window governs when Daily bookings may be accepted, and may still be open at session start or close before it — either way, the queue run assigns numbers at session start regardless (Scheduling Spec §7.3). Do not describe the queue as running when the Daily window closes.
-7. **Two insertion mechanisms exist, and only one has a cap.** A patient-created Daily booking made after session start claims the next available Daily slot in the pre-computed distribution pattern — no limit, bounded only by Daily Capacity (Spec §8.4). A staff-directed insertion at a chosen time is capped at **3 per gap** between the same two originally-adjacent appointments; a 4th is rejected with a clear error (Spec §8.5). Mid-queue insertions of either kind are interleaved by the internal key, appearing in the correct place without any existing value changing.
+5. **`queue_number` is normally present from the moment of booking.** *(Changed in Spec v5.)* It is assigned **at booking creation**, in the same request that creates the appointment. It is `null` in one case only: a patient **inserted between two appointments that already hold numbers**, who has no number of their own to take and receives one when called (Scheduling Spec §5). Render such a patient by position, never with a placeholder number — a patient must never be shown a number that later changes.
+6. **There is no queue run.** *(Removed in Spec v5.)* Earlier revisions of this document said numbers were assigned by a queue run at session start. **That mechanism no longer exists.** Session start (§7.8) assigns no number, changes no number, and inspects none. Do not describe the queue as "running" at session start, and do not describe it as running when the Daily window closes either — neither was ever true of the current design.
+7. **Two insertion mechanisms exist, and only one has a cap.** A Daily booking claims the next available slot in the placement pattern — no limit, bounded only by Daily Capacity (Spec §8.4). A staff-directed insertion at a chosen time is capped at **3 per gap** between the same two originally-adjacent appointments; a 4th is rejected with a clear error (Spec §8.5). Mid-queue insertions of either kind are interleaved by the internal key, appearing in the correct place without any existing value changing.
 
 #### Booking origin vs booking channel
 
@@ -459,6 +488,24 @@ A secretary-entered booking can be either channel. Do not infer one from the oth
 The rule that governs every client decision about it: **`expected_time` may stay the same or move later; it never moves earlier.** A value already shown to a patient will not be replaced by an earlier one. Do not build any UI that assumes an appointment can be pulled forward, and do not compute it locally — the server derives it from the average consultation duration, the approved distribution, and accumulated delay.
 
 Cancellations, no-shows, unfilled gaps, and unusually fast consultations **advance nobody**. An out-of-turn consultation ("consult this patient now", or an emergency) is counted once, through the next normal completion — never as an immediate second recalculation (Scheduling Spec §12.5).
+
+**Available from the moment of booking.** *(Changed in Spec v5.)* `expected_time` is computed when the appointment is created, not at any later batch event, so it is a real value on every appointment in this list — including appointments in a session that has not started yet.
+
+**A delayed start shows up here.** If the planned start has passed and nobody has pressed Start (§7.8), every `expected_time` in the session already carries the accruing delay. Staff see the same delay the patients do.
+
+#### Per-appointment `is_over_capacity` — immutable history
+
+Each appointment carries `is_over_capacity`. **It is not the session's current state**, and the two must never be reconciled against each other:
+
+| | `is_over_capacity` (per appointment) | `over_capacity_count` (per session, §7.1) |
+|---|---|---|
+| Nature | Immutable snapshot taken at creation | Live derived value |
+| Computed | Once, inside the creating transaction | On every read |
+| Changes later | **Never** | Whenever active bookings change |
+
+*(Defined precisely in Spec v5 §18.3. v1–v4 called it "historical fact" without ever saying which fact.)* It is `true` when, at the instant that appointment was created, the session's active booking count **including it** exceeded `max_patients` — a strict `>`, so an appointment landing exactly at capacity is not flagged. It is `false` when the session has no configured capacity.
+
+It **never** changes afterwards: not when another appointment is cancelled, not when another is created, not when `max_patients` is edited, not when the queue changes. A session can therefore hold `true`-flagged appointments while its live `over_capacity_count` is `0` — that is correct and expected, not a bug. Display it as history ("this booking exceeded capacity when it was made"), never as "this session is over capacity now".
 
 ### 7.4 Session lifecycle — pause and resume
 
@@ -574,16 +621,255 @@ Only non-terminal appointments are cancelled; already-completed ones keep their 
 
 Patients are **not** automatically moved to another day. Notification delivery is out of scope pending the notification specification.
 
-### 7.7 Postponement and timed interruptions — deferred
+### 7.7 Postponement — specified
 
-Neither is implemented, and no route exists for either. `SessionVisitPolicy::adjust()` denies unconditionally, and tests assert the routes are absent.
+*(Approved in Scheduling Spec v6 §11a. This section previously read "Postponement and timed interruptions — deferred"; postponement is no longer deferred, and the rule is no longer blocked on anything.)*
 
-| Capability | Why it is deferred |
+**Purpose.** Move one appointment, or a group of them, **later** — within the same day or to a different day. Implements user stories US-S12, US-S13, and the postpone half of US-S22.
+
+Postponement introduces **no new placement machinery.** It reuses the routes of §7.3 and the numbering rules already documented there.
+
+#### Single patient
+
+The patient receives a new internal ordering key at the requested position, routed exactly as any other placement:
+
+| New position falls… | Route | Capped? |
+|---|---|---|
+| strictly **between two already-claimed appointments** | Gap insertion | **Yes — the 3-per-gap cap applies.** A 4th between the same two neighbours is rejected |
+| on an **unclaimed slot** | Slot claim | No |
+
+**What happens to their `queue_number`:**
+
+| Postponement | `queue_number` |
 |---|---|
-| Same-day or next-day **postponement** of appointments | Needs Spec §12 delay propagation *and* the internal ordering key of §8.2, whose gap width and rebalance trigger are **UNRESOLVED** (§20 item 4). Moving patients without it would renumber people, violating the stable-number invariant |
-| **Timed interruption** (consultations paused for a period) | Spec §14.2 approves the *behaviour* — the interruption's duration is added to accumulated delay — but explicitly defers **where that duration is recorded** to a separate data-model pass. There is nowhere to store it, so the rule cannot be applied |
+| **Same day** | **Unchanged.** Only position, ordering key, and `expected_time` move |
+| **Different day** | **Reassigned** by the target session's normal rules, as if this were a new booking there |
 
-Neither will be added by guessing. `pause`/`resume` are the operational controls available today, and they deliberately do not stand in for postponement: pausing changes no appointment.
+**No other patient is renumbered or re-keyed**, ever. Gaps left behind in the number sequence are legitimate and are not closed up.
+
+#### Group
+
+Select a group **by time range** — for example, everything from 12:00 onward. Two outcomes:
+
+- **Shift later in place.** One duration is applied as an offset to the whole group. Relative order is preserved and **no `queue_number` changes.**
+- **Move to a different day.** The appointments are cancelled in the source session and re-booked in the target, where they are subject to that session's ordinary capacity, channel, and placement rules — a target that cannot take them refuses them like any other booking.
+
+#### Rejections — hard errors
+
+Each fails outright. None is silently adjusted, and none partially applies.
+
+| Condition | Why |
+|---|---|
+| The new time is **earlier than any affected patient's already-published `expected_time`** | Nothing in MedLink moves a patient earlier than the time they were given |
+| The **source session is `completed` or `cancelled`** | There is nothing live to move |
+| The appointment's status is **`completed` or `no_show`** | The visit is finished |
+
+#### Confirmation is required
+
+Postponement follows the same shape as the over-capacity flow in §7.9: the first request describes what will change, and the change is applied only on an **explicit confirmation flag**. Never auto-confirm, and never resubmit confirmed without a human decision.
+
+**No actor is recorded** and no audit trail is kept, consistent with §7.8 and Scheduling Spec §19.
+
+#### Contract implications — not yet a built endpoint
+
+The rule is approved; the route, request schema, and error codes are not yet written into this document, and no route exists yet. `SessionVisitPolicy::adjust()` still denies unconditionally, so postponement cannot be enabled by adding a route alone. What the contract will need:
+
+- A **staff-only** operation. Patients cannot postpone — their action remains cancellation.
+- A request distinguishing **single from group**, carrying the **target** (a new time in this session, or a target session for another day) and the **confirmation flag**.
+- A response reporting each affected appointment's resulting position and `expected_time`, plus the new `queue_number` for the different-day case.
+- Distinguishable error codes for the three rejections above — they are business-rule failures, not validation typos.
+- The different-day path **creates bookings**, so the `Idempotency-Key` contract already governs that half by definition.
+
+#### Timed interruptions — not needed
+
+A dedicated timed-interruption route is **unnecessary rather than deferred.** Scheduling Spec §14.2 computes an interruption's duration automatically as `resume − pause`, recorded on `session_adjustments`, so `pause`/`resume` (§7.4) already carry the behaviour.
+
+Note that `pause`/`resume` do **not** stand in for postponement: pausing changes no appointment.
+
+### 7.8 Start Today's Appointment Session
+
+```
+POST /api/v1/staff/sessions/{sessionVisit}/start
+```
+
+*(New in Spec v5 §7.6.)*
+
+**Purpose.** Confirm that the doctor has arrived and examinations have actually begun.
+
+**This exists because the clock is not evidence.** A session's planned start is a plan. Until a person confirms the doctor is seeing patients, telling patients otherwise is simply false — and a patient who travels to the clinic on that false signal has been actively misled. This endpoint is the only thing that makes `is_started` true.
+
+**Access:** `auth:staff`, both roles, own clinic only. **Request body:** empty. **`Idempotency-Key` header:** recommended (see idempotency below — the transition is safe without it).
+
+#### Preconditions
+
+| # | Condition | On failure |
+|---|---|---|
+| 1 | Caller is active staff of the session's clinic | `403 FORBIDDEN` |
+| 2 | Session status is `open` | `409 SESSION_NOT_ACTIVE` for `completed` / `cancelled` |
+| 3 | **`now >= planned_start_at`** | `422 VALIDATION_FAILED`, message naming the planned start |
+
+**Rule 3 is absolute.** A session cannot be started early, however ready the clinic is. If a doctor genuinely begins before the planned time, the planned start is wrong and belongs in the schedule template — not worked around here.
+
+#### What it does, and what it does not
+
+**Does:** records `actual_started_at`; freezes the accumulated pre-start delay into the session's delay.
+
+**Does not:** assign any `queue_number`; change any `queue_number`; reorder anyone; re-key anyone; re-run any distribution; change any appointment's status. *(If you are looking for the queue run — it does not exist. See §7.3 rule 6.)*
+
+#### No actor is recorded
+
+`actual_started_at` records **when**, never **who**. There is no `started_by_staff_id` in the request, the response, or the data model, and no audit trail is kept for this action (Spec §19, §20 F3). This is deliberate — do not add one, and do not display an attributed "started by".
+
+#### Idempotency — safe to press twice
+
+Starting a session is an **idempotent state transition in its own right**, independently of the `Idempotency-Key` mechanism:
+
+- Calling it against an **already-started** session returns **`200` with the session's existing state**, including when **no `Idempotency-Key` was sent**. It is not an error and not a `409`.
+- **`actual_started_at` is never rewritten.** The first successful call fixes it permanently.
+- Two simultaneous requests result in exactly one write; the loser observes and returns the winner's value.
+
+So a double-click, a retried request on a flaky connection, and two secretaries pressing at once are all safe. Supply an `Idempotency-Key` anyway where you can — §2's contract then applies additionally.
+
+#### Response — `200`
+
+```json
+{
+  "success": true, "message": "تم بدء الجلسة.", "errors": null,
+  "data": {
+    "id": 812,
+    "status": "open",
+    "planned_start_at": "2026-08-23T09:00:00+03:00",
+    "actual_started_at": "2026-08-23T09:07:12+03:00",
+    "is_started": true,
+    "delay_minutes": 5,
+    "can_start": false
+  }
+}
+```
+
+Note `delay_minutes: 5` for a `09:07` start, not `7`. The delay is frozen at the **last 5-minute floor step the patients were actually shown**, so no published Expected Time jumps at the instant of starting; the residual two minutes surfaces naturally as slip on the first consultation and is not double-counted.
+
+#### Before the button is pressed
+
+While `is_started` is `false` and the planned start has passed, `delay_minutes` climbs in 5-minute steps — `0` for the first four minutes, `5` from the fifth, `10` from the tenth. Show it on the dashboard: it is what patients are seeing.
+
+**Bookings continue to be accepted throughout.** A late doctor blocks nothing — not patient booking, not staff additions, not the Daily window's own schedule (which still closes at the planned midpoint regardless, §7.1 of the Scheduling Spec).
+
+#### Building the button
+
+Drive the enabled state from **`can_start`**, not from your own clock arithmetic — the server owns the clinic's timezone and the session's real state.
+
+| Server state | Button |
+|---|---|
+| `can_start: false`, `is_started: false`, before planned start | **Disabled**, showing the planned time. Do not hide it — staff need to see it exists and why it is unavailable |
+| `can_start: true` | **Enabled**, primary emphasis, alongside "Doctor delayed by `delay_minutes` minutes" |
+| Request in flight | Disabled with a spinner. The server is idempotent, but do not rely on that for double-submit |
+| `is_started: true` | Replaced by "Session started at `actual_started_at`" |
+| `422` returned | Inline error naming the planned start time |
+
+### 7.9 Add an appointment
+
+```
+POST /api/v1/staff/sessions/{sessionVisit}/visits
+```
+
+*(New in Spec v5. Previously listed under "Deliberately absent". Implements user stories US-S14, US-S15, US-S16.)*
+
+**Purpose.** Register a walk-in or a phone booking on a patient's behalf.
+
+**Access:** `auth:staff`, both roles, own clinic only. **`Idempotency-Key` header: required.**
+
+#### Request
+
+| Field | Rules |
+|---|---|
+| `phone` | **required**. The patient's phone number — the identity key |
+| `attendee_name` | **required**, max 255. Who the appointment is for |
+| `requested_time` | nullable, `H:i`. A specific time, when the patient asked for one |
+| `confirm_over_capacity` | boolean, default `false`. See the capacity flow below |
+
+#### Patient identity — reuse, never duplicate
+
+The phone number resolves the patient:
+
+- **Phone already known** → that existing patient is **reused**. A new patient record is *not* created. The name you entered is stored on the appointment as `attendee_name`; the patient's own registered name is **not** overwritten, so a secretary can never rename someone's account.
+- **Phone unknown** → a new, unverified patient is created with the name you entered.
+
+Either way the appointment is attached to the identity that phone represents, so when that patient later logs in, this appointment is already waiting for them.
+
+#### Channel — a staff booking is *not* automatically Daily
+
+`booking_channel` is determined by **when** the booking is created relative to the Daily window, exactly as it would be for a patient (Spec §7.7, invariant 3). Adding a patient before the Daily window opens creates an **`advance`** booking. Never infer the channel from the fact that staff created it, and never from the fact that it is a walk-in.
+
+**Staff are not subject to the patient-facing Daily gate.** Patients cannot book Daily before the window opens; you can add a patient at any time — before the window opens, after it closes, and after the session has passed its planned end (Spec §7.4, §9).
+
+#### Placement
+
+Routed per Spec §8.3:
+
+| You supplied | Route |
+|---|---|
+| No time | The first free slot at or after now. Uncapped |
+| A time landing on a **free** slot | That slot. Uncapped |
+| A time landing **between two appointments that already hold numbers** | A gap insertion. **Capped at 3** between the same two neighbours; a 4th returns `422` |
+
+A gap insertion never renumbers the neighbours — that is the point of it — so the inserted patient has no number of their own and receives one when called. Its `queue_number` comes back `null`; show the approved copy, never a placeholder.
+
+#### Over capacity — warn, then confirm
+
+The booking is **never permanently refused** for being over capacity, and never silently accepted either.
+
+**First request, `confirm_over_capacity: false`** → `409` with the figures needed to decide:
+
+```json
+{
+  "success": false,
+  "message": "سيتجاوز هذا الحجز السعة المخططة للجلسة.",
+  "data": null,
+  "errors": {
+    "code": "OVER_CAPACITY_CONFIRMATION_REQUIRED",
+    "capacity": {
+      "max_patients": 10,
+      "current":   { "active_booked_visits": 12, "over_capacity_count": 2 },
+      "resulting": { "active_booked_visits": 13, "over_capacity_count": 3 }
+    }
+  }
+}
+```
+
+`current` excludes the pending booking; `resulting` includes it. Both are computed live. Show the employee both, so no arithmetic is left to the interface, and require an explicit Confirm — **never auto-retry with `confirm_over_capacity: true`.**
+
+**Retry with `confirm_over_capacity: true`** → the booking is created. The figures are **recomputed under a lock** at that moment; your earlier view is not trusted, so the final numbers may differ from the warning if the session changed in between. The resulting appointment is stamped `is_over_capacity: true` (§7.3).
+
+> **Patients have no equivalent.** A patient booking that would exceed capacity is refused outright, with no confirmation path and no flag that unlocks one (Spec §18.4).
+
+#### Response — `201`
+
+```json
+{
+  "success": true, "message": "تمت إضافة الموعد.", "errors": null,
+  "data": {
+    "id": 9042, "session_visit_id": 812,
+    "internal_queue_number": 15000, "queue_number": 15,
+    "status": "booked", "booking_channel": "daily",
+    "attendee_name": "أحمد علي", "is_over_capacity": false,
+    "expected_time": "2026-08-23T12:30:00+03:00",
+    "patient": { "id": 501, "full_name": "أحمد علي", "phone": "0912345678" },
+    "booked_by_staff": { "id": 22, "full_name": "ميساء ناصر" }
+  }
+}
+```
+
+#### Errors
+
+| Status | `errors.code` | Condition |
+|---|---|---|
+| 409 | `OVER_CAPACITY_CONFIRMATION_REQUIRED` | Would exceed capacity and `confirm_over_capacity` is `false` |
+| 409 | `CONFLICT` | Duplicate booking for the same attendee in this session (Spec §4.1) |
+| 409 | `SESSION_NOT_ACTIVE` | Session is completed or cancelled |
+| 409 | `CONFLICT` | Same `Idempotency-Key` replayed with a different payload |
+| 422 | `VALIDATION_FAILED` | Field errors, or a **4th** gap insertion between the same two neighbours |
+| 403 | `FORBIDDEN` | Another clinic's session |
 
 ---
 
@@ -751,6 +1037,8 @@ Same object as one `items[]` entry, plus that patient's visit history **at your 
 | GET | `/api/v1/staff/sessions/by-date/{date}` | doctor, secretary |
 | GET | `/api/v1/staff/sessions/{sessionVisit}` | doctor, secretary |
 | GET | `/api/v1/staff/sessions/{sessionVisit}/visits` | doctor, secretary |
+| **POST** | **`/api/v1/staff/sessions/{sessionVisit}/start`** | **doctor, secretary — §7.8, new in v5** |
+| **POST** | **`/api/v1/staff/sessions/{sessionVisit}/visits`** | **doctor, secretary — §7.9, new in v5, `Idempotency-Key` required** |
 | POST | `/api/v1/staff/sessions/{sessionVisit}/pause` | doctor, secretary |
 | POST | `/api/v1/staff/sessions/{sessionVisit}/resume` | doctor, secretary |
 | POST | `/api/v1/staff/sessions/{sessionVisit}/cancel-day` | doctor, secretary |
@@ -767,14 +1055,13 @@ Every one of these returns `404`, and a test asserts the route does not exist.
 |---|---|
 | `POST /api/v1/staff/sessions/{sessionVisit}/complete` | Removed. Completion is derived, never asserted — §7.5 |
 | `GET /api/v1/staff/sessions` | Replaced by `GET /sessions/by-date/{date}` — §7.1 |
-| `POST /api/v1/staff/sessions/{sessionVisit}/visits` | **Secretary booking — deferred.** Needs the unassigned `queue_number` state (Spec §5) and the internal ordering key (§8.2), both requiring schema work that §19 excludes from the approved pass, plus the idempotency contract that remains **UNRESOLVED** (§17) |
-| `POST /api/v1/staff/visits` | Same as above |
-| Patient creation from the staff API | Not in this pass. A staff member cannot create a patient record; patients self-register through the OTP flow |
-| Appointment date/time selection, over-capacity override, queue allocation | All depend on the blocked distribution and numbering work above |
-| `POST /api/v1/staff/sessions/{sessionVisit}/postpone` | Deferred — §7.7 |
-| Timed interruption | Deferred — §7.7 |
+| `POST /api/v1/staff/visits` | Not offered. Add an appointment through its session: `POST /sessions/{sessionVisit}/visits` (§7.9). An appointment always belongs to exactly one session, and the session is never inferred |
+| `POST /api/v1/staff/sessions/{sessionVisit}/postpone` | **Rule approved, route not yet built.** No longer deferred on a missing rule — Scheduling Spec §11a specifies postponement in full. What is absent is the contract and the implementation; see §7.7 |
+| A dedicated timed-interruption route | Unnecessary rather than deferred — `pause`/`resume` carry it (§7.4, §7.7) |
 
-`VisitPolicy::create()` and `SessionVisitPolicy::adjust()` and `::complete()` all deny unconditionally, so adding any of these routes later cannot silently enable the capability without also changing its policy.
+> **No longer absent, as of Spec v5:** `POST /sessions/{sessionVisit}/visits` (secretary booking — §7.9), patient creation from the staff API (a staff booking creates an unverified patient for an unknown phone — §7.9), appointment date/time selection (§7.9 `requested_time`), the over-capacity override (§7.9 `confirm_over_capacity`), and queue allocation (assigned at booking creation — §7.3). Every dependency those entries cited has been resolved: the nullable `queue_number` state, the internal ordering key with its fixed 1000 gap, and the full idempotency contract with its persistence are all approved in Spec §5, §8.2, §17, and §20.
+
+`SessionVisitPolicy::adjust()` and `::complete()` still deny unconditionally, so postponement and manual completion cannot be silently enabled by adding a route. **`VisitPolicy::create()` no longer denies unconditionally** — booking creation is now a real capability, authorized by clinic scope.
 
 ---
 
@@ -789,32 +1076,52 @@ The scheduling rules are now approved in [`SCHEDULING_ALGORITHM_SPECIFICATION.md
 | Advance / Daily distribution and the fixed ratio | Spec §6 |
 | Daily Capacity (`max_patients − advance booked at window-open`) | Spec §6.1 |
 | Daily-window opening (clinic-configured) and closing (earliest of midpoint — by planned duration — staff stop, Daily Capacity) | Spec §7.1, §7.2 |
-| **The queue run — triggered by session start, independent of the Daily window's state** | Spec §7.3 |
-| Queue-run execution mode: scheduled is primary, lazy is recovery-fallback only | Spec §7.5 |
-| Queue-number lifecycle, including the unassigned state and its exact patient-facing copy | Spec §5 |
-| Post-start Daily claims against the distribution pattern, uncapped, bounded by Daily Capacity | Spec §8.4 |
+| **Queue numbers assigned at booking creation**, and the one remaining call-time case | Spec §5 |
+| The general-case distribution accumulator, with a certified reference vector | Spec §6.3.1 |
+| The placement map, stable across arrivals and reserving no capacity | Spec §6.3.2 |
+| **Explicit session start, rejected before the planned start, idempotent as a transition, with no actor recorded** | Spec §7.6 |
+| **Pre-start delay in 5-minute floor steps, frozen at Start** | Spec §12.3a |
+| **Patient session selection and channel determination — including that staff bookings are never automatically Daily** | Spec §7.7 |
+| Daily slot claims against the placement pattern, uncapped, bounded by Daily Capacity | Spec §8.4 |
 | Staff-directed gap-based insertion, capped at 3 per gap, 4th request rejected | Spec §8.5 |
-| Staff manual additions, including after the window closes | Spec §9 |
+| Internal-key gap width, fixed at 1000, with no rebalance mechanism | Spec §8.2 |
+| Staff manual additions at any time, including before the window opens and after it closes | Spec §9, §7.4 |
 | Late-patient handling via `deferred` (staff-visible) / a safe patient-facing equivalent, and "consult this patient now" | Spec §10, §8.1 above |
 | Cancellation and no-show behavior | Spec §11 |
 | `expected_time`, delay accumulation, the never-earlier invariant, and the no-shared-Expected-Time rule | Spec §12, §12.7, §13 |
-| Emergency and interruption handling, with staff-specified interruption duration | Spec §14 |
+| Emergency and interruption handling, with interruption duration computed automatically as `resume − pause` | Spec §14 |
 | Session continuation past the planned end, with no warning | Spec §15 |
-| Over-capacity count and the exceed-count warning | Spec §18 |
-| The full Idempotency-Key contract | Spec §17 |
+| **`is_over_capacity` as an immutable creation-time snapshot, and `over_capacity_count` as a live derived value that is never stored** | Spec §18.2, §18.3 |
+| **Staff warned-then-confirm over capacity; patients refused outright with no override** | Spec §18.4 |
+| The full Idempotency-Key contract, including persistence | Spec §17 |
+| **Secretary booking and session start** — request, validation, responses, errors | §7.8, §7.9 of this document |
+
+### Removed in Spec v5 — do not implement
+
+| Removed | Replacement |
+|---|---|
+| **The queue run.** Formerly "triggered by session start, independent of the Daily window's state" (old Spec §7.3) | Numbers are assigned at booking creation (§7.3, §7.9). Session start assigns and changes nothing |
+| **Queue-run execution mode** — scheduled primary, lazy fallback (old Spec §7.5) | No scheduled process exists. **No scheduler may start a session, assign a number, or advance an appointment's status** |
+| **The session-level `is_over_capacity` field** | `capacity.over_capacity_count`, derived live (§7.1) |
+| Any stored `over_capacity_count` | Derived on read. Never a database column (Spec §20 F1) |
+| `started_by_staff_id`, or any actor attribution on session start | Nothing. No audit trail is kept for the Start action (Spec §20 F3) |
 
 ### Still UNRESOLVED — do not implement
 
-1. **The exact general-case distribution accumulator** (Spec §6.3). Required inputs, rounding direction, and the one-Advance/zero-Advance special cases are approved; the position-allocation function for two-or-more Advance appointments is not.
-2. **Internal-key gap width and rebalance trigger** for staff-directed insertion (Spec §8.5). The 3-per-gap cap likely simplifies this, but the exact width is not decided.
+**Nothing in the Scheduling Algorithm Specification remains UNRESOLVED as of v6 (§20.4).** Both items previously listed here are now approved:
 
-**Persistence — excluded from this documentation pass by direction, not open policy questions:** where idempotency keys, unassigned queue numbers, and staff-entered interruption durations are stored (Spec §17, §5, §14.2).
+1. **Postponement** — approved in Spec §11a and summarised in §7.7 above. The rule is settled; only the route and its contract remain to be written.
+2. **Over-capacity warning history** — approved in Spec §18.5: it is **not stored**. `is_over_capacity` and the derived `over_capacity_count` remain the only record, and no warnings table exists or may be added.
+
+One configuration question remains open and blocks nothing: whether `daily_booking_closes_minutes_before` is repurposed or retired (§5.1). It is not a scheduling rule.
+
+*(The two items listed here in v2–v4 — the general-case accumulator and the internal-key gap width — were approved in Spec §6.3.1 and §8.2 and have been removed. They were stale. The persistence note that followed them is also removed: Spec §20 now specifies all of it.)*
 
 ### Endpoint status
 
-Booking creation, over-capacity override, walk-in insertion, gap filling, and postponement are **unblocked by rule** but their request and response schemas are not yet written into this document, and the data-model work supporting the unassigned queue-number state and the internal ordering key is **deferred to a separate authorized pass**.
+**Booking creation, the over-capacity override, walk-in insertion, gap filling, and session start are all documented** (§7.8, §7.9). **Postponement is specified but not yet contracted** — the rule is approved (Spec §11a, summarised in §7.7), while the route, request schema, and error codes are still to be written here. The data model supporting the nullable queue-number state, the internal ordering key, and idempotency-key storage is specified in Spec §20; postponement adds nothing to it.
 
-**For client developers:** the *rules* above are stable and safe to design against. Do not build against a guessed booking *payload* — the schemas will be added here before implementation.
+**For client developers:** the rules above are stable and safe to design against. In particular, build on the guarantees that an assigned `queue_number` never changes, that `expected_time` never moves earlier, and that **`is_started` — never the clock — is the only signal that examinations have begun.**
 
 ---
 
@@ -822,6 +1129,8 @@ Booking creation, over-capacity override, walk-in insertion, gap filling, and po
 
 | Version | Date | Change |
 |---|---|---|
+| **v6 draft** | **2026-08-25** | **Aligned to Scheduling Spec v6 — both remaining open items closed.** **§7.7 rewritten from "Postponement and timed interruptions — deferred" to "Postponement — specified."** The rule is approved in Spec §11a: same-day or different-day; the postponed patient gets a new internal ordering key routed through the existing gap-insertion (3-per-gap capped) and slot-claim (uncapped) mechanisms; **`queue_number` unchanged for same-day**, reassigned by the target session's rules for different-day; **no other patient is renumbered**; group postponement by time range either shifts the group later in place or cancels and re-books it in the target session under that session's ordinary rules; three hard rejections (moving anyone earlier than a published `expected_time`, a `completed`/`cancelled` source session, a `completed`/`no_show` appointment); explicit staff confirmation required in the shape of §7.9's over-capacity flow; no actor recorded. The route and its request/response schema are **not** written yet and `SessionVisitPolicy::adjust()` still denies, so §10's absent list now reads "rule approved, route not yet built" rather than "deferred". Timed interruptions reclassified from deferred to **unnecessary** — `pause`/`resume` already carry them. **§11 "Still UNRESOLVED" is now empty**: postponement is approved, and over-capacity warning history is approved as **not stored** (Spec §18.5) — no warnings table exists or may be added, and `is_over_capacity` plus the derived `over_capacity_count` remain the only record. No change to any existing endpoint, payload, or error code. |
+| **v5 draft** | **2026-08-25** | **Aligned to Scheduling Spec v5 — breaking.** **The queue run is removed** (§7.3 rule 6): `queue_number` is assigned at **booking creation**, and `null` now arises only for a staff insertion between two already-numbered appointments. **New §7.8, `POST /sessions/{sessionVisit}/start`** — Start Today's Appointment Session: rejected with `422` before the planned start, records `actual_started_at`, freezes the pre-start delay, and is an **idempotent transition** returning `200` with existing state on a repeat *even with no `Idempotency-Key`*, never rewriting the timestamp; **no actor is recorded** and `started_by_staff_id` must not exist. Includes button-state guidance driven by `can_start`. **New §7.9, `POST /sessions/{sessionVisit}/visits`** — secretary booking, previously deferred: phone-based patient identity that **reuses** an existing patient and creates one only for an unknown phone, never overwriting a patient's registered name; channel by creation time so a staff booking is **not automatically Daily**; `requested_time` routing through the three placement routes with the 3-per-gap cap; and a warn-then-confirm over-capacity flow returning `OVER_CAPACITY_CONFIRMATION_REQUIRED` with both **current** and **resulting** figures, recomputed under lock on confirmation. **Session payload changes (§7.1):** adds `planned_start_at`, `actual_started_at`, `is_started`, `delay_minutes`, `can_start`, and **removes the session-level `is_over_capacity`** — a breaking change; use `capacity.over_capacity_count`, which is derived live and is never a database column. **§7.3 gains the per-appointment `is_over_capacity` definition** as an immutable creation-time snapshot, explicitly contrasted with the live session count, and documents that `expected_time` is available from the moment of booking. **§10's "Deliberately absent" list** loses secretary booking, patient creation, date/time selection, the over-capacity override, and queue allocation; postponement stays absent, and `VisitPolicy::create()` no longer denies unconditionally. **§11 rewritten**: the two stale UNRESOLVED items removed (both approved in Spec §6.3.1 and §8.2), the stale persistence note removed, and a "Removed in Spec v5" table added. |
 | v1 draft | 2026-08-21 | Initial contract. Full booking configuration restricted to `GET\|PATCH /api/v1/staff/clinics/{clinic}/settings`; standard envelope introduced for all `/api/v1` endpoints; booking creation, over-capacity override, mid-queue insertion, and postponement deferred under Policy §20 |
 | v2 draft | 2026-08-22 | Aligned to the approved Scheduling Algorithm specification. Daily Capacity redefined as `max_patients − advance booked at window-open` (§6.2), superseding the quota-based derivation. Daily-window opening documented as clinic-configured (one day before *or* same day); closure moved to the earliest of midpoint / staff stop / Daily Capacity. `over_capacity_count` documented as live and total-based. Queue ordering rewritten for the internal-key vs `queue_number` split, including the unassigned state. `expected_time` added with the never-earlier invariant. `deferred` defined as *late*, and "consult this patient now" documented as status-only. `no_show_score` removed from responses. `Idempotency-Key` added; booking cutoff explicitly dropped. §11 rewritten from a governance block to an approved-rules summary. **No schema changes specified.** |
 | v3 draft | 2026-08-22 | **Queue run moved from Daily-window close to session start** — the window's state no longer determines when numbers are assigned. **Insertion split into two mechanisms**: uncapped post-start Daily claims (§8.4-equivalent) versus staff-directed gap-based insertion, now capped at 3 per gap with a 4th request rejected — supersedes the prior "no limit on insertions" statement. Idempotency-Key contract fully specified (24-hour retention, same/different-payload behavior). `deferred` now documented as staff-only visibility; the Patient API exposes a safe equivalent instead (see `PATIENT_API_DOCS.md`). Queue-run execution set to scheduled-primary, lazy-fallback-only. §11's UNRESOLVED list narrowed accordingly. |
