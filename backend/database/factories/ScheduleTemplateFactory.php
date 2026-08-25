@@ -48,19 +48,11 @@ class ScheduleTemplateFactory extends Factory
      * @param  int|null  $advanceQuota  Booking Policy §6: a ceiling on advance
      *                                  bookings, never greater than $maxPatients.
      */
-    public function withCapacity(?int $maxPatients, ?int $advanceQuota = null): self
+    public function withCapacity(int $maxPatients, ?int $advanceQuota = null): self
     {
         return $this->state(fn () => [
             'max_patients' => $maxPatients,
             'advance_booking_quota' => $advanceQuota,
         ]);
-    }
-
-    /**
-     * No capacity limit — exercises the `remaining_capacity === null` paths.
-     */
-    public function unlimited(): self
-    {
-        return $this->withCapacity(null, null);
     }
 }

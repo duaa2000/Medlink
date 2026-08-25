@@ -112,6 +112,27 @@ class SessionStartColumnsTest extends TestCase
         );
     }
 
+    /**
+     * Total capacity is mandatory, and the same default applies at every layer
+     * that can create a row. An omitted value must never leave a session
+     * without a placement map (Scheduling Spec 6.3.2).
+     */
+    public function test_a_session_created_without_a_capacity_takes_the_default(): void
+    {
+        $session = new SessionVisit;
+
+        $this->assertSame(60, $session->max_patients);
+    }
+
+    public function test_the_database_refuses_a_session_with_no_capacity(): void
+    {
+        $session = SessionVisit::factory()->create();
+
+        $this->expectException(QueryException::class);
+
+        SessionVisit::query()->whereKey($session->id)->update(['max_patients' => null]);
+    }
+
     private function nextDateFor(string $dayOfWeek): Carbon
     {
         $weekday = app(SessionProvisioner::class)->weekdayFor($dayOfWeek);

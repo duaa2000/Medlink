@@ -25,12 +25,12 @@ class RemainingAdvanceCapacityTest extends TestCase
     }
 
     private function remaining(
-        ?int $maxPatients,
+        int $maxPatients,
         ?int $advanceQuota,
         int $activeCount,
         int $advanceCount,
         bool $dailyEnabled = true,
-    ): ?int {
+    ): int {
         return $this->calculator->remainingAdvanceCapacity(
             $maxPatients,
             $advanceQuota,
@@ -85,14 +85,17 @@ class RemainingAdvanceCapacityTest extends TestCase
         $this->assertSame(12, $this->remaining(20, null, 8, 8));
     }
 
-    public function test_an_unset_total_capacity_leaves_the_quota_as_the_only_bound(): void
+    /**
+     * Total capacity is mandatory, so there is always at least one ceiling and
+     * the answer is always a number. The previously unbounded case - a session
+     * with neither a capacity nor a quota - was removed along with the
+     * unlimited session itself, since Scheduling Spec 6.3.2 has no placement
+     * map for one.
+     */
+    public function test_capacity_alone_always_provides_a_ceiling(): void
     {
-        $this->assertSame(4, $this->remaining(null, 12, 8, 8));
-    }
-
-    public function test_no_ceiling_on_either_basis_is_unbounded(): void
-    {
-        $this->assertNull($this->remaining(null, null, 50, 50));
+        $this->assertSame(12, $this->remaining(20, null, 8, 8));
+        $this->assertSame(0, $this->remaining(20, null, 20, 20));
     }
 
     public function test_a_zero_quota_accepts_no_advance_booking(): void

@@ -193,18 +193,25 @@ class AdvanceAvailabilityTest extends TestCase
         $this->assertSame(2, $sessions[0]['remaining_capacity']);
     }
 
-    public function test_an_unlimited_session_reports_null_advance_capacity(): void
+    /**
+     * Replaces an earlier case asserting that an unlimited session reports a
+     * null remaining capacity. Total capacity is now mandatory, so that session
+     * cannot exist and the field is always a number - which is what a client
+     * must be able to rely on.
+     */
+    public function test_remaining_capacity_is_always_a_number(): void
     {
         $this->actingAsPatient();
 
         $clinic = $this->clinic(['daily_booking_enabled' => false]);
-        ScheduleTemplate::factory()->forClinic($clinic)->onDay('sunday')->unlimited()->create();
+        ScheduleTemplate::factory()->forClinic($clinic)->onDay('sunday')
+            ->withCapacity(60)->create();
 
         $sessions = $this->getJson("/api/v1/patient/clinics/{$clinic->id}/availability")
             ->assertOk()
             ->json('data.days.0.sessions');
 
-        $this->assertNull($sessions[0]['remaining_capacity']);
+        $this->assertSame(60, $sessions[0]['remaining_capacity']);
         $this->assertTrue($sessions[0]['accepting_bookings']);
     }
 

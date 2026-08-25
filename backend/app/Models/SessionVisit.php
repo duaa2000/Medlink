@@ -42,6 +42,9 @@ class SessionVisit extends Model
      */
     protected $attributes = [
         'accumulated_delay_seconds' => 0,
+        // Mandatory, and mirrored here for the same reason: a session with
+        // no capacity has no placement map (Scheduling Spec 6.3.2).
+        'max_patients' => 60,
     ];
 
     protected function casts(): array

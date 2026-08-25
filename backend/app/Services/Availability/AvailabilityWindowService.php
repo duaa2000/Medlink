@@ -197,10 +197,10 @@ class AvailabilityWindowService
         $dateString = $date->toDateString();
 
         // Read wholly from the session when one exists, wholly from the template
-        // otherwise. Never field-by-field coalescing: a materialized session may
-        // legitimately hold NULL max_patients meaning "unlimited", and falling
-        // back to the template's number there would silently invent a limit the
-        // clinic removed.
+        // otherwise. Never field-by-field coalescing: a materialized session
+        // snapshots its own capacity and times, and mixing the two sources would
+        // describe a session that does not exist - a template's later edit does
+        // not reach a day already generated.
         $source = $session ?? $template;
 
         $startTime = (string) $source->start_time;
@@ -224,9 +224,11 @@ class AvailabilityWindowService
         // After that moment the remaining allocation is Daily, not Advance.
         $advanceStillOpen = $this->dailyWindow->advanceStillOpen($clinic, $dateString, $startTime, $now);
 
+        // remainingAdvanceCapacity() is always a number now that capacity is
+        // mandatory, so there is no unbounded case to admit here.
         $acceptingAdvance = $status === 'open'
             && $advanceStillOpen
-            && ($remainingAdvance === null || $remainingAdvance > 0);
+            && $remainingAdvance > 0;
 
         $base = [
             'session_visit_id' => $session?->id,
