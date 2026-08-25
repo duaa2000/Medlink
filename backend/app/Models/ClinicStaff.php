@@ -11,7 +11,11 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Laravel\Sanctum\HasApiTokens;
 
-#[Fillable(['clinic_id', 'doctor_id', 'role', 'full_name', 'phone', 'password', 'status', 'is_active'])]
+// `is_active` is deliberately absent: it is a generated stored column
+// (`IF(deleted_at IS NULL, 1, NULL)`) backing the unique index on
+// (clinic_id, phone, is_active). MySQL rejects any write to it, so listing it
+// here only made an always-failing operation look permitted.
+#[Fillable(['clinic_id', 'doctor_id', 'role', 'full_name', 'phone', 'password', 'status'])]
 #[Hidden(['password'])]
 class ClinicStaff extends Authenticatable
 {
