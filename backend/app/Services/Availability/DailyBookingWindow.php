@@ -2,7 +2,10 @@
 
 namespace App\Services\Availability;
 
+use App\Enums\DailyWindowState;
 use App\Models\Clinic;
+use App\Models\SessionVisit;
+use App\Services\Sessions\SessionSchedule;
 use Illuminate\Support\Carbon;
 
 /**
@@ -17,27 +20,89 @@ use Illuminate\Support\Carbon;
  * from the session's planned start. This is the same derivation already published
  * as `daily_booking_opening_time` on the public doctor profile.
  *
- * **Undetermined — `closes_at`.** Spec §7.2 closes the window at the *earliest*
- * of three events, and every one of them is currently unavailable:
+ * **Defined — `closes_at`.** Spec §7.2 closes the window at the *earliest* of
+ * three events. Two are now determinable and the third does not exist yet:
  *
- *   1. Session midpoint — §20 item 8 is UNRESOLVED: whether the midpoint uses
- *      the *planned* duration or the *actual* elapsed duration when a session
- *      started late has not been decided.
- *   2. Staff stopping intake — an explicit employee action that nothing persists.
- *   3. Daily Capacity reached — `DC = C − A` where `A` is Advance bookings held
- *      *at the moment the window opened* (§6.1). That historical count is not
- *      stored, so `DC` cannot be reconstructed after the fact.
+ *   1. **Session midpoint** — settled as half the session's *planned* duration
+ *      from its *planned* start. A late doctor does not push it later, and a
+ *      session that never started does not suspend it: the closing time has to
+ *      be a fixed point known in advance.
+ *   2. **Staff stopping intake** — an explicit employee decision. Nothing
+ *      persists one and no endpoint offers it, so this trigger cannot fire. It
+ *      is absent rather than unresolved; adding it needs a control first.
+ *   3. **Daily Capacity reached** — with the placement map (§6.3.2) this is
+ *      simply "no unclaimed position remains". A Daily booking may take any
+ *      unclaimed position, including an Advance-labelled one nobody filled,
+ *      which is what reproduces `DC = C − A` (§6.1) without needing the
+ *      historical Advance count the old note said was unavailable.
  *
- * `clinics.daily_booking_closes_minutes_before` is NOT the answer: Booking Policy
- * §4 (revised) states it describes when the window *would* close under normal
- * circumstances and explicitly "does not force-close Daily booking". Publishing
- * it as `closes_at` would present a nominal value as an authoritative one.
- *
- * **Undetermined — `is_open_now`.** It is the conjunction of "has opened" and
- * "has not closed". The second half is undetermined, so the whole is.
+ * `clinics.daily_booking_closes_minutes_before` is still NOT the answer:
+ * Booking Policy §4 states it describes when the window *would* close under
+ * normal circumstances and "does not force-close Daily booking". Publishing it
+ * as `closes_at` would present a nominal value as an authoritative one.
  */
 class DailyBookingWindow
 {
+    public function __construct(private readonly SessionSchedule $schedule) {}
+
+    /**
+     * Scheduling Spec §7.1–§7.2 — where a session sits relative to its window.
+     *
+     * This is the answer `BookingChannelResolver` needs, so the two triggers
+     * that can fire live here rather than being re-derived per caller.
+     *
+     * @param  bool  $capacityRemaining  Whether any position is still unclaimed.
+     *                                   Passed in rather than counted here: the
+     *                                   caller holds the session lock and has
+     *                                   already counted, and counting twice
+     *                                   invites the two answers to disagree.
+     */
+    public function state(
+        Clinic $clinic,
+        SessionVisit $session,
+        Carbon $now,
+        bool $capacityRemaining,
+    ): DailyWindowState {
+        if (! $clinic->daily_booking_enabled) {
+            return DailyWindowState::Disabled;
+        }
+
+        $opensAt = $this->opensAt($clinic, (string) $session->session_date, (string) $session->start_time);
+
+        // An enabled window with no configured opening offset has no opening
+        // moment. Reported as not-yet-open, the conservative reading: a patient
+        // is refused Daily rather than handed capacity the clinic never opened.
+        if ($opensAt === null || $now->lessThan($opensAt)) {
+            return DailyWindowState::NotYetOpen;
+        }
+
+        if (! $capacityRemaining) {
+            return DailyWindowState::Closed;
+        }
+
+        return $now->lessThan($this->closesAt($session)) ? DailyWindowState::Open : DailyWindowState::Closed;
+    }
+
+    /**
+     * The midpoint of the session's **planned** duration (Spec §7.2).
+     *
+     * Planned throughout: a session running late, or not started at all, does
+     * not move it. That predictability is the point — staff and patients can
+     * both know in advance when Daily intake stops.
+     */
+    public function closesAt(SessionVisit $session): Carbon
+    {
+        $timezone = $session->clinic?->timezone;
+        $date = (string) $session->session_date;
+
+        $start = $this->schedule->plannedStartAt($date, (string) $session->start_time, $timezone);
+        $end = $this->schedule->plannedEndAt($date, (string) $session->end_time, $timezone);
+
+        $halfDuration = intdiv($end->getTimestamp() - $start->getTimestamp(), 2);
+
+        return Carbon::createFromTimestamp($start->getTimestamp() + $halfDuration, $start->getTimezone());
+    }
+
     /**
      * @return array{
      *     enabled: bool,
