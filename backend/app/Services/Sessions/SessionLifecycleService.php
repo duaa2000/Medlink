@@ -25,10 +25,10 @@ use Illuminate\Support\Facades\DB;
  *    from appointment state, not asserted by a person — see completeIfFinished().
  *  - **It never touches a queue number, an internal ordering key, or an Expected
  *    Time directly.** Pausing and resuming change the session's status and
- *    record the pause/resume timestamps (Spec §14.2); applying the resulting
- *    interruption duration to Expected Time is a separate, not-yet-built
- *    concern (the delay accumulator, Spec §12.3) that reads this history —
- *    it is not computed or written here.
+ *    record the pause/resume timestamps (Spec §14.2), and resuming adds the
+ *    measured interruption to the session's accumulated delay `Δ` (§12.3).
+ *    Expected Time itself is derived from `Δ` when it is read, never stored
+ *    here — no appointment's time is written by this service.
  */
 class SessionLifecycleService
 {
@@ -98,6 +98,36 @@ class SessionLifecycleService
     }
 
     /**
+     * Scheduling Spec §12.3 — add to the session's accumulated delay `Δ`.
+     *
+     * The single writer of `accumulated_delay_seconds` after session start, and
+     * the only place the monotonicity the whole design rests on can be broken.
+     * It therefore refuses to move the value downwards: a non-positive amount is
+     * a no-op rather than a subtraction, so an early consultation or a
+     * mis-signed calculation cannot pull published times earlier (§12.6).
+     *
+     * Locked, because two appointments completing at once would otherwise read
+     * the same `Δ` and one increment would be lost.
+     */
+    public function accumulateDelay(SessionVisit $session, int $seconds): SessionVisit
+    {
+        if ($seconds <= 0) {
+            return $session;
+        }
+
+        return DB::transaction(function () use ($session, $seconds) {
+            $locked = SessionVisit::query()->lockForUpdate()->findOrFail($session->id);
+
+            // Direct assignment, not update(): the column is deliberately not
+            // mass-assignable so no request body can ever reach it.
+            $locked->accumulated_delay_seconds = (int) $locked->accumulated_delay_seconds + $seconds;
+            $locked->save();
+
+            return $locked->fresh();
+        });
+    }
+
+    /**
      * Only an `open` session can be started (Spec §7.6 precondition 2). A
      * `completed` or `cancelled` day has nothing left to begin.
      *
@@ -153,16 +183,28 @@ class SessionLifecycleService
         return DB::transaction(function () use ($session) {
             $locked = $this->transition($session, from: ['paused'], to: 'open', action: 'resume');
 
-            SessionAdjustment::query()
+            $openPause = SessionAdjustment::query()
                 ->where('session_visit_id', $locked->id)
                 ->where('action', 'pause')
                 ->whereNull('resolved_at')
                 ->lockForUpdate()
                 ->latest('occurred_at')
-                ->first()
-                ?->update(['resolved_at' => now()]);
+                ->first();
 
-            return $locked;
+            if ($openPause === null) {
+                return $locked;
+            }
+
+            $resumedAt = CarbonImmutable::now();
+            $openPause->update(['resolved_at' => $resumedAt]);
+
+            // Spec §14.2: applied at the moment the interruption is recorded as
+            // complete, and exactly once. Resolving the row first is what makes
+            // that true — a second resume finds no open pause and adds nothing.
+            return $this->accumulateDelay($locked, $this->delay->interruptionSeconds(
+                CarbonImmutable::parse($openPause->occurred_at),
+                $resumedAt,
+            ));
         });
     }
 
