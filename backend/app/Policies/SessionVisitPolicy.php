@@ -20,6 +20,17 @@ class SessionVisitPolicy
         return $this->staffBelongsToClinic($user, $session->clinic_id);
     }
 
+    /**
+     * Scheduling Spec §7.6. Both staff roles may start the day: `doctor` and
+     * `secretary` have identical privileges throughout, and authorization is by
+     * clinic. Whether it is the *right moment* to start is a domain rule the
+     * service enforces, not an authorization question.
+     */
+    public function start(Authenticatable $user, SessionVisit $session): bool
+    {
+        return $this->staffBelongsToClinic($user, $session->clinic_id);
+    }
+
     public function pause(Authenticatable $user, SessionVisit $session): bool
     {
         return $this->staffBelongsToClinic($user, $session->clinic_id);

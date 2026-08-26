@@ -144,6 +144,30 @@ class SessionController extends Controller
         ]);
     }
 
+    /**
+     * Start Today's Appointment Session (Scheduling Spec §7.6).
+     *
+     * Returns 200 rather than 201 even on the first successful call: it is a
+     * state transition on an existing session, not a creation. A repeat call
+     * returns the same 200 with the unchanged state.
+     */
+    public function start(SessionVisit $sessionVisit): JsonResponse
+    {
+        $this->authorize('start', $sessionVisit);
+
+        $started = $this->lifecycle->start($sessionVisit);
+
+        // The full session payload rather than pause/resume's minimal one:
+        // starting changes several derived fields at once - is_started,
+        // delay_minutes and can_start - and the client needs the refreshed
+        // session regardless. One session shape across the endpoints beats a
+        // second hand-rolled array that can drift from the resource.
+        return ApiResponse::success(
+            new SessionVisitResource($started, $this->capacity->for($started)),
+            'تم بدء الجلسة.',
+        );
+    }
+
     public function pause(SessionVisit $sessionVisit): JsonResponse
     {
         $this->authorize('pause', $sessionVisit);

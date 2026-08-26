@@ -4,10 +4,12 @@ namespace App\Services\Sessions;
 
 use App\Enums\VisitStatus;
 use App\Exceptions\Booking\SessionNotActiveException;
+use App\Exceptions\Booking\SessionStartedTooEarlyException;
 use App\Models\ClinicStaff;
 use App\Models\SessionAdjustment;
 use App\Models\SessionVisit;
 use App\Models\Visit;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -30,6 +32,79 @@ use Illuminate\Support\Facades\DB;
  */
 class SessionLifecycleService
 {
+    public function __construct(
+        private readonly SessionSchedule $schedule,
+        private readonly SessionDelayService $delay,
+    ) {}
+
+    /**
+     * Scheduling Spec §7.6 — the explicit staff action that begins examinations.
+     *
+     * This exists because the clock is not evidence. A session's planned start
+     * is a plan; until a person confirms the doctor is seeing patients, telling
+     * patients otherwise is simply false, and a patient who travels to the
+     * clinic on that signal has been misled.
+     *
+     * **Idempotent as a state transition**, independently of any
+     * `Idempotency-Key`: a call against an already-started session returns the
+     * existing state and never rewrites `actual_started_at`. So a double-click,
+     * a retry on a flaky connection, and two staff pressing at once are all
+     * safe. The check comes before the too-early check deliberately — a repeat
+     * must never turn into an error.
+     *
+     * **Records when, never who.** §19 requires no audit trail for this action
+     * and §20.2 F3 forbids an actor column, so none is written.
+     *
+     * It assigns no queue number, changes none, reorders nobody and re-keys
+     * nobody. Its only effect beyond `actual_started_at` is to freeze the
+     * accrued pre-start delay (§12.3a).
+     */
+    public function start(SessionVisit $session, ?CarbonImmutable $now = null): SessionVisit
+    {
+        $now ??= CarbonImmutable::now();
+
+        return DB::transaction(function () use ($session, $now) {
+            // Locked first, so two simultaneous requests produce one write and
+            // the loser observes the winner's value rather than overwriting it.
+            $locked = SessionVisit::query()->lockForUpdate()->findOrFail($session->id);
+
+            if ($locked->actual_started_at !== null) {
+                return $locked;
+            }
+
+            if (! in_array($locked->status, self::STARTABLE_FROM, true)) {
+                throw SessionNotActiveException::forStatus($locked->status, 'start');
+            }
+
+            $plannedStart = $this->schedule->plannedStartAt(
+                (string) $locked->session_date,
+                (string) $locked->start_time,
+                $locked->clinic?->timezone,
+            );
+
+            if ($now->lessThan($plannedStart)) {
+                throw SessionStartedTooEarlyException::before($plannedStart->toIso8601String());
+            }
+
+            // Assigned directly rather than through update(): neither column is
+            // mass-assignable, precisely so no request body can ever set them,
+            // and update() would silently discard both.
+            $locked->actual_started_at = $now;
+            $locked->accumulated_delay_seconds = $this->delay->frozenDelaySeconds($plannedStart, $now);
+            $locked->save();
+
+            return $locked->fresh();
+        });
+    }
+
+    /**
+     * Only an `open` session can be started (Spec §7.6 precondition 2). A
+     * `completed` or `cancelled` day has nothing left to begin.
+     *
+     * @var list<string>
+     */
+    private const STARTABLE_FROM = ['open'];
+
     /**
      * Session states from which automatic completion is possible.
      *

@@ -57,6 +57,11 @@ Route::get('/sessions/{sessionVisit}/visits', [SessionController::class, 'visits
     ->name('sessions.visits.index');
 
 Route::middleware('throttle:api-write')->group(function (): void {
+    // Spec §7.6: the explicit confirmation that the doctor has arrived. No
+    // scheduled process may perform it, so there is no counterpart anywhere else.
+    Route::post('/sessions/{sessionVisit}/start', [SessionController::class, 'start'])
+        ->whereNumber('sessionVisit')->name('sessions.start');
+
     Route::post('/sessions/{sessionVisit}/pause', [SessionController::class, 'pause'])
         ->whereNumber('sessionVisit')->name('sessions.pause');
 

@@ -732,17 +732,23 @@ So a double-click, a retried request on a flaky connection, and two secretaries 
 
 #### Response — `200`
 
+Returns the **full session payload** of §7.1, not the trimmed shape `pause`/`resume` use. Starting changes several derived fields at once, and the client needs the refreshed session anyway, so there is one session shape across §7.1, §7.2 and here.
+
 ```json
 {
   "success": true, "message": "تم بدء الجلسة.", "errors": null,
   "data": {
-    "id": 812,
-    "status": "open",
+    "id": 812, "clinic_id": 45, "schedule_template_id": 7,
+    "session_date": "2026-08-23", "start_time": "09:00", "end_time": "13:00",
+    "status": "open", "is_past_planned_end": false,
+
     "planned_start_at": "2026-08-23T09:00:00+03:00",
     "actual_started_at": "2026-08-23T09:07:12+03:00",
     "is_started": true,
     "delay_minutes": 5,
-    "can_start": false
+    "can_start": false,
+
+    "capacity": { "max_patients": 20, "booked_count": 14, "…": "…" }
   }
 }
 ```
