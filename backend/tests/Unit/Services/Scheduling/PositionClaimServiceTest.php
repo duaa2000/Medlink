@@ -231,4 +231,99 @@ class PositionClaimServiceTest extends TestCase
             $this->service->claim($this->placement($claimed), $this->at('08:00'))->refusal,
         );
     }
+
+    // ------------------------------------------- §8.3.1, append beyond the map
+
+    public function test_staff_may_append_past_the_last_position_when_every_slot_is_claimed(): void
+    {
+        $claimed = [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000];
+
+        $result = $this->service->claim(
+            $this->placement($claimed),
+            $this->at('08:00'),
+            mayExtendBeyondMap: true,
+        );
+
+        $this->assertTrue($result->isPlaced());
+        $this->assertSame(9, $result->position, 'Appended after the last position, never between two.');
+        $this->assertSame(9000, $result->sortKey, 'A canonical key, not a synthetic one (§8.2).');
+        $this->assertSame(9, $result->queueNumber, 'Numbered immediately — not §8.5\'s unnumbered case.');
+    }
+
+    /**
+     * The late walk-in of §9: positions remain unclaimed but every one of them
+     * has already elapsed, so the forward search rightly finds nothing.
+     */
+    public function test_staff_may_append_when_every_remaining_position_has_elapsed(): void
+    {
+        $result = $this->service->claim($this->placement(), $this->at('23:00'), mayExtendBeyondMap: true);
+
+        $this->assertTrue($result->isPlaced());
+        $this->assertSame(9, $result->position);
+        $this->assertSame(9000, $result->sortKey);
+    }
+
+    public function test_a_patient_is_refused_rather_than_appended(): void
+    {
+        $claimed = [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000];
+
+        $result = $this->service->claim($this->placement($claimed), $this->at('08:00'));
+
+        $this->assertFalse($result->isPlaced());
+        $this->assertSame(PlacementRefusal::NoForwardPositionAvailable, $result->refusal);
+    }
+
+    /**
+     * Successive appends must not collide. The second reads the first's key back
+     * as claimed and goes after it, which is what keeps §8.3.1 usable more than
+     * once in a session.
+     */
+    public function test_successive_appends_each_take_the_next_position(): void
+    {
+        $claimed = [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000];
+
+        $first = $this->service->claim($this->placement($claimed), $this->at('08:00'), mayExtendBeyondMap: true);
+        $claimed[] = $first->sortKey;
+
+        $second = $this->service->claim($this->placement($claimed), $this->at('08:00'), mayExtendBeyondMap: true);
+
+        $this->assertSame(10, $second->position);
+        $this->assertSame(10000, $second->sortKey);
+        $this->assertNotSame($first->sortKey, $second->sortKey);
+    }
+
+    /**
+     * An append must not disturb what is already placed — §8.3.1's "moves
+     * nobody", which is also what keeps §13 true here without a separate check.
+     */
+    public function test_appending_leaves_every_claimed_key_untouched(): void
+    {
+        $claimed = [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000];
+        $placement = $this->placement($claimed);
+
+        $result = $this->service->claim($placement, $this->at('08:00'), mayExtendBeyondMap: true);
+
+        $this->assertSame($claimed, $placement->claimedKeys);
+        $this->assertNotContains($result->sortKey, $claimed);
+    }
+
+    /**
+     * A gap insertion that has already used the whole gap must stay refused.
+     * Appending is the answer to an exhausted *map*, never a way around §8.5's
+     * 3-per-gap cap — those are different situations with different rules.
+     */
+    public function test_a_full_gap_is_still_refused_even_when_appending_is_permitted(): void
+    {
+        $claimed = [1000, 2000, 1500, 1750, 1875];
+
+        $result = $this->service->claim(
+            $this->placement($claimed),
+            $this->at('08:00'),
+            $this->at('09:05'),
+            mayExtendBeyondMap: true,
+        );
+
+        $this->assertFalse($result->isPlaced());
+        $this->assertSame(PlacementRefusal::GapFull, $result->refusal);
+    }
 }

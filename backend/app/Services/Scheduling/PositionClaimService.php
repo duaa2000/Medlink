@@ -38,6 +38,7 @@ class PositionClaimService
         SessionPlacement $placement,
         CarbonImmutable $now,
         ?CarbonImmutable $requestedTime = null,
+        bool $mayExtendBeyondMap = false,
     ): PlacementResult {
         if ($requestedTime !== null) {
             $directed = $this->claimAtRequestedTime($placement, $now, $requestedTime);
@@ -47,7 +48,52 @@ class PositionClaimService
             }
         }
 
-        return $this->claimFirstForwardPosition($placement, $now);
+        $forward = $this->claimFirstForwardPosition($placement, $now);
+
+        if ($forward->isPlaced() || ! $mayExtendBeyondMap) {
+            return $forward;
+        }
+
+        return $this->appendBeyondMap($placement);
+    }
+
+    /**
+     * Spec §8.3.1 — a position past the end of the placement map, for a booking
+     * the map has no room for.
+     *
+     * The map holds exactly `C` positions at fixed nominal times, so two
+     * ordinary situations exhaust it while §9 still requires the booking to be
+     * accepted:
+     *
+     *   - every position is claimed — the over-capacity addition of §18.4;
+     *   - every remaining position has already elapsed — a walk-in arriving
+     *     late in the day, which §8.4's forward-only search rightly skips so
+     *     that no patient is handed a time in the past.
+     *
+     * The booking is appended after the last position and takes a real key and
+     * a real number — not §8.5's unnumbered case, because it sits *after* every
+     * numbered position rather than between two of them. No existing
+     * appointment is moved, renumbered or re-keyed, so §13 is untouched.
+     *
+     * Reachable only when the caller permits it, which is only for staff. A
+     * patient booking that exhausts the map is refused (§18.4); no client flag
+     * reaches this path.
+     */
+    private function appendBeyondMap(SessionPlacement $placement): PlacementResult
+    {
+        $highestClaimedPosition = 0;
+
+        foreach ($placement->claimedKeys as $key) {
+            $highestClaimedPosition = max($highestClaimedPosition, intdiv($key, SessionPlacement::KEY_STEP));
+        }
+
+        $position = max($placement->positionCount(), $highestClaimedPosition) + 1;
+
+        return PlacementResult::slotClaim(
+            PlacementRoute::ForwardSlotClaim,
+            $position,
+            $placement->keyFor($position),
+        );
     }
 
     /**
