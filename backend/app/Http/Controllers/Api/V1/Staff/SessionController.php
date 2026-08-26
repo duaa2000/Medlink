@@ -5,13 +5,18 @@ namespace App\Http\Controllers\Api\V1\Staff;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\Staff\CancelSessionDayRequest;
 use App\Http\Requests\Api\V1\Staff\ListSessionVisitsRequest;
+use App\Http\Requests\Api\V1\Staff\StoreSessionVisitRequest;
 use App\Http\Resources\Api\V1\SessionVisitResource;
 use App\Http\Resources\Api\V1\StaffVisitResource;
 use App\Http\Responses\ApiResponse;
 use App\Models\SessionVisit;
 use App\Models\Visit;
+use App\Services\Booking\BookingRequest;
+use App\Services\Booking\BookingService;
+use App\Services\Booking\PatientIdentityResolver;
 use App\Services\Sessions\SessionCapacityCalculator;
 use App\Services\Sessions\SessionLifecycleService;
+use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -23,6 +28,8 @@ class SessionController extends Controller
     public function __construct(
         private readonly SessionCapacityCalculator $capacity,
         private readonly SessionLifecycleService $lifecycle,
+        private readonly BookingService $booking,
+        private readonly PatientIdentityResolver $identity,
     ) {}
 
     /**
@@ -142,6 +149,42 @@ class SessionController extends Controller
             'items' => StaffVisitResource::collection($visits),
             'counts' => $this->counts($sessionVisit),
         ]);
+    }
+
+    /**
+     * Add a patient to a session (Scheduling Spec §9, user stories US-S14–S16).
+     *
+     * The phone resolves the patient: a known one is reused, an unknown one
+     * creates an unverified record (Booking Policy §24). The entered name goes
+     * on the booking, never onto the patient's account.
+     */
+    public function storeVisit(StoreSessionVisitRequest $request, SessionVisit $sessionVisit): JsonResponse
+    {
+        $patient = $this->identity->resolveByPhone(
+            $request->string('phone')->toString(),
+            $request->string('attendee_name')->toString(),
+        );
+
+        $requestedTime = $request->filled('requested_time')
+            ? CarbonImmutable::parse(
+                substr((string) $sessionVisit->session_date, 0, 10).' '.$request->string('requested_time'),
+                $sessionVisit->clinic?->timezone ?: config('app.timezone'),
+            )
+            : null;
+
+        $visit = $this->booking->create(new BookingRequest(
+            sessionVisitId: (int) $sessionVisit->id,
+            patient: $patient,
+            attendeeName: $request->string('attendee_name')->toString(),
+            bookedByStaff: $request->user(),
+            requestedTime: $requestedTime,
+            confirmOverCapacity: $request->boolean('confirm_over_capacity'),
+        ));
+
+        return ApiResponse::created(
+            new StaffVisitResource($visit->fresh()),
+            'تمت إضافة الموعد.',
+        );
     }
 
     /**

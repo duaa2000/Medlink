@@ -2,6 +2,7 @@
 
 namespace App\Policies;
 
+use App\Models\Clinic;
 use App\Models\Patient;
 use App\Models\Visit;
 use App\Policies\Concerns\ScopesToClinic;
@@ -48,16 +49,21 @@ class VisitPolicy
     /**
      * Booking creation.
      *
-     * Denied unconditionally. Creating a booking requires the unassigned
-     * `queue_number` state (Scheduling Spec §5) and an internal ordering key
-     * (§8.2), both of which need schema work that the specification explicitly
-     * excludes (§19), plus the idempotency-key contract that is still UNRESOLVED
-     * (§20 item 3). No route exposes this; the ability is present and denied so
-     * the deferral is explicit rather than an omission.
+     * Both actors may create a booking; what differs is the rules applied to it,
+     * not the permission to try. A patient books for themselves at a clinic they
+     * can see, and staff book for anyone at their own clinic.
+     *
+     * Clinic scope for staff is checked here. A patient carries no clinic, so
+     * their reachability is settled by the clinic's own visibility and by the
+     * session they name — `BookingService` resolves both under the session lock.
      */
-    public function create(Authenticatable $user): bool
+    public function create(Authenticatable $user, ?Clinic $clinic = null): bool
     {
-        return false;
+        if ($user instanceof Patient) {
+            return true;
+        }
+
+        return $clinic !== null && $this->staffBelongsToClinic($user, $clinic->id);
     }
 
     private function patientOwns(Patient $patient, Visit $visit): bool

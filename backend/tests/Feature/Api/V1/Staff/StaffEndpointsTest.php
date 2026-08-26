@@ -754,20 +754,19 @@ class StaffEndpointsTest extends TestCase
 
     // -------------------------------------------------------------- deferrals
 
-    public function test_no_booking_creation_or_postpone_route_exists(): void
+    /**
+     * Booking creation is built (Spec §4); postponement is not. Its rule is
+     * approved (§11a) but its route and error codes are unwritten, and
+     * SessionVisitPolicy::adjust() still denies unconditionally.
+     */
+    public function test_no_postpone_route_exists(): void
     {
         foreach (Route::getRoutes()->getRoutes() as $route) {
-            $uri = $route->uri();
-
-            if (! str_starts_with($uri, 'api/v1/')) {
+            if (! str_starts_with($route->uri(), 'api/v1/')) {
                 continue;
             }
 
-            $this->assertStringNotContainsString('postpone', $uri);
-            $this->assertFalse(
-                in_array('POST', $route->methods(), true) && str_ends_with($uri, '/visits'),
-                "Route [{$uri}] creates a booking, which is deferred."
-            );
+            $this->assertStringNotContainsString('postpone', $route->uri());
         }
     }
 

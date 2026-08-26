@@ -1,0 +1,263 @@
+<?php
+
+namespace App\Services\Booking;
+
+use App\Enums\BookingChannel;
+use App\Enums\ChannelRefusal;
+use App\Exceptions\Booking\BookingRefusedException;
+use App\Exceptions\Booking\DuplicateAttendeeException;
+use App\Exceptions\Booking\OverCapacityConfirmationRequiredException;
+use App\Exceptions\Booking\SessionNotActiveException;
+use App\Models\Clinic;
+use App\Models\SessionVisit;
+use App\Models\Visit;
+use App\Services\Availability\DailyBookingWindow;
+use App\Services\Scheduling\PlacementMapBuilder;
+use App\Services\Scheduling\PositionClaimService;
+use App\Services\Scheduling\SessionPlacement;
+use App\Services\Sessions\SessionSchedule;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Scheduling Spec §4 — the authoritative path by which a booking comes into
+ * existence, for both actors.
+ *
+ * One method, one transaction, one lock. The sequence is §4's, in order:
+ * validate the session, determine the channel (§7.7), validate capacity (§18),
+ * claim a position (§8.3), take a queue number where one is available (§5),
+ * and persist.
+ *
+ * **The session row is locked as the first act inside the transaction**, and
+ * every count, claim and capacity evaluation happens inside it. A count read
+ * before the lock is worthless — another booking can land between the read and
+ * the write. This is what makes two patients competing for the last position
+ * resolve to exactly one winner (§17, concurrency rule). The unique index on
+ * `(session, sort_key, is_active)` is a backstop against a logic regression, not
+ * the mechanism: a constraint violation surfaces as a server error rather than
+ * a clean refusal, so it must never be what is relied upon.
+ */
+class BookingService
+{
+    public function __construct(
+        private readonly PlacementMapBuilder $map,
+        private readonly PositionClaimService $claim,
+        private readonly SessionSchedule $schedule,
+        private readonly DailyBookingWindow $window,
+        private readonly BookingChannelResolver $channels,
+        private readonly CapacityGuard $capacity,
+        private readonly PatientIdentityResolver $identity,
+        private readonly AttendeeNameNormalizer $names,
+    ) {}
+
+    public function create(BookingRequest $request, ?CarbonImmutable $now = null): Visit
+    {
+        $now ??= CarbonImmutable::now();
+
+        return DB::transaction(function () use ($request, $now) {
+            $session = SessionVisit::query()
+                ->lockForUpdate()
+                ->findOrFail($request->sessionVisitId);
+
+            if ($session->status !== 'open') {
+                throw SessionNotActiveException::forStatus($session->status, 'book');
+            }
+
+            $clinic = $session->clinic;
+            $assessment = $this->capacity->assess($session);
+
+            $channel = $this->determineChannel($request, $session, $clinic, $now, $assessment);
+
+            $attendeeName = $request->attendeeName ?? $request->patient->full_name;
+            $clinicPatient = $this->identity->clinicRecordFor($clinic, $request->patient);
+            $normalized = $this->names->normalize($attendeeName);
+
+            $this->assertAttendeeNotAlreadyBooked($session, (int) $clinicPatient->id, $normalized, $attendeeName);
+            $this->assertCapacityPermits($request, $assessment);
+
+            $placement = $this->claim->claim(
+                $this->placementFor($session, $clinic),
+                $now,
+                $request->requestedTime,
+                // §9: "A clinic employee may add a patient manually at any
+                // time, including after the Daily window has closed and after
+                // the session has passed its planned end." Two situations leave
+                // the map with nothing to give — every position claimed (an
+                // over-capacity addition, §18.4) and every position already
+                // elapsed (a late-in-the-day walk-in) — and staff must be able
+                // to add in both. A patient has no such guarantee and is
+                // refused, which is why this turns on the actor.
+                mayExtendBeyondMap: $request->isStaffBooking(),
+            );
+
+            if (! $placement->isPlaced()) {
+                throw BookingRefusedException::placement($placement->refusal);
+            }
+
+            return Visit::query()->create([
+                'clinic_id' => $session->clinic_id,
+                'session_visit_id' => $session->id,
+                'clinic_patient_id' => $clinicPatient->id,
+                'queue_number' => $placement->queueNumber,
+                'sort_key' => $placement->sortKey,
+                'status' => 'booked',
+                'booked_at' => $now,
+                'booked_by_staff_id' => $request->bookedByStaff?->id,
+                'attendee_name' => $request->attendeeName,
+                // Always populated, even for a self-booking: MySQL permits many
+                // NULLs under a unique index, so a null here would defeat the
+                // duplicate-attendee constraint entirely (§4.1).
+                'attendee_name_normalized' => $normalized,
+                'booking_channel' => $channel->value,
+                // §18.3 — an immutable snapshot, written once, never revised.
+                'is_over_capacity' => $this->capacity->isOverCapacity($assessment),
+            ]);
+        });
+    }
+
+    /**
+     * §7.7 — the channel follows the selected session and the creation time,
+     * never the creator. Staff are held to the same classification but not to
+     * the patient's gate: they may add at any time (§7.4, §9).
+     */
+    private function determineChannel(
+        BookingRequest $request,
+        SessionVisit $session,
+        ?Clinic $clinic,
+        CarbonImmutable $now,
+        CapacityAssessment $assessment,
+    ): BookingChannel {
+        $timezone = $clinic?->timezone ?: config('app.timezone');
+        $sessionDate = CarbonImmutable::parse(substr((string) $session->session_date, 0, 10), $timezone);
+        $today = $now->setTimezone($timezone)->startOfDay();
+
+        if ($sessionDate->lessThan($today)) {
+            throw BookingRefusedException::channel(ChannelRefusal::SessionDateInPast);
+        }
+
+        $capacityRemaining = $assessment->currentActive < $assessment->maxPatients;
+
+        $windowState = $this->window->state(
+            $clinic,
+            $session,
+            Carbon::parse($now->toIso8601String()),
+            $capacityRemaining,
+        );
+
+        $isFuture = $sessionDate->greaterThan($today);
+
+        $decision = $request->isStaffBooking()
+            ? $this->channels->forStaff($isFuture, $windowState)
+            : $this->channels->forPatient(
+                $isFuture,
+                $windowState,
+                $this->advanceCapacityRemains($session, $assessment),
+                $capacityRemaining,
+            );
+
+        if (! $decision->isAllowed()) {
+            throw BookingRefusedException::channel($decision->refusal);
+        }
+
+        return $decision->channel;
+    }
+
+    /**
+     * Advance is bounded by the quota *and* by total capacity — an Advance
+     * booking is still an appointment (§18.1), and the smaller ceiling governs.
+     */
+    private function advanceCapacityRemains(SessionVisit $session, CapacityAssessment $assessment): bool
+    {
+        if ($assessment->currentActive >= $assessment->maxPatients) {
+            return false;
+        }
+
+        $quota = $session->advance_booking_quota;
+
+        if ($quota === null) {
+            return true;
+        }
+
+        $advanceHeld = Visit::query()
+            ->where('session_visit_id', $session->id)
+            ->where('booking_channel', BookingChannel::Advance->value)
+            ->where('status', '!=', 'cancelled')
+            ->count();
+
+        return $advanceHeld < (int) $quota;
+    }
+
+    /**
+     * §18.4 — patients are refused, staff are warned and proceed on confirmation.
+     */
+    private function assertCapacityPermits(BookingRequest $request, CapacityAssessment $assessment): void
+    {
+        if (! $assessment->wouldExceed()) {
+            return;
+        }
+
+        if (! $request->isStaffBooking()) {
+            // No Visit is created, not even provisionally: no position claimed,
+            // no queue number issued, no capacity state touched. Patients have
+            // no override and no flag unlocks one (invariant 9).
+            throw BookingRefusedException::channel(ChannelRefusal::NoDailyCapacityRemaining);
+        }
+
+        if (! $request->confirmOverCapacity) {
+            throw OverCapacityConfirmationRequiredException::forAssessment($assessment);
+        }
+    }
+
+    /**
+     * §4.1 — an account may hold several bookings in one session for different
+     * attendees, but never two for the same one.
+     */
+    private function assertAttendeeNotAlreadyBooked(
+        SessionVisit $session,
+        int $clinicPatientId,
+        string $normalized,
+        string $attendeeName,
+    ): void {
+        $exists = Visit::query()
+            ->where('session_visit_id', $session->id)
+            ->where('clinic_patient_id', $clinicPatientId)
+            ->where('attendee_name_normalized', $normalized)
+            ->where('status', '!=', 'cancelled')
+            ->exists();
+
+        if ($exists) {
+            throw DuplicateAttendeeException::forAttendee($attendeeName);
+        }
+    }
+
+    /**
+     * The session's placement state as the claim logic needs to see it.
+     *
+     * Cancelled bookings keep their keys in `claimedKeys` deliberately: §11 says
+     * a cancelled visit's internal key is not reclaimed, so its position is not
+     * handed to someone else and the queue does not shuffle up behind it.
+     */
+    private function placementFor(SessionVisit $session, ?Clinic $clinic): SessionPlacement
+    {
+        $claimedKeys = Visit::query()
+            ->where('session_visit_id', $session->id)
+            ->whereNotNull('sort_key')
+            ->pluck('sort_key')
+            ->map(static fn ($key): int => (int) $key)
+            ->all();
+
+        return new SessionPlacement(
+            plannedStart: $this->schedule->plannedStartAt(
+                (string) $session->session_date,
+                (string) $session->start_time,
+                $clinic?->timezone,
+            ),
+            durationMinutes: (int) ($session->consultation_duration_minutes
+                ?? $clinic?->standard_appointment_duration_minutes
+                ?? 15),
+            map: $this->map->forSession($session),
+            claimedKeys: $claimedKeys,
+        );
+    }
+}

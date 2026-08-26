@@ -30,8 +30,9 @@ Route::post('/visits/{visit}/cancel', [VisitController::class, 'cancel'])
     ->middleware('throttle:api-write')
     ->name('visits.cancel');
 
-// Booking creation is deliberately absent. Scheduling Spec §5 requires an
-// unassigned queue_number state and §8.2 an internal ordering key, both of which
-// need schema work that §19 excludes from the approved pass; the idempotency-key
-// contract (§17) is also still UNRESOLVED. VisitPolicy::create denies the
-// ability, and a test asserts no such route exists.
+// Booking creation (Scheduling Spec 4). Idempotent: a mobile client that times
+// out mid-booking cannot tell whether the booking landed, so retrying the same
+// key must return the original rather than create a second one (17).
+Route::post('/visits', [VisitController::class, 'store'])
+    ->middleware(['throttle:api-write', 'idempotent'])
+    ->name('visits.store');

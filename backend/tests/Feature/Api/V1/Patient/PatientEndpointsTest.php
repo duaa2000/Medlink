@@ -488,14 +488,19 @@ class PatientEndpointsTest extends TestCase
             ->assertJsonPath('errors.code', 'CANCELLATION_NOT_ALLOWED');
     }
 
-    public function test_booking_creation_is_not_exposed(): void
+    /**
+     * Replaces an earlier case asserting booking creation was absent. It is now
+     * built (Spec §4), so what matters is that it is reachable and guarded:
+     * behaviour is covered in Tests\Feature\Booking.
+     */
+    public function test_booking_creation_is_exposed_and_authenticated(): void
     {
-        $this->assertFalse(
-            collect(Route::getRoutes()->getRoutes())
-                ->contains(fn ($route) => in_array('POST', $route->methods(), true)
-                    && str_contains($route->uri(), 'api/v1/patient')
-                    && str_ends_with($route->uri(), 'visits')),
-            'Booking creation is deferred: Scheduling Spec §5 and §8.2 need schema work excluded by §19.'
-        );
+        $route = collect(Route::getRoutes()->getRoutes())
+            ->first(fn ($route) => in_array('POST', $route->methods(), true)
+                && $route->uri() === 'api/v1/patient/visits');
+
+        $this->assertNotNull($route, 'Patient booking creation must be routed (Spec §4).');
+        $this->assertContains('auth:patient', $route->gatherMiddleware());
+        $this->assertContains('patient.verified', $route->gatherMiddleware());
     }
 }
