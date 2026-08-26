@@ -9,6 +9,7 @@ use App\Http\Requests\Api\V1\Staff\StoreSessionVisitRequest;
 use App\Http\Resources\Api\V1\SessionVisitResource;
 use App\Http\Resources\Api\V1\StaffVisitResource;
 use App\Http\Responses\ApiResponse;
+use App\Models\Clinic;
 use App\Models\SessionVisit;
 use App\Models\Visit;
 use App\Services\Booking\BookingRequest;
@@ -16,6 +17,7 @@ use App\Services\Booking\BookingService;
 use App\Services\Booking\PatientIdentityResolver;
 use App\Services\Sessions\SessionCapacityCalculator;
 use App\Services\Sessions\SessionLifecycleService;
+use App\Services\Sessions\SessionProvisioner;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -28,6 +30,7 @@ class SessionController extends Controller
     public function __construct(
         private readonly SessionCapacityCalculator $capacity,
         private readonly SessionLifecycleService $lifecycle,
+        private readonly SessionProvisioner $provisioner,
         private readonly BookingService $booking,
         private readonly PatientIdentityResolver $identity,
     ) {}
@@ -42,22 +45,40 @@ class SessionController extends Controller
      * The date is interpreted in the clinic's timezone, so a clinic east or west
      * of the server does not lose or gain a day at the boundary.
      *
+     * **A templated day always answers, whether or not its row exists yet.**
+     * Sessions are materialized on demand, so "no row" and "not scheduled" are
+     * different answers: the first is a day staff must be able to open and add
+     * walk-ins to, and 404 there would make a perfectly normal working day
+     * unreachable. 404 now means only that the weekday carries no template.
+     *
+     * Materialization is limited to today and later. A past templated date with
+     * no row is a day that never ran, and creating one now would fabricate a
+     * session that never existed — so those still answer 404.
+     *
      * NOTE: the schema permits more than one session per date — the unique index
      * is (clinic_id, session_date, start_time) — for clinics that run a morning
      * and an evening sitting. This endpoint returns the earliest by start_time.
      * A clinic with two sittings therefore needs the retained
-     * `GET /sessions/{sessionVisit}` to reach the second one.
+     * `GET /sessions/{sessionVisit}` to reach the second one, which is why
+     * materialization covers every sitting on the date rather than the earliest
+     * alone: the later one would otherwise have nothing that could create it.
      */
     public function showByDate(Request $request, string $date): JsonResponse
     {
         $clinic = $request->user()->clinic;
-        $parsed = $this->parseDate($date, $clinic->timezone ?: (string) config('app.timezone'));
+        $timezone = $clinic->timezone ?: (string) config('app.timezone');
+        $parsed = $this->parseDate($date, $timezone);
 
-        $session = SessionVisit::query()
-            ->where('clinic_id', $clinic->id)
-            ->where('session_date', $parsed->toDateString())
-            ->orderBy('start_time')
-            ->first();
+        // Materialize first, then read. Never *instead* of reading: an existing
+        // session must surface even when no template covers its weekday any
+        // more, which is the normal state of a day whose template was later
+        // edited or deleted. Resolving through templates alone would make that
+        // day — bookings and all — unreachable.
+        if (! $this->isPast($parsed, $timezone)) {
+            $this->provisioner->ensureSessionsForDate($clinic, $parsed);
+        }
+
+        $session = $this->earliestExistingSession($clinic, $parsed);
 
         if ($session === null) {
             throw new NotFoundHttpException;
@@ -91,6 +112,20 @@ class SessionController extends Controller
         }
 
         return $parsed;
+    }
+
+    private function isPast(Carbon $date, string $timezone): bool
+    {
+        return $date->toDateString() < Carbon::now($timezone)->toDateString();
+    }
+
+    private function earliestExistingSession(Clinic $clinic, Carbon $date): ?SessionVisit
+    {
+        return SessionVisit::query()
+            ->where('clinic_id', $clinic->id)
+            ->where('session_date', $date->toDateString())
+            ->orderBy('start_time')
+            ->first();
     }
 
     public function show(SessionVisit $sessionVisit): JsonResponse

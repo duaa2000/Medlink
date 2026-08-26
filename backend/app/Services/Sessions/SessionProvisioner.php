@@ -6,6 +6,7 @@ use App\Models\Clinic;
 use App\Models\ScheduleTemplate;
 use App\Models\SessionVisit;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
@@ -83,9 +84,37 @@ class SessionProvisioner
     }
 
     /**
+     * Every sitting a clinic runs on one date, materializing whichever are
+     * missing. Ordered by start time; empty when the weekday is unscheduled.
+     *
+     * All sittings, not just the earliest: a clinic running a morning and an
+     * evening surgery would otherwise leave the second permanently
+     * unmaterialized, since `GET /sessions/by-date` answers with the earliest
+     * and nothing else would ever reach the other one.
+     *
+     * Idempotent for the same reason ensureSessionFor() is — an existing row is
+     * returned untouched, so calling this twice creates nothing and rewrites no
+     * snapshot.
+     *
+     * @return Collection<int, SessionVisit>
+     */
+    public function ensureSessionsForDate(Clinic $clinic, Carbon $date): Collection
+    {
+        return ScheduleTemplate::query()
+            ->where('clinic_id', $clinic->id)
+            ->where('day_of_week', $this->dayOfWeekFor($date))
+            ->orderBy('start_time')
+            ->get()
+            ->map(fn (ScheduleTemplate $template) => $this->ensureSessionFor($clinic, $template, $date))
+            ->values();
+    }
+
+    /**
      * The already-materialized session for a template on a date, if any.
      *
-     * Used by read paths, which must not create rows as a side effect of a GET.
+     * For read paths that must not create rows — the availability *window*
+     * (PATIENT_API_DOCS §7.3), which describes up to 180 days and would
+     * otherwise materialize a whole calendar for one browse.
      */
     public function findExisting(Clinic $clinic, ScheduleTemplate $template, Carbon $date): ?SessionVisit
     {

@@ -121,8 +121,12 @@ class AvailabilityWindowService
         return [
             'date' => $date->toDateString(),
             'day_of_week' => $this->provisioner->dayOfWeekFor($date),
+            // §7.4 materializes. The patient has chosen this date and the next
+            // thing they do is book it, and booking needs a real
+            // `session_visit_id` — so the row is created here rather than
+            // leaving the client holding a null it cannot use.
             'sessions' => $templates
-                ->map(fn (ScheduleTemplate $t) => $this->describeSession($clinic, $t, $date, $now, true))
+                ->map(fn (ScheduleTemplate $t) => $this->describeSession($clinic, $t, $date, $now, detailed: true, materialize: true))
                 ->values()
                 ->all(),
         ];
@@ -166,8 +170,14 @@ class AvailabilityWindowService
             return null;
         }
 
+        // §7.3 stays virtual: it scans up to 180 days to find the nearest N
+        // bookable ones, so materializing here would create a row for every
+        // templated day in the horizon just because someone browsed. The
+        // patient picks a day and calls §7.4, which materializes the one they
+        // actually chose. `session_visit_id` may therefore be null here, which
+        // §7.3 already documents.
         $sessions = $forDay
-            ->map(fn (ScheduleTemplate $t) => $this->describeSession($clinic, $t, $date, $now, false))
+            ->map(fn (ScheduleTemplate $t) => $this->describeSession($clinic, $t, $date, $now, detailed: false, materialize: false))
             ->filter(fn (array $session) => $session['accepting_bookings'])
             ->values()
             ->all();
@@ -180,10 +190,15 @@ class AvailabilityWindowService
     }
 
     /**
-     * A read path must not create rows, so an unmaterialized session is described
-     * from its template: no bookings exist yet, and its id is null. The client
-     * treats it as bookable and must never fabricate an id.
+     * @param  bool  $detailed  Whether to include the counts and window block
+     *                          that only the single-date view (§7.4) returns.
+     * @param  bool  $materialize  Whether to create the session row if the day
+     *                             is templated but has none yet. True only for
+     *                             §7.4 — see the callers for why.
      *
+     * When not materializing, an absent session is described from its template
+     * and its id is null: no bookings can exist yet, and the client must treat
+     * it as bookable without fabricating an id.
      * @return array<string, mixed>
      */
     private function describeSession(
@@ -192,8 +207,12 @@ class AvailabilityWindowService
         Carbon $date,
         Carbon $now,
         bool $detailed,
+        bool $materialize,
     ): array {
-        $session = $this->provisioner->findExisting($clinic, $template, $date);
+        $session = $materialize
+            ? $this->provisioner->ensureSessionFor($clinic, $template, $date)
+            : $this->provisioner->findExisting($clinic, $template, $date);
+
         $dateString = $date->toDateString();
 
         // Read wholly from the session when one exists, wholly from the template
