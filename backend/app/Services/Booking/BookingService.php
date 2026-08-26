@@ -253,9 +253,7 @@ class BookingService
                 (string) $session->start_time,
                 $clinic?->timezone,
             ),
-            durationMinutes: (int) ($session->consultation_duration_minutes
-                ?? $clinic?->standard_appointment_duration_minutes
-                ?? 15),
+            durationMinutes: $session->consultationDurationMinutes(),
             map: $this->map->forSession($session),
             claimedKeys: $claimedKeys,
         );

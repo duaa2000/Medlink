@@ -92,11 +92,25 @@ class DailyBookingWindow
      */
     public function closesAt(SessionVisit $session): Carbon
     {
-        $timezone = $session->clinic?->timezone;
-        $date = (string) $session->session_date;
+        return $this->midpointOf(
+            (string) $session->session_date,
+            (string) $session->start_time,
+            (string) $session->end_time,
+            $session->clinic?->timezone,
+        );
+    }
 
-        $start = $this->schedule->plannedStartAt($date, (string) $session->start_time, $timezone);
-        $end = $this->schedule->plannedEndAt($date, (string) $session->end_time, $timezone);
+    /**
+     * The same midpoint for a session that has not been materialized yet.
+     *
+     * Availability describes a day from its template when no row exists, and a
+     * read path must not create one — but the closing moment depends only on
+     * the planned times, which the template already carries.
+     */
+    public function midpointOf(string $sessionDate, string $startTime, string $endTime, ?string $timezone): Carbon
+    {
+        $start = $this->schedule->plannedStartAt($sessionDate, $startTime, $timezone);
+        $end = $this->schedule->plannedEndAt($sessionDate, $endTime, $timezone);
 
         $halfDuration = intdiv($end->getTimestamp() - $start->getTimestamp(), 2);
 
@@ -104,28 +118,55 @@ class DailyBookingWindow
     }
 
     /**
+     * The Daily-window block of the availability payload (PATIENT_API_DOCS §7.4).
+     *
+     * `closes_at` reports the midpoint, the only trigger knowable in advance,
+     * and is null exactly when there is no window to close — the same condition
+     * that makes `opens_at` null. `is_open_now` reflects whichever trigger has
+     * actually fired.
+     *
+     * §7.2's second trigger, staff stopping intake, has no field, control or
+     * endpoint anywhere in MedLink, so it cannot fire and nothing here
+     * synthesizes it. `undetermined` therefore stays empty: both values are
+     * determined, and a trigger that does not exist is not an unknown.
+     *
+     * @param  bool  $capacityRemaining  Whether the session can still take a
+     *                                   booking — §7.2's third trigger.
      * @return array{
      *     enabled: bool,
      *     opens_at: string|null,
      *     has_opened: bool|null,
-     *     closes_at: null,
-     *     is_open_now: null,
+     *     closes_at: string|null,
+     *     is_open_now: bool,
      *     undetermined: list<string>
      * }
      */
-    public function describe(Clinic $clinic, string $sessionDate, string $startTime, Carbon $now): array
-    {
+    public function describe(
+        Clinic $clinic,
+        string $sessionDate,
+        string $startTime,
+        string $endTime,
+        Carbon $now,
+        bool $capacityRemaining,
+    ): array {
+        $enabled = (bool) $clinic->daily_booking_enabled;
         $opensAt = $this->opensAt($clinic, $sessionDate, $startTime);
+        $closesAt = $enabled
+            ? $this->midpointOf($sessionDate, $startTime, $endTime, $clinic->timezone)
+            : null;
 
         return [
-            'enabled' => (bool) $clinic->daily_booking_enabled,
+            'enabled' => $enabled,
             'opens_at' => $opensAt?->toIso8601String(),
             'has_opened' => $opensAt === null ? null : $now->greaterThanOrEqualTo($opensAt),
-            'closes_at' => null,
-            'is_open_now' => null,
-            // Named so a client can tell "not applicable" from "we do not know",
-            // and so the gap is visible rather than looking like a bug.
-            'undetermined' => $opensAt === null ? [] : ['closes_at', 'is_open_now'],
+            'closes_at' => $closesAt?->toIso8601String(),
+            'is_open_now' => $enabled
+                && $opensAt !== null
+                && $now->greaterThanOrEqualTo($opensAt)
+                && $capacityRemaining
+                && $closesAt !== null
+                && $now->lessThan($closesAt),
+            'undetermined' => [],
         ];
     }
 

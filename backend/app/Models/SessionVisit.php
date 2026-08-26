@@ -84,4 +84,27 @@ class SessionVisit extends Model
     {
         return $this->hasMany(SessionAdjustment::class);
     }
+
+    /**
+     * `D` — the consultation duration this session's schedule is built on
+     * (Scheduling Spec §12.1).
+     *
+     * Read from the session's own snapshot, taken when the session was
+     * materialized, so a clinic shortening its standard duration mid-session
+     * cannot compute earlier times for appointments already published (§12.6).
+     * Sessions created before that column existed have no snapshot and fall
+     * back to the clinic's current setting; filling those rows in would invent
+     * a history they never had.
+     *
+     * Lives on the model because every reader of `D` must get the same answer:
+     * the delay accumulator, the placement map, and Expected Time all derive
+     * from it, and two of them disagreeing would show one time to staff and
+     * another to the patient.
+     */
+    public function consultationDurationMinutes(): int
+    {
+        return (int) ($this->consultation_duration_minutes
+            ?? $this->clinic?->standard_appointment_duration_minutes
+            ?? 15);
+    }
 }

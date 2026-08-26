@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Services\Scheduling\ExpectedTimeResolver;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
@@ -14,7 +15,11 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        // Request-scoped, because it memoises each session's ordering to answer
+        // a whole queue in one query rather than one per appointment. Scoped
+        // rather than singleton so a long-lived worker cannot carry one
+        // request's ordering into the next.
+        $this->app->scoped(ExpectedTimeResolver::class);
     }
 
     /**

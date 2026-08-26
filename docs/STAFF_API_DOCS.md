@@ -413,7 +413,8 @@ Appointments are returned **ordered strictly by `internal_queue_number` ascendin
 
 1. **One unified queue per session.** `booking_channel` is *never* part of the sort. Advance and daily patients are interleaved in a single sequence. Do not group or sort by channel — doing so would show a different order than the clinic is working.
 2. **Numbers are stable.** Once assigned, a patient's number never changes. Reading this endpoint, cancelling an appointment, and every session lifecycle action all leave existing numbers untouched.
-3. **The sequence may contain gaps.** A cancelled appointment keeps its number — cancellation is a status change, not a deletion. Cancelled rows are excluded unless `include_cancelled=true`, so `1, 2, 4, 5` is a normal, correct response. **Render `internal_queue_number` exactly as given. Never use the array index as the displayed number.**
+3. **The sequence may contain gaps.** A cancelled appointment keeps both its key and its number — cancellation is a status change, not a deletion. Cancelled rows are excluded unless `include_cancelled=true`, so a `queue_number` sequence of `1, 2, 4, 5` is a normal, correct response. **Display `queue_number`, and render it exactly as given. Never use the array index as the displayed number, and never renumber to close a gap.**
+   > **`internal_queue_number` is not a display value.** It is the raw internal ordering key, which runs in **steps of 1000** with insertions landing between (`1000, 1500, 2000, …`, Spec §8.2). It exists so a client can sort and locate an insertion correctly; showing it to a user would present `2000` as a patient's number. Sort by it, display `queue_number`.
 4. **Two distinct values exist, and only one of them orders the queue.** `internal_queue_number` is the **internal ordering key** — it is the sort authority and the only thing that determines order. `queue_number` is the **stable patient-facing integer**, an identity rather than a sort field. Never sort by `queue_number`, and never sort by `expected_time` (Scheduling Spec §12.7).
 5. **`queue_number` is normally present from the moment of booking.** *(Changed in Spec v5.)* It is assigned **at booking creation**, in the same request that creates the appointment. It is `null` in one case only: a patient **inserted between two appointments that already hold numbers**, who has no number of their own to take and receives one when called (Scheduling Spec §5). Render such a patient by position, never with a placeholder number — a patient must never be shown a number that later changes.
 6. **There is no queue run.** *(Removed in Spec v5.)* Earlier revisions of this document said numbers were assigned by a queue run at session start. **That mechanism no longer exists.** Session start (§7.8) assigns no number, changes no number, and inspects none. Do not describe the queue as "running" at session start, and do not describe it as running when the Daily window closes either — neither was ever true of the current design.
@@ -438,7 +439,9 @@ A secretary-entered booking can be either channel. Do not infer one from the oth
     "items": [
       {
         "id": 9001,
-        "internal_queue_number": 1,
+        "internal_queue_number": 1000,
+        "queue_number": 1,
+        "expected_time": "2026-08-21T09:00:00+03:00",
         "status": "completed",
         "patient": { "id": 501, "full_name": "سامر خليل", "phone": "+963991112233",
                      "gender": "male", "date_of_birth": "1988-04-12" },
@@ -455,7 +458,9 @@ A secretary-entered booking can be either channel. Do not infer one from the oth
       },
       {
         "id": 9002,
-        "internal_queue_number": 2,
+        "internal_queue_number": 2000,
+        "queue_number": 2,
+        "expected_time": "2026-08-21T09:15:00+03:00",
         "status": "in_progress",
         "patient": { "id": 733, "full_name": "رنا العلي", "phone": "+963944556677",
                      "gender": "female", "date_of_birth": null },
@@ -580,7 +585,7 @@ Both `PATCH /visits/{visit}/status` (§8.1) and `POST /visits/{visit}/cancel` (�
 {
   "success": true, "message": "تم تحديث حالة الموعد.", "errors": null,
   "data": {
-    "visit": { "id": 9002, "internal_queue_number": 2, "status": "completed", "…": "…" },
+    "visit": { "id": 9002, "internal_queue_number": 2000, "queue_number": 2, "status": "completed", "…": "…" },
     "session": { "id": 812, "status": "completed" }
   }
 }
@@ -928,7 +933,7 @@ This is the only mechanism by which a patient is seen earlier than published, an
 ```json
 {
   "success": true, "message": "تم تحديث حالة الموعد.", "errors": null,
-  "data": { "id": 9002, "internal_queue_number": 2, "status": "in_progress",
+  "data": { "id": 9002, "internal_queue_number": 2000, "queue_number": 2, "status": "in_progress",
             "called_at": "2026-08-21T09:20:00+03:00",
             "started_at": "2026-08-21T09:21:30+03:00", "ended_at": null }
 }
@@ -967,7 +972,7 @@ Policy behaviour (§13, §14):
 ```json
 {
   "success": true, "message": "تم إلغاء الموعد.", "errors": null,
-  "data": { "id": 9004, "internal_queue_number": 4, "status": "cancelled",
+  "data": { "id": 9004, "internal_queue_number": 4000, "queue_number": 4, "status": "cancelled",
             "cancellation_reason": "المريض اعتذر عن الحضور",
             "cancelled_on_appointment_day": true }
 }
@@ -1135,6 +1140,7 @@ One configuration question remains open and blocks nothing: whether `daily_booki
 
 | Version | Date | Change |
 |---|---|---|
+| **v6.1 draft** | **2026-08-26** | **API surface wired to the implemented scheduling rules; no rule changed.** §8.1's `ordering` is now `internal_queue_number_asc` in fact as well as in this document — the queue is sorted by `visits.sort_key`, the internal ordering key (Spec §8.2), where it was previously sorted by `queue_number`. **`internal_queue_number` now carries the real key**, so its values run in steps of 1000 (`1000, 1500, 2000`) rather than the small integers the earlier examples showed; §8.1 rule 3 gains an explicit note that it is a sort value and never a display value, and `queue_number` is the number to show. **`expected_time` is a real value on every appointment** rather than `null`, derived per Spec §12 from the planned start, the appointment's rank and the session's accumulated delay, and `null` only for a `completed`, `cancelled` or `no_show` appointment, which has nothing expected of it. **`queue_number` is likewise real** rather than `null`. Examples updated throughout. No endpoint, request shape or error code changed. |
 | **v6 draft** | **2026-08-25** | **Aligned to Scheduling Spec v6 — both remaining open items closed.** **§7.7 rewritten from "Postponement and timed interruptions — deferred" to "Postponement — specified."** The rule is approved in Spec §11a: same-day or different-day; the postponed patient gets a new internal ordering key routed through the existing gap-insertion (3-per-gap capped) and slot-claim (uncapped) mechanisms; **`queue_number` unchanged for same-day**, reassigned by the target session's rules for different-day; **no other patient is renumbered**; group postponement by time range either shifts the group later in place or cancels and re-books it in the target session under that session's ordinary rules; three hard rejections (moving anyone earlier than a published `expected_time`, a `completed`/`cancelled` source session, a `completed`/`no_show` appointment); explicit staff confirmation required in the shape of §7.9's over-capacity flow; no actor recorded. The route and its request/response schema are **not** written yet and `SessionVisitPolicy::adjust()` still denies, so §10's absent list now reads "rule approved, route not yet built" rather than "deferred". Timed interruptions reclassified from deferred to **unnecessary** — `pause`/`resume` already carry them. **§11 "Still UNRESOLVED" is now empty**: postponement is approved, and over-capacity warning history is approved as **not stored** (Spec §18.5) — no warnings table exists or may be added, and `is_over_capacity` plus the derived `over_capacity_count` remain the only record. No change to any existing endpoint, payload, or error code. |
 | **v5 draft** | **2026-08-25** | **Aligned to Scheduling Spec v5 — breaking.** **The queue run is removed** (§7.3 rule 6): `queue_number` is assigned at **booking creation**, and `null` now arises only for a staff insertion between two already-numbered appointments. **New §7.8, `POST /sessions/{sessionVisit}/start`** — Start Today's Appointment Session: rejected with `422` before the planned start, records `actual_started_at`, freezes the pre-start delay, and is an **idempotent transition** returning `200` with existing state on a repeat *even with no `Idempotency-Key`*, never rewriting the timestamp; **no actor is recorded** and `started_by_staff_id` must not exist. Includes button-state guidance driven by `can_start`. **New §7.9, `POST /sessions/{sessionVisit}/visits`** — secretary booking, previously deferred: phone-based patient identity that **reuses** an existing patient and creates one only for an unknown phone, never overwriting a patient's registered name; channel by creation time so a staff booking is **not automatically Daily**; `requested_time` routing through the three placement routes with the 3-per-gap cap; and a warn-then-confirm over-capacity flow returning `OVER_CAPACITY_CONFIRMATION_REQUIRED` with both **current** and **resulting** figures, recomputed under lock on confirmation. **Session payload changes (§7.1):** adds `planned_start_at`, `actual_started_at`, `is_started`, `delay_minutes`, `can_start`, and **removes the session-level `is_over_capacity`** — a breaking change; use `capacity.over_capacity_count`, which is derived live and is never a database column. **§7.3 gains the per-appointment `is_over_capacity` definition** as an immutable creation-time snapshot, explicitly contrasted with the live session count, and documents that `expected_time` is available from the moment of booking. **§10's "Deliberately absent" list** loses secretary booking, patient creation, date/time selection, the over-capacity override, and queue allocation; postponement stays absent, and `VisitPolicy::create()` no longer denies unconditionally. **§11 rewritten**: the two stale UNRESOLVED items removed (both approved in Spec §6.3.1 and §8.2), the stale persistence note removed, and a "Removed in Spec v5" table added. |
 | v1 draft | 2026-08-21 | Initial contract. Full booking configuration restricted to `GET\|PATCH /api/v1/staff/clinics/{clinic}/settings`; standard envelope introduced for all `/api/v1` endpoints; booking creation, over-capacity override, mid-queue insertion, and postponement deferred under Policy §20 |

@@ -105,18 +105,24 @@ class SessionController extends Controller
     /**
      * The session's patient bookings — the day's queue.
      *
-     * Ordering is by the stored queue number ascending, with id as a
-     * deterministic tiebreak. Two things about that:
+     * Ordered by the **internal ordering key** ascending (`visits.sort_key`,
+     * Scheduling Spec §8.2), with id as a deterministic tiebreak. Three things
+     * about that:
      *
      *  - `booking_channel` is never part of the sort. There is one unified queue
      *    per session and the channel is classification only (Spec §3 rules 1-2).
-     *  - Scheduling Spec §8.1 makes an internal ordering key the real sort
-     *    authority, separate from the patient-facing number. That key needs a
-     *    column, and §19 excludes schema changes, so the stored integer serves
-     *    both roles for now. It is exposed as `internal_queue_number` to keep
-     *    that distinction visible to clients.
+     *  - Neither is `queue_number`. It is an identity, not a sort field (§12.7
+     *    rule 7), and it is null for a staff insertion between two numbered
+     *    appointments — which would sort such a patient to one end of the queue
+     *    rather than into the position they actually hold.
+     *  - Nor is `expected_time`, for the same reason (§12.7).
      *
-     * Cancelled rows keep their number, so the visible sequence may have gaps.
+     * Rows with no key sort last rather than first: `sort_key` is populated at
+     * booking creation, so a null one can only be a pre-existing row, and
+     * putting it ahead of today's queue would misrepresent the working order.
+     *
+     * Cancelled rows keep their key and their number, so the visible sequence
+     * may have gaps.
      */
     public function visits(ListSessionVisitsRequest $request, SessionVisit $sessionVisit): JsonResponse
     {
@@ -126,7 +132,8 @@ class SessionController extends Controller
         $query = Visit::query()
             ->where('session_visit_id', $sessionVisit->id)
             ->with(['clinicPatient.patient', 'bookedByStaff'])
-            ->orderBy('queue_number')
+            ->orderByRaw('sort_key IS NULL')
+            ->orderBy('sort_key')
             ->orderBy('id');
 
         if (isset($validated['status'])) {
@@ -145,7 +152,7 @@ class SessionController extends Controller
                 'end_time' => substr((string) $sessionVisit->end_time, 0, 5),
                 'status' => $sessionVisit->status,
             ],
-            'ordering' => 'queue_number_asc',
+            'ordering' => 'internal_queue_number_asc',
             'items' => StaffVisitResource::collection($visits),
             'counts' => $this->counts($sessionVisit),
         ]);

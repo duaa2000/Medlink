@@ -17,20 +17,20 @@ use Illuminate\Support\Collection;
  *
  *   - Total Appointment Capacity (`C`) is the session's planned total. Staff see
  *     it; a patient choosing an Advance slot cannot book against it directly.
- *   - Daily Capacity (`DC = C − A`, Scheduling Spec §6.1) is fixed once, when the
- *     Daily window opens, from the Advance count held at that moment. That
- *     historical count is not persisted, so `DC` is not reconstructible and this
- *     service never reports it.
+ *   - Daily Capacity (`DC = C − A`, Scheduling Spec §6.1) is never reported
+ *     here. It is not exposed at all before the Daily window opens: unused Daily
+ *     capacity is not reserved for the patient and must not be presented as
+ *     bookable (§7.7, invariant 16).
  *   - Advance capacity is bounded by the Advance Quota and by `C` (§18.1) — see
  *     SessionCapacityCalculator::remainingAdvanceCapacity().
  *
  * What this service deliberately does NOT do:
  *   - no ordering, positions, or queue numbers;
- *   - no Advance/Daily distribution (§6.3 spreading function is UNRESOLVED, §20
- *     item 1);
  *   - no Expected Time;
- *   - no selectable slot times;
- *   - no Daily-window *close* determination — see DailyBookingWindow for why.
+ *   - no selectable slot times.
+ *
+ * It does report the Daily window's state per session, including `closes_at`
+ * and `is_open_now` — see DailyBookingWindow, which owns that determination.
  *
  * Results are never cached: Booking Policy §7 requires the window to be
  * recalculated on every request, because capacity changes continuously.
@@ -253,7 +253,16 @@ class AvailabilityWindowService
             'max_patients' => $maxPatients,
             'booked_count' => $activeCount,
             'advance_booked_count' => $advanceCount,
-            'daily_booking' => $this->dailyWindow->describe($clinic, $dateString, $startTime, $now),
+            // §7.2's third close trigger is "no position remains", which is the
+            // same comparison booking creation makes under the session lock.
+            'daily_booking' => $this->dailyWindow->describe(
+                $clinic,
+                $dateString,
+                $startTime,
+                $endTime,
+                $now,
+                capacityRemaining: $activeCount < (int) $maxPatients,
+            ),
         ];
     }
 }

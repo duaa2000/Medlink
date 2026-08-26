@@ -5,7 +5,6 @@ namespace App\Services\Visits;
 use App\Exceptions\Booking\CancellationNotAllowedException;
 use App\Exceptions\Booking\InvalidStatusTransitionException;
 use App\Models\ClinicStaff;
-use App\Models\SessionVisit;
 use App\Models\Visit;
 use App\Services\Scheduling\ExpectedTimeCalculator;
 use App\Services\Sessions\SessionDelayService;
@@ -157,17 +156,14 @@ class VisitStatusService
     }
 
     /**
-     * @return array<string, Carbon>
-     */
-    /**
      * Spec §12.2/§12.3 — compare a finished consultation against the end time
      * the schedule assumed for it, and add any overrun to the session's `Δ`.
      *
      * Skipped when the appointment has no internal ordering key: without one it
-     * has no rank, so there is no assumed end to compare against. That is the
-     * state of every appointment until booking creation starts writing
-     * `sort_key`; guessing a rank from `queue_number` would make a derived value
-     * authoritative for ordering, which §12.7 rule 7 forbids outright.
+     * has no rank, so there is no assumed end to compare against. Booking
+     * creation writes `sort_key`, so this now means a row predating it; guessing
+     * a rank from `queue_number` would make a derived value authoritative for
+     * ordering, which §12.7 rule 7 forbids outright.
      */
     private function accumulateSlip(Visit $visit): void
     {
@@ -196,7 +192,7 @@ class VisitStatusService
                 (string) $session->start_time,
                 $session->clinic?->timezone,
             ),
-            $this->durationFor($session),
+            $session->consultationDurationMinutes(),
             (int) $session->accumulated_delay_seconds,
             $rank,
         );
@@ -208,17 +204,8 @@ class VisitStatusService
     }
 
     /**
-     * The session's frozen consultation duration (Spec §12.1), falling back to
-     * the clinic's current setting for sessions materialized before that
-     * snapshot existed.
+     * @return array<string, Carbon>
      */
-    private function durationFor(SessionVisit $session): int
-    {
-        return (int) ($session->consultation_duration_minutes
-            ?? $session->clinic?->standard_appointment_duration_minutes
-            ?? 15);
-    }
-
     private function timestampsFor(string $status, Visit $visit): array
     {
         return match ($status) {

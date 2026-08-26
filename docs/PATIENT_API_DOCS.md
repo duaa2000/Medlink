@@ -581,15 +581,15 @@ Reports only what the approved specification defines, and `null` for the rest ra
 | `enabled` | Whether the clinic accepts Daily bookings at all |
 | `opens_at` | ISO-8601. When the Daily window opens for this session. Configured by the clinic and may fall on the **previous day** (Spec §7.1). `null` when Daily booking is disabled or no opening offset is configured |
 | `has_opened` | Whether `opens_at` has passed. `null` when there is no opening moment to compare against. **Once `true`, Advance booking is closed for this session** |
-| `closes_at` | ISO-8601. When the Daily window closes for this session — see below |
-| `is_open_now` | Whether the window is open at the moment of the request |
-| `undetermined` | Names any field that could not be determined, so "unknown" is distinguishable from "not applicable". Now normally empty |
+| `closes_at` | ISO-8601. When the Daily window closes for this session — see below. `null` only when Daily booking is disabled, since a window that does not exist has no closing moment |
+| `is_open_now` | Whether the window is open at the moment of the request. `false`, never `null` — a disabled or unopened window is simply not open |
+| `undetermined` | Names any field that could not be determined, so "unknown" is distinguishable from "not applicable". **Now always empty**, since both values above are determined |
 
 **`closes_at` and `is_open_now` are determinate as of Spec v5.** All three of §7.2's closing triggers are now decided, so these fields carry real values rather than `null`:
 
 1. **Session midpoint** — settled: the midpoint is computed from the session's **planned** duration measured from its **planned** start. A session that starts late does **not** push the midpoint later, and a session that has not started at all does not suspend it. *(Spec §7.2. The former note here cited "§20 item 8" as unresolved; §20 has no item 8 and the basis is settled — that citation was stale.)*
-2. **Staff stopping intake** — an explicit employee action.
-3. **Daily Capacity reached** — `C − A` as defined in Spec §6.1.
+2. **Staff stopping intake** — an explicit employee action. **This trigger cannot currently fire:** MedLink has no field, control or endpoint by which staff stop intake, so nothing sets it. It is absent rather than unknown, and `is_open_now` never reflects it.
+3. **Daily Capacity reached** — `C − A` as defined in Spec §6.1. In practice: no unclaimed position remains in the session.
 
 `closes_at` reports the midpoint, which is the only trigger knowable in advance; `is_open_now` reflects whichever trigger has actually fired. The clinic's `daily_booking_closes_minutes_before` setting is still *not* the answer and is never published as `closes_at`.
 
@@ -624,9 +624,9 @@ Reports only what the approved specification defines, and `null` for the rest ra
           "enabled": true,
           "opens_at": "2026-08-23T12:30:00+03:00",
           "has_opened": false,
-          "closes_at": null,
-          "is_open_now": null,
-          "undetermined": ["closes_at", "is_open_now"]
+          "closes_at": "2026-08-23T16:00:00+03:00",
+          "is_open_now": false,
+          "undetermined": []
         }
       }
     ]
@@ -687,6 +687,8 @@ Passing `completed`, `no_show` or `cancelled` as `status` returns **`422 VALIDAT
         "status": "booked",
         "booking_channel": "advance",
         "attendee_name": null,
+        "queue_number": 7,
+        "expected_time": "2026-08-23T10:30:00+03:00",
         "booked_at": "2026-08-16T10:22:41+03:00",
         "checked_in_at": null,
         "cancellation_reason": null
@@ -1011,5 +1013,6 @@ The scheduling rules are now approved in [`SCHEDULING_ALGORITHM_SPECIFICATION.md
 | v1 draft | 2026-08-21 | Initial contract. Discovery consolidated into `GET /api/v1/doctors/{doctor}`; standard envelope introduced for all `/api/v1` endpoints; booking creation deferred under Policy §20 |
 | v2 draft | 2026-08-22 | Aligned to the approved Scheduling Algorithm specification. `daily_booking_opening_time` documented as clinic-configured and possibly one day before the session; `accepting_bookings` now reflects the daily-window close (midpoint / staff stop / Daily Capacity). Availability capacity restated against Daily Capacity (`max_patients − advance booked at window-open`). `queue_number` (nullable until assigned) and `expected_time` (never moves earlier) both documented. Cancellation and no-show clarified to advance nobody. `deferred` defined as *late*. `Idempotency-Key` added; booking cutoff explicitly dropped. §11 rewritten from a governance block to an approved-rules summary. **No schema changes specified.** |
 | v3 draft | 2026-08-22 | **The internal `deferred` term is no longer exposed to patients** — the status enum now documents a distinct, safe patient-facing representation instead (superseding v2's direct exposure). **Queue run corrected to session start**, independent of the Daily window's state. `queue_number`-unassigned copy set to the exact approved text. `expected_time` documented as never shared between two appointments. Idempotency-Key contract fully specified (24-hour retention, same/different-payload behavior). §11's UNRESOLVED list narrowed accordingly. |
+| **v6.1 draft** | **2026-08-26** | **API surface wired to the implemented scheduling rules; no rule changed.** §7.5/§7.6 now return a **real `queue_number`** (Spec §5) and a **real `expected_time`** (§12) instead of `null`; `expected_time` is `null` only for an appointment with no ordering key, and `queue_number` only in §8.5's insertion case, which already had its approved copy. §7.4's `daily_booking` block now reports **`closes_at`** — the planned-duration midpoint (§7.2) — and **`is_open_now`** as a real boolean, with `undetermined` consequently always empty; `closes_at` is `null` only when Daily booking is disabled, since a window that does not exist has no closing moment. §7.2's second close trigger, staff stopping intake, is documented as one that **cannot currently fire**: MedLink has no field, control or endpoint for it, so it is absent rather than unknown. `session_state` (§7.5) is **not** yet implemented and is unchanged here. No endpoint, request shape or error code changed. |
 | **v5 draft** | **2026-08-25** | **Aligned to Scheduling Spec v5 — breaking.** **`queue_number` is now assigned at booking creation** and returned in the booking response; the *queue run* is removed entirely, and the old "assigned at session start, `null` until then" behaviour is withdrawn (§7.5). Unassigned copy changed to *"Queue number will be assigned when you are called."* — `null` now arises only for a staff insertion between two numbered appointments. **New §7.8, `POST /api/v1/patient/visits`** — booking creation, previously deferred: request, ordered validation sequence, channel-determination table, `201` shape, and the full error matrix; a capacity `409` creates nothing and offers no override, since patients have no confirmation path. **New `session_state` block** (§7.5): `doctor_started`, `delay_minutes`, `message` — clients must never infer that examinations began from the clock, only from `doctor_started`. Pre-start delay documented in 5-minute floor steps with the `09:00`/`09:07` → `5` reference case. **§7.4's `closes_at` and `is_open_now` are no longer `null`** — all three of Spec §7.2's close triggers are settled, and the stale "§20 item 8 is UNRESOLVED" citation is removed (§20 has no item 8; the midpoint uses the *planned* duration). Documented that Daily capacity is never exposed before the window opens and is never reserved for the patient. **§11 rewritten**: the two stale UNRESOLVED items (general-case accumulator, internal-key gap width) removed — both were approved in Spec §6.3.1 and §8.2 — and a "Removed in Spec v5" table added so clients built against v2–v4 can see what changed. |
 | v4 draft | 2026-08-22 | **`remaining_capacity` now means remaining Advance-booking capacity only** on §7.3 and §7.4 — never Daily Capacity, never total capacity — and the responses carry `capacity_basis: "advance"` to say so. §7.3 returns only days that can still take an Advance booking, skipping unscheduled days, days out of Advance quota, and sessions whose Daily window has already opened. §7.4 adds a per-session `daily_booking` block (`enabled`, `opens_at`, `has_opened`), with `closes_at` and `is_open_now` reported as **undetermined** because Spec §7.2's three close conditions are unresolved or unpersisted; §7.4 answers "is today's Daily window open", so **no separate daily-availability endpoint was created**. §7.5 now returns **active appointments only** (`booked`, `called`, `in_progress`, `late`); history statuses are excluded and rejected as filter values. The internal `deferred` term is mapped to the patient-facing `late` everywhere. |

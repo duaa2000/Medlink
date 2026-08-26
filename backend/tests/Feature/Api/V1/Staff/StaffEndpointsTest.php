@@ -378,7 +378,7 @@ class StaffEndpointsTest extends TestCase
 
     // ------------------------------------------------------------ queue view
 
-    public function test_the_queue_is_ordered_by_queue_number_not_by_channel(): void
+    public function test_the_queue_is_ordered_by_the_internal_key_not_by_channel(): void
     {
         $staff = $this->actingAsStaff();
         $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
@@ -391,7 +391,7 @@ class StaffEndpointsTest extends TestCase
 
         $items = $this->getJson("/api/v1/staff/sessions/{$session->id}/visits")
             ->assertOk()
-            ->assertJsonPath('data.ordering', 'queue_number_asc')
+            ->assertJsonPath('data.ordering', 'internal_queue_number_asc')
             ->json('data.items');
 
         $numbers = array_column($items, 'internal_queue_number');
@@ -414,8 +414,10 @@ class StaffEndpointsTest extends TestCase
         $visible = $this->getJson("/api/v1/staff/sessions/{$session->id}/visits")->json('data.items');
         $this->assertCount(2, $visible);
 
-        // The sequence legitimately has a gap where the cancelled row sits.
-        $this->assertSame([1, 3], array_column($visible, 'internal_queue_number'));
+        // The sequence legitimately has a gap where the cancelled row sits —
+        // in the internal key and in the patient-facing number alike.
+        $this->assertSame([1000, 3000], array_column($visible, 'internal_queue_number'));
+        $this->assertSame([1, 3], array_column($visible, 'queue_number'));
         $this->assertSame(2, $cancelled->fresh()->queue_number);
 
         $withCancelled = $this->getJson("/api/v1/staff/sessions/{$session->id}/visits?include_cancelled=1")
@@ -439,16 +441,104 @@ class StaffEndpointsTest extends TestCase
         $this->assertSame('daily', $items[1]['booking_channel']);
     }
 
-    public function test_the_queue_carries_no_expected_time(): void
+    /**
+     * Spec §12: available from the moment of booking, including in a session
+     * that has not started. Rank comes from the internal key, so the second
+     * appointment is exactly one consultation later than the first.
+     */
+    public function test_the_queue_carries_a_real_expected_time_per_appointment(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create([
+            'session_date' => '2026-08-25',
+            'start_time' => '09:00:00',
+            'end_time' => '13:00:00',
+            'consultation_duration_minutes' => 15,
+        ]);
+        Visit::factory()->forSession($session)->create();
+        Visit::factory()->forSession($session)->create();
+
+        $items = $this->getJson("/api/v1/staff/sessions/{$session->id}/visits")->json('data.items');
+
+        $timezone = $session->clinic->timezone;
+        $first = Carbon::parse($items[0]['expected_time'])->setTimezone($timezone);
+        $second = Carbon::parse($items[1]['expected_time'])->setTimezone($timezone);
+
+        $this->assertSame('09:00', $first->format('H:i'));
+        $this->assertSame('09:15', $second->format('H:i'));
+    }
+
+    /**
+     * §12.7: no two appointments may share an Expected Time, and consecutive
+     * ones stay at least one consultation duration apart.
+     */
+    public function test_no_two_appointments_share_an_expected_time(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create([
+            'consultation_duration_minutes' => 20,
+        ]);
+        // Created one at a time: the factory derives each row's number and key
+        // from the rows already stored, which count() would resolve in a batch.
+        for ($i = 0; $i < 4; $i++) {
+            Visit::factory()->forSession($session)->create();
+        }
+
+        $times = array_column(
+            $this->getJson("/api/v1/staff/sessions/{$session->id}/visits")->json('data.items'),
+            'expected_time'
+        );
+
+        $this->assertCount(4, array_unique($times));
+
+        for ($i = 1; $i < count($times); $i++) {
+            $this->assertGreaterThanOrEqual(
+                20 * 60,
+                Carbon::parse($times[$i])->getTimestamp() - Carbon::parse($times[$i - 1])->getTimestamp(),
+            );
+        }
+    }
+
+    /**
+     * A cancelled appointment keeps its slot, so the appointment behind it does
+     * not move earlier (§11, §13) — the no-pull-forward invariant seen from the
+     * API.
+     */
+    public function test_a_cancellation_does_not_pull_the_next_appointment_forward(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create([
+            'consultation_duration_minutes' => 15,
+        ]);
+        Visit::factory()->forSession($session)->create();
+        $second = Visit::factory()->forSession($session)->create();
+        $third = Visit::factory()->forSession($session)->create();
+
+        $url = "/api/v1/staff/sessions/{$session->id}/visits";
+        $before = collect($this->getJson($url)->json('data.items'))->firstWhere('id', $third->id);
+
+        $second->update(['status' => 'cancelled']);
+
+        $after = collect($this->getJson($url)->json('data.items'))->firstWhere('id', $third->id);
+
+        $this->assertSame($before['expected_time'], $after['expected_time']);
+    }
+
+    /**
+     * A finished appointment has nothing expected of it, but its slot still
+     * counts for everyone behind it.
+     */
+    public function test_a_terminal_appointment_publishes_no_expected_time(): void
     {
         $staff = $this->actingAsStaff();
         $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        Visit::factory()->forSession($session)->create(['status' => 'completed']);
         Visit::factory()->forSession($session)->create();
 
-        $item = $this->getJson("/api/v1/staff/sessions/{$session->id}/visits")->json('data.items.0');
+        $items = $this->getJson("/api/v1/staff/sessions/{$session->id}/visits")->json('data.items');
 
-        $this->assertArrayHasKey('expected_time', $item);
-        $this->assertNull($item['expected_time']);
+        $this->assertNull($items[0]['expected_time']);
+        $this->assertNotNull($items[1]['expected_time']);
     }
 
     // ------------------------------------------------------------- lifecycle

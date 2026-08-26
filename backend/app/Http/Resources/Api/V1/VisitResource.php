@@ -3,28 +3,22 @@
 namespace App\Http\Resources\Api\V1;
 
 use App\Models\Visit;
+use App\Services\Scheduling\ExpectedTimeResolver;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 /**
  * A patient's own appointment.
  *
- * `queue_number` and `expected_time` are always null. This is deliberate, not an
- * oversight:
+ * `queue_number` is the stored value, assigned at booking creation (Scheduling
+ * Spec §5) and permanent once assigned — a patient is never shown a number that
+ * is later replaced. It is `null` in exactly one case: a patient inserted by
+ * staff *between* two appointments that already hold numbers, who receives
+ * theirs when called (§8.5). Clients render the approved copy for that case and
+ * must never substitute a placeholder or the array index.
  *
- *  - `queue_number` is assigned at booking creation (Scheduling Spec §5), and
- *    booking creation is not implemented yet. §5 requires that a patient never
- *    sees a number that is later replaced, so surfacing the stored value now
- *    would be worse than surfacing nothing.
- *  - `expected_time` needs the placement map (§6.3.2) and the accumulated delay
- *    (§12.3), neither of which is wired up yet.
- *
- * Neither is blocked by an unapproved rule any more: Spec v6 leaves nothing
- * UNRESOLVED, `visits.queue_number` is nullable, and `visits.sort_key` exists.
- * What remains is implementation.
- *
- * Both keys are present so the client contract stays stable when the values
- * start arriving.
+ * `expected_time` is derived on read (§12) and never stored (§20.2 F5). It may
+ * stay the same or move later, never earlier (§12.6).
  *
  * @mixin Visit
  */
@@ -61,8 +55,8 @@ class VisitResource extends JsonResource
             'status' => self::PATIENT_FACING_STATUS[$this->status] ?? $this->status,
             'booking_channel' => $this->booking_channel,
             'attendee_name' => $this->attendee_name,
-            'queue_number' => null,
-            'expected_time' => null,
+            'queue_number' => $this->queue_number,
+            'expected_time' => app(ExpectedTimeResolver::class)->forVisit($this->resource)?->toIso8601String(),
             'booked_at' => $this->booked_at?->toIso8601String(),
             'checked_in_at' => $this->checked_in_at?->toIso8601String(),
             'cancellation_reason' => $this->cancellation_reason,

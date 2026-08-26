@@ -3,21 +3,26 @@
 namespace App\Http\Resources\Api\V1;
 
 use App\Models\Visit;
+use App\Services\Scheduling\ExpectedTimeResolver;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 /**
  * An appointment as shown to clinic staff, in the session queue.
  *
- * `internal_queue_number` exposes the stored `visits.queue_number`. Scheduling
- * Spec §8.1 separates the patient-facing number from an internal ordering key
- * that is the real sort authority. That key now has a column — `visits.sort_key`
- * — but nothing writes it yet, so the stored integer remains the only populated
- * ordering signal and still serves both roles here. The name is kept to make
- * clear it is not the patient-facing number. Once `sort_key` is populated at
- * booking creation, this field must order by it instead.
+ * Two distinct values, and only one of them orders the queue (STAFF_API_DOCS
+ * §8.1 rule 4):
  *
- * `expected_time` is null for the reason given in VisitResource.
+ *  - `internal_queue_number` is the **internal ordering key**, `visits.sort_key`
+ *    (Scheduling Spec §8.2) — the sort authority, and the only thing that
+ *    determines order. Keys run in steps of 1000 with insertions between them,
+ *    so the values are sparse by design: they are an ordering, not a count.
+ *  - `queue_number` is the stable patient-facing integer — an identity, never a
+ *    sort field (§12.7 rule 7). Null only for a staff insertion between two
+ *    already-numbered appointments (§8.5).
+ *
+ * `expected_time` is derived on read (§12), never stored, and never a sort
+ * field either.
  *
  * `booked_by_staff` is the booking *origin*; null means the patient booked
  * themselves. Origin and `booking_channel` are independent (Spec §3 rule 3) and
@@ -31,9 +36,9 @@ class StaffVisitResource extends JsonResource
     {
         return [
             'id' => $this->id,
-            'internal_queue_number' => $this->queue_number,
-            'queue_number' => null,
-            'expected_time' => null,
+            'internal_queue_number' => $this->sort_key === null ? null : (int) $this->sort_key,
+            'queue_number' => $this->queue_number,
+            'expected_time' => app(ExpectedTimeResolver::class)->forVisit($this->resource)?->toIso8601String(),
             'status' => $this->status,
             'patient' => $this->relationLoaded('clinicPatient') && $this->clinicPatient?->relationLoaded('patient')
                 ? new PatientSummaryResource($this->clinicPatient->patient)

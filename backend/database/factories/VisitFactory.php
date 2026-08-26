@@ -7,6 +7,7 @@ use App\Models\ClinicStaff;
 use App\Models\Patient;
 use App\Models\SessionVisit;
 use App\Models\Visit;
+use App\Services\Scheduling\SessionPlacement;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 /**
@@ -25,8 +26,12 @@ use Illuminate\Database\Eloquent\Factories\Factory;
  *     queue_number collides the moment a test creates two visits in one session.
  *     `queue_number` is computed per row instead, so a loop yields 1, 2, 3.
  *
- * NOTE: the queue number here is a fixture convenience only. Real assignment is
- * Booking Policy §11 and is not implemented — see the Scheduling Algorithm gap.
+ * `sort_key` is generated alongside it as `position × 1000`, matching what
+ * BookingService actually writes (Scheduling Spec §8.2). Without it a factory
+ * row would have no internal ordering key, and since that key is the queue's
+ * sort authority and the basis of Expected Time, such a row would model a state
+ * real bookings cannot be in — every fixture would silently sit outside the
+ * queue.
  */
 class VisitFactory extends Factory
 {
@@ -43,6 +48,7 @@ class VisitFactory extends Factory
                 ->create(['clinic_id' => $attributes['clinic_id']])
                 ->id,
             'queue_number' => fn (array $attributes) => $this->nextQueueNumber((int) $attributes['session_visit_id']),
+            'sort_key' => fn (array $attributes) => $this->nextSortKey((int) $attributes['session_visit_id']),
             'status' => 'booked',
             'booked_at' => now(),
             'booking_channel' => 'advance',
@@ -165,5 +171,19 @@ class VisitFactory extends Factory
         return ((int) Visit::query()
             ->where('session_visit_id', $sessionVisitId)
             ->max('queue_number')) + 1;
+    }
+
+    /**
+     * The next canonical position key, in steps of 1000 (Spec §8.2). Derived
+     * from the highest key rather than from a count, so a gap insertion added
+     * by a test at 1500 does not push the next ordinary row on top of 2000.
+     */
+    private function nextSortKey(int $sessionVisitId): int
+    {
+        $highest = (int) Visit::query()
+            ->where('session_visit_id', $sessionVisitId)
+            ->max('sort_key');
+
+        return (intdiv($highest, SessionPlacement::KEY_STEP) + 1) * SessionPlacement::KEY_STEP;
     }
 }
