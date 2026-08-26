@@ -264,7 +264,7 @@ DELETE /api/v1/staff/schedule-templates/{scheduleTemplate}
 | `day_of_week` | `required\|in:sunday,monday,tuesday,wednesday,thursday,friday,saturday` |
 | `start_time` | `required\|date_format:H:i` |
 | `end_time` | `required\|date_format:H:i\|after:start_time` |
-| `max_patients` | `nullable\|integer\|between:1,1000` |
+| `max_patients` | `required\|integer\|between:1,1000` — mandatory. Omitting the key applies the default of **60**; sending an explicit `null` is a validation error, since clearing capacity is the one state with no placement map (Spec §6.3.2) |
 | `advance_booking_quota` | `nullable\|integer\|min:0\|lte:max_patients` |
 | `clinic_id` | **`prohibited`** |
 
@@ -364,7 +364,7 @@ GET /api/v1/staff/sessions/by-date/{date}
 `capacity.over_capacity_count` is computed from live state on every request:
 
 ```
-over_capacity_count = max(0, active booked visits − max_patients)     // 0 when max_patients is null
+over_capacity_count = max(0, active booked visits − max_patients)
 ```
 
 It changes the instant a booking is created or cancelled, and it is **not a database field**. Do not cache it, and do not reconcile it against any per-booking flag — they measure different things (§7.3).
@@ -384,7 +384,7 @@ GET /api/v1/staff/sessions/{sessionVisit}
 Counter semantics, stated so clients do not recompute them:
 
 - `booked_count` — active, non-cancelled, non-soft-deleted appointments.
-- `remaining_capacity` — `max_patients − booked_count`; `null` when unlimited. May be negative when over-capacity additions exist.
+- `remaining_capacity` — `max_patients − booked_count`. **Always a number**: capacity is mandatory, so there is no unlimited session. May be negative when over-capacity additions exist.
 - `advance_count` / `daily_count` — `booking_channel` breakdown, **for counting and reporting only**. Per Spec §3 the channel never affects ordering.
 - `remaining_advance_quota` — §6 ceiling reporting. It reports headroom; it reserves nothing.
 - `over_capacity_count` — **live and total-based:** `total active − max_patients`, reported as `0` rather than negative (Spec §18.2). Distinct from the per-booking `is_over_capacity` flag, which is immutable history (§18.3).

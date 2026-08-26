@@ -498,7 +498,7 @@ GET /api/v1/patient/clinics/{clinic}/availability
 | `no_availability` | `true` → display *"No appointments currently available, please try again later"*. A normal `200`, not an error |
 | `days[].sessions[].session_visit_id` | `null` means the session exists in the schedule but has no bookings yet. Still bookable — never invent an id |
 | `days[].sessions[].advance_booking_quota` | The Advance ceiling for the session, so a client can show "4 of 12 advance places left" without inferring it. `null` = no quota configured |
-| `days[].sessions[].remaining_capacity` | Remaining **Advance** capacity. `null` = unlimited. Never negative |
+| `days[].sessions[].remaining_capacity` | Remaining **Advance** capacity. Always a number — capacity is mandatory, so there is no unlimited session. Never negative |
 | `days[].sessions[].accepting_bookings` | `true` when the session can take an Advance booking right now. Always `true` here, because sessions that cannot are filtered out — it is returned for shape-compatibility with §7.4, where it varies |
 
 > `accepting_bookings` intentionally ignores `end_time`. Per Booking Policy §12 the planned end is **not** a hard deadline — a session running past its scheduled end is not closed by that fact, and no warning is raised.
@@ -568,7 +568,7 @@ GET /api/v1/patient/clinics/{clinic}/availability/{date}
 | `sessions[].max_patients` | The session's total capacity, for display context. **Not** what `remaining_capacity` counts against |
 | `sessions[].booked_count` | All active appointments, both channels |
 | `sessions[].advance_booked_count` | Active **Advance** appointments only — the number `remaining_capacity` is measured against |
-| `sessions[].remaining_capacity` | Remaining **Advance** capacity. `0` once the Daily window opens. `null` = unlimited |
+| `sessions[].remaining_capacity` | Remaining **Advance** capacity. `0` once the Daily window opens. Always a number |
 | `sessions[].accepting_bookings` | Whether this session can take an Advance booking right now |
 | `sessions[].daily_booking` | Daily-window state — see below |
 
