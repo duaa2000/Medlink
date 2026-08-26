@@ -59,7 +59,12 @@ Route::get('/sessions/{sessionVisit}/visits', [SessionController::class, 'visits
 Route::middleware('throttle:api-write')->group(function (): void {
     // Spec §7.6: the explicit confirmation that the doctor has arrived. No
     // scheduled process may perform it, so there is no counterpart anywhere else.
+    // Spec §17 covers Start as well as booking creation. The key is optional
+    // here: the transition is idempotent in its own right (§7.6), so a repeat
+    // without one is already safe. Supplying one additionally replays the exact
+    // original response rather than recomputing it.
     Route::post('/sessions/{sessionVisit}/start', [SessionController::class, 'start'])
+        ->middleware('idempotent')
         ->whereNumber('sessionVisit')->name('sessions.start');
 
     Route::post('/sessions/{sessionVisit}/pause', [SessionController::class, 'pause'])
