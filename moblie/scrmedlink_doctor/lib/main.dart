@@ -1,12 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import 'controllers/home_controller.dart';
+import 'controllers/notifications_controller.dart';
+import 'controllers/weekly_schedule_controller.dart';
 import 'core/theme/app_theme.dart';
+import 'screens/secretary/home_screen.dart';
 import 'screens/secretary/login_screen.dart';
-import 'screens/secretary/setting1.dart';
 import 'services/auth_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // دائمة طوال عمر التطبيق (permanent) حتى لا تُفقَد الإشعارات وقائمة
+  // انتظار المرضى والجدول الأسبوعي عند التنقّل بين الشاشات.
+  Get.put(NotificationsController(), permanent: true);
+  Get.put(HomeController(), permanent: true);
+  Get.put(WeeklyScheduleController(), permanent: true);
 
   // إن كان هناك تسجيل دخول محفوظ من مرة سابقة (تم حفظه عند نجاح تسجيل
   // الدخول في AuthService.loginStaff)، نتخطى شاشة تسجيل الدخول ولا نطلبها
@@ -29,9 +38,7 @@ class MedLinkApp extends StatelessWidget {
         debugShowCheckedModeBanner: false,
         title: 'MedLink',
         theme: AppTheme.lightTheme,
-        home: startLoggedIn
-            ? const GeneralSettingsScreen()
-            : const LoginScreen(),
+        home: startLoggedIn ? const HomeScreen() : const LoginScreen(),
       ),
     );
   }
