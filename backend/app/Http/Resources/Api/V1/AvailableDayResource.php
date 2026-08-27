@@ -9,8 +9,9 @@ use Illuminate\Http\Resources\Json\JsonResource;
  * One bookable day in the availability window.
  *
  * Capacity information only. There are deliberately no per-patient slot times,
- * no positions, no queue numbers and no expected times: those come from the
- * distribution and queue run, which are not implemented.
+ * no positions, no queue numbers and no expected times: all four belong to an
+ * appointment, which does not exist until a booking is created (Scheduling Spec
+ * §4).
  *
  * The resource wraps a plain array built by AvailabilityWindowService.
  */

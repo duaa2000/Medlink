@@ -13,9 +13,10 @@ use Illuminate\Validation\ValidationException;
 /**
  * Patient-facing availability.
  *
- * Capacity information only — no slot times, positions, queue numbers, or
- * expected times. Those come from the distribution and queue run, which are not
- * implemented.
+ * Capacity and Daily-window state only — no slot times, positions, queue
+ * numbers, or expected times. Those belong to an appointment, and an
+ * appointment does not exist until a booking is created (Scheduling Spec §4);
+ * they are returned by the booking response and by §7.5, not here.
  */
 class AvailabilityController extends Controller
 {
@@ -69,8 +70,9 @@ class AvailabilityController extends Controller
             'timezone' => $clinic->timezone,
             'capacity_basis' => 'advance',
             // Capability flag only: whether a time-preference UI should be shown
-            // at all. It carries no slot list — which times are selectable is
-            // distribution, and that is not implemented.
+            // at all. It deliberately carries no slot list — a patient booking
+            // is a route (c) claim on the first free position at-or-after now
+            // (Spec §8.4), so there is no menu of times to choose from.
             'allow_patient_time_selection' => (bool) $clinic->allow_patient_time_selection,
             'is_within_booking_window' => $this->availability->isWithinBookingWindow($clinic, $today, $target, $now),
         ]);

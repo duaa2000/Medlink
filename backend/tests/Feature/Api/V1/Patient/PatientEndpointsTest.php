@@ -426,22 +426,59 @@ class PatientEndpointsTest extends TestCase
         $this->assertSame('booked', $items[0]['status']);
     }
 
-    public function test_a_patient_payload_carries_no_queue_number_or_expected_time(): void
+    /**
+     * Spec §5 and §12: both are real values from the moment of booking. The
+     * former assertion that they were null described the removed queue run.
+     */
+    public function test_a_patient_payload_carries_a_real_queue_number_and_expected_time(): void
     {
         $patient = Patient::factory()->create();
-        $session = SessionVisit::factory()->create();
+        $session = SessionVisit::factory()->create([
+            'session_date' => '2026-08-25',
+            'start_time' => '09:00:00',
+            'end_time' => '13:00:00',
+            'consultation_duration_minutes' => 15,
+        ]);
         $visit = Visit::factory()->forSession($session)->forPatient($patient)->create();
 
         $this->actingAsPatient($patient);
 
         $response = $this->getJson('/api/v1/patient/visits/'.$visit->id)->assertOk();
 
-        // Keys present so the contract is stable, values null because the queue
-        // run and Expected Time are not implemented.
-        $this->assertArrayHasKey('queue_number', $response->json('data'));
-        $this->assertArrayHasKey('expected_time', $response->json('data'));
+        $this->assertSame($visit->queue_number, $response->json('data.queue_number'));
+        $this->assertSame(
+            '09:00',
+            Carbon::parse($response->json('data.expected_time'))
+                ->setTimezone($session->clinic->timezone)
+                ->format('H:i'),
+        );
+    }
+
+    /**
+     * §8.5's one unnumbered case: an insertion between two numbered
+     * appointments has no number of its own but does hold an ordering key, so
+     * it still has an Expected Time. The client shows the approved copy for the
+     * missing number rather than a placeholder.
+     */
+    public function test_an_inserted_patient_has_no_number_but_still_has_a_time(): void
+    {
+        $patient = Patient::factory()->create();
+        $session = SessionVisit::factory()->create(['consultation_duration_minutes' => 15]);
+
+        Visit::factory()->forSession($session)->create();
+        Visit::factory()->forSession($session)->create();
+
+        $inserted = Visit::factory()->forSession($session)->forPatient($patient)->create([
+            'queue_number' => null,
+            'sort_key' => 1500,
+        ]);
+
+        $this->actingAsPatient($patient);
+
+        $response = $this->getJson('/api/v1/patient/visits/'.$inserted->id)->assertOk();
+
         $this->assertNull($response->json('data.queue_number'));
-        $this->assertNull($response->json('data.expected_time'));
+        $this->assertNotNull($response->json('data.expected_time'));
     }
 
     public function test_another_patients_appointment_is_not_readable(): void
@@ -488,14 +525,19 @@ class PatientEndpointsTest extends TestCase
             ->assertJsonPath('errors.code', 'CANCELLATION_NOT_ALLOWED');
     }
 
-    public function test_booking_creation_is_not_exposed(): void
+    /**
+     * Replaces an earlier case asserting booking creation was absent. It is now
+     * built (Spec §4), so what matters is that it is reachable and guarded:
+     * behaviour is covered in Tests\Feature\Booking.
+     */
+    public function test_booking_creation_is_exposed_and_authenticated(): void
     {
-        $this->assertFalse(
-            collect(Route::getRoutes()->getRoutes())
-                ->contains(fn ($route) => in_array('POST', $route->methods(), true)
-                    && str_contains($route->uri(), 'api/v1/patient')
-                    && str_ends_with($route->uri(), 'visits')),
-            'Booking creation is deferred: Scheduling Spec §5 and §8.2 need schema work excluded by §19.'
-        );
+        $route = collect(Route::getRoutes()->getRoutes())
+            ->first(fn ($route) => in_array('POST', $route->methods(), true)
+                && $route->uri() === 'api/v1/patient/visits');
+
+        $this->assertNotNull($route, 'Patient booking creation must be routed (Spec §4).');
+        $this->assertContains('auth:patient', $route->gatherMiddleware());
+        $this->assertContains('patient.verified', $route->gatherMiddleware());
     }
 }

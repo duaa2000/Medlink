@@ -4,10 +4,12 @@ namespace App\Services\Sessions;
 
 use App\Enums\VisitStatus;
 use App\Exceptions\Booking\SessionNotActiveException;
+use App\Exceptions\Booking\SessionStartedTooEarlyException;
 use App\Models\ClinicStaff;
 use App\Models\SessionAdjustment;
 use App\Models\SessionVisit;
 use App\Models\Visit;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -22,10 +24,117 @@ use Illuminate\Support\Facades\DB;
  *  - **It never completes a session by staff request.** Completion is derived
  *    from appointment state, not asserted by a person — see completeIfFinished().
  *  - **It never touches a queue number, an internal ordering key, or an Expected
- *    Time.** Pausing and resuming change one column on one row.
+ *    Time directly.** Pausing and resuming change the session's status and
+ *    record the pause/resume timestamps (Spec §14.2), and resuming adds the
+ *    measured interruption to the session's accumulated delay `Δ` (§12.3).
+ *    Expected Time itself is derived from `Δ` when it is read, never stored
+ *    here — no appointment's time is written by this service.
  */
 class SessionLifecycleService
 {
+    public function __construct(
+        private readonly SessionSchedule $schedule,
+        private readonly SessionDelayService $delay,
+    ) {}
+
+    /**
+     * Scheduling Spec §7.6 — the explicit staff action that begins examinations.
+     *
+     * This exists because the clock is not evidence. A session's planned start
+     * is a plan; until a person confirms the doctor is seeing patients, telling
+     * patients otherwise is simply false, and a patient who travels to the
+     * clinic on that signal has been misled.
+     *
+     * **Idempotent as a state transition**, independently of any
+     * `Idempotency-Key`: a call against an already-started session returns the
+     * existing state and never rewrites `actual_started_at`. So a double-click,
+     * a retry on a flaky connection, and two staff pressing at once are all
+     * safe. The check comes before the too-early check deliberately — a repeat
+     * must never turn into an error.
+     *
+     * **Records when, never who.** §19 requires no audit trail for this action
+     * and §20.2 F3 forbids an actor column, so none is written.
+     *
+     * It assigns no queue number, changes none, reorders nobody and re-keys
+     * nobody. Its only effect beyond `actual_started_at` is to freeze the
+     * accrued pre-start delay (§12.3a).
+     */
+    public function start(SessionVisit $session, ?CarbonImmutable $now = null): SessionVisit
+    {
+        $now ??= CarbonImmutable::now();
+
+        return DB::transaction(function () use ($session, $now) {
+            // Locked first, so two simultaneous requests produce one write and
+            // the loser observes the winner's value rather than overwriting it.
+            $locked = SessionVisit::query()->lockForUpdate()->findOrFail($session->id);
+
+            if ($locked->actual_started_at !== null) {
+                return $locked;
+            }
+
+            if (! in_array($locked->status, self::STARTABLE_FROM, true)) {
+                throw SessionNotActiveException::forStatus($locked->status, 'start');
+            }
+
+            $plannedStart = $this->schedule->plannedStartAt(
+                (string) $locked->session_date,
+                (string) $locked->start_time,
+                $locked->clinic?->timezone,
+            );
+
+            if ($now->lessThan($plannedStart)) {
+                throw SessionStartedTooEarlyException::before($plannedStart->toIso8601String());
+            }
+
+            // Assigned directly rather than through update(): neither column is
+            // mass-assignable, precisely so no request body can ever set them,
+            // and update() would silently discard both.
+            $locked->actual_started_at = $now;
+            $locked->accumulated_delay_seconds = $this->delay->frozenDelaySeconds($plannedStart, $now);
+            $locked->save();
+
+            return $locked->fresh();
+        });
+    }
+
+    /**
+     * Scheduling Spec §12.3 — add to the session's accumulated delay `Δ`.
+     *
+     * The single writer of `accumulated_delay_seconds` after session start, and
+     * the only place the monotonicity the whole design rests on can be broken.
+     * It therefore refuses to move the value downwards: a non-positive amount is
+     * a no-op rather than a subtraction, so an early consultation or a
+     * mis-signed calculation cannot pull published times earlier (§12.6).
+     *
+     * Locked, because two appointments completing at once would otherwise read
+     * the same `Δ` and one increment would be lost.
+     */
+    public function accumulateDelay(SessionVisit $session, int $seconds): SessionVisit
+    {
+        if ($seconds <= 0) {
+            return $session;
+        }
+
+        return DB::transaction(function () use ($session, $seconds) {
+            $locked = SessionVisit::query()->lockForUpdate()->findOrFail($session->id);
+
+            // Direct assignment, not update(): the column is deliberately not
+            // mass-assignable so no request body can ever reach it.
+            $locked->accumulated_delay_seconds = (int) $locked->accumulated_delay_seconds + $seconds;
+            $locked->save();
+
+            return $locked->fresh();
+        });
+    }
+
+    /**
+     * Only an `open` session can be started (Spec §7.6 precondition 2). A
+     * `completed` or `cancelled` day has nothing left to begin.
+     *
+     * @var list<string>
+     */
+    private const STARTABLE_FROM = ['open'];
+
     /**
      * Session states from which automatic completion is possible.
      *
@@ -37,14 +146,66 @@ class SessionLifecycleService
      */
     private const COMPLETABLE_FROM = ['open', 'paused'];
 
+    /**
+     * Scheduling Spec §14.2 — an interruption's duration is computed
+     * automatically, as the elapsed time between this call and the matching
+     * `resume()`, never entered manually by staff.
+     *
+     * Recorded as a `session_adjustments` row (`action='pause'`) using its
+     * existing `occurred_at` column for the pause moment — no new duration
+     * column is needed. `resume()` locates this row and fills its existing
+     * `resolved_at` column; the two together give the duration
+     * (`SessionAdjustment::interruptionDurationInSeconds()`).
+     */
     public function pause(SessionVisit $session): SessionVisit
     {
-        return $this->transition($session, from: ['open'], to: 'paused', action: 'pause');
+        return DB::transaction(function () use ($session) {
+            $locked = $this->transition($session, from: ['open'], to: 'paused', action: 'pause');
+
+            SessionAdjustment::query()->create([
+                'session_visit_id' => $locked->id,
+                'action' => 'pause',
+                'occurred_at' => now(),
+            ]);
+
+            return $locked;
+        });
     }
 
+    /**
+     * Resolves the session's currently open pause adjustment (if any) by
+     * setting its `resolved_at`, so the interruption contributes to
+     * accumulated delay exactly once (Spec §12.3, §14.2) — never again after
+     * this point, and never before it either.
+     */
     public function resume(SessionVisit $session): SessionVisit
     {
-        return $this->transition($session, from: ['paused'], to: 'open', action: 'resume');
+        return DB::transaction(function () use ($session) {
+            $locked = $this->transition($session, from: ['paused'], to: 'open', action: 'resume');
+
+            $openPause = SessionAdjustment::query()
+                ->where('session_visit_id', $locked->id)
+                ->where('action', 'pause')
+                ->whereNull('resolved_at')
+                ->lockForUpdate()
+                ->latest('occurred_at')
+                ->first();
+
+            if ($openPause === null) {
+                return $locked;
+            }
+
+            $resumedAt = CarbonImmutable::now();
+            $openPause->update(['resolved_at' => $resumedAt]);
+
+            // Spec §14.2: applied at the moment the interruption is recorded as
+            // complete, and exactly once. Resolving the row first is what makes
+            // that true — a second resume finds no open pause and adds nothing.
+            return $this->accumulateDelay($locked, $this->delay->interruptionSeconds(
+                CarbonImmutable::parse($openPause->occurred_at),
+                $resumedAt,
+            ));
+        });
     }
 
     /**

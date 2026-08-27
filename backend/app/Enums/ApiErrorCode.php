@@ -22,6 +22,14 @@ enum ApiErrorCode: string
     case INVALID_STATUS_TRANSITION = 'INVALID_STATUS_TRANSITION';
     case CANCELLATION_NOT_ALLOWED = 'CANCELLATION_NOT_ALLOWED';
     case PATIENT_BANNED = 'PATIENT_BANNED';
+
+    /**
+     * Scheduling Spec §18.4 — a staff booking that would exceed capacity, not
+     * yet confirmed. Distinct from CONFLICT because it is not a refusal: the
+     * booking proceeds once the employee confirms, and the client must show the
+     * figures rather than treat it as a dead end.
+     */
+    case OVER_CAPACITY_CONFIRMATION_REQUIRED = 'OVER_CAPACITY_CONFIRMATION_REQUIRED';
     case RATE_LIMITED = 'RATE_LIMITED';
     case SCHEDULING_RULE_NOT_SPECIFIED = 'SCHEDULING_RULE_NOT_SPECIFIED';
     case SERVER_ERROR = 'SERVER_ERROR';
@@ -39,7 +47,8 @@ enum ApiErrorCode: string
             self::SESSION_NOT_ACTIVE,
             self::INVALID_STATUS_TRANSITION,
             self::CANCELLATION_NOT_ALLOWED,
-            self::PATIENT_BANNED => 409,
+            self::PATIENT_BANNED,
+            self::OVER_CAPACITY_CONFIRMATION_REQUIRED => 409,
             self::RATE_LIMITED => 429,
             self::SCHEDULING_RULE_NOT_SPECIFIED => 501,
             self::SERVER_ERROR => 500,

@@ -6,7 +6,11 @@ use App\Exceptions\Booking\CancellationNotAllowedException;
 use App\Exceptions\Booking\InvalidStatusTransitionException;
 use App\Models\ClinicStaff;
 use App\Models\Visit;
+use App\Services\Scheduling\ExpectedTimeCalculator;
+use App\Services\Sessions\SessionDelayService;
 use App\Services\Sessions\SessionLifecycleService;
+use App\Services\Sessions\SessionSchedule;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -18,12 +22,18 @@ use Illuminate\Support\Facades\DB;
  *  - No transition ever changes a queue number, anyone's or its own
  *    (Scheduling Spec §3 rule 5, §11).
  *  - Nothing is pulled forward. Cancelling or marking a no-show frees clock time
- *    but advances nobody (§11, §13). Because this service never recomputes an
- *    Expected Time, it cannot violate that — the property is structural.
+ *    but advances nobody (§11, §13). Completing a consultation may add to the
+ *    session's delay, never subtract from it, so this service can only ever push
+ *    later times later.
  */
 class VisitStatusService
 {
-    public function __construct(private readonly SessionLifecycleService $sessions) {}
+    public function __construct(
+        private readonly SessionLifecycleService $sessions,
+        private readonly SessionSchedule $schedule,
+        private readonly SessionDelayService $delay,
+        private readonly ExpectedTimeCalculator $expectedTime,
+    ) {}
 
     /**
      * Reachable statuses, keyed by current status.
@@ -59,6 +69,12 @@ class VisitStatusService
                 'status' => $status,
                 ...$this->timestampsFor($status, $locked),
             ]);
+
+            // Spec §12.2 — a finished consultation is the primary delay signal,
+            // and the only one needed for the ordinary case.
+            if ($status === 'completed') {
+                $this->accumulateSlip($locked->fresh());
+            }
 
             // A status change is the only thing that can leave a session with
             // nothing left to work, so this is where completion is evaluated.
@@ -137,6 +153,54 @@ class VisitStatusService
 
             return $locked->fresh();
         });
+    }
+
+    /**
+     * Spec §12.2/§12.3 — compare a finished consultation against the end time
+     * the schedule assumed for it, and add any overrun to the session's `Δ`.
+     *
+     * Skipped when the appointment has no internal ordering key: without one it
+     * has no rank, so there is no assumed end to compare against. Booking
+     * creation writes `sort_key`, so this now means a row predating it; guessing
+     * a rank from `queue_number` would make a derived value authoritative for
+     * ordering, which §12.7 rule 7 forbids outright.
+     */
+    private function accumulateSlip(Visit $visit): void
+    {
+        $session = $visit->sessionVisit;
+
+        if ($session === null || $visit->sort_key === null || $visit->ended_at === null) {
+            return;
+        }
+
+        $orderedKeys = $session->visits()
+            ->whereNotNull('sort_key')
+            ->orderBy('sort_key')
+            ->pluck('sort_key')
+            ->map(static fn ($key): int => (int) $key)
+            ->all();
+
+        $rank = $this->expectedTime->rankOf($orderedKeys, (int) $visit->sort_key);
+
+        if ($rank === null) {
+            return;
+        }
+
+        $assumedEnd = $this->expectedTime->assumedEndFor(
+            $this->schedule->plannedStartAt(
+                (string) $session->session_date,
+                (string) $session->start_time,
+                $session->clinic?->timezone,
+            ),
+            $session->consultationDurationMinutes(),
+            (int) $session->accumulated_delay_seconds,
+            $rank,
+        );
+
+        $this->sessions->accumulateDelay($session, $this->delay->slipSeconds(
+            $assumedEnd,
+            CarbonImmutable::parse($visit->ended_at),
+        ));
     }
 
     /**

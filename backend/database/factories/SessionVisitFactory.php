@@ -85,7 +85,7 @@ class SessionVisitFactory extends Factory
         return $this->state(fn () => ['status' => 'cancelled']);
     }
 
-    public function withCapacity(?int $maxPatients, ?int $advanceQuota = null): self
+    public function withCapacity(int $maxPatients, ?int $advanceQuota = null): self
     {
         return $this->state(fn () => [
             'max_patients' => $maxPatients,

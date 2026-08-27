@@ -157,6 +157,28 @@ No authentication token is required.
 
 `debug_otp` is available only in `local` and `testing` environments. Production clients must not depend on it.
 
+### Patient identity resolution — the phone number is the identity
+
+*(Documented explicitly as of Spec v5. This behaviour is not new, but it was never written down, and the staff booking flow now depends on it — see `STAFF_API_DOCS.md` §7.9.)*
+
+**The phone number is the single identity key.** A live patient record exists at most once per phone number, enforced by a database uniqueness constraint. Submitting a phone number resolves to that one patient, or creates it.
+
+Three branches, by the state of that phone number:
+
+| State of the phone | `full_name` required? | What happens to the stored name |
+|---|---|---|
+| **Unknown** — no patient exists | **Yes** | A new, unverified patient is created with the submitted name |
+| **Known but unverified** — never completed OTP | **Yes** | The stored name is **updated** to the submitted name |
+| **Known and verified** — has completed OTP before | No — omit it | The submitted name, if any, is **ignored**. A verified patient's name is not changed by a login attempt |
+
+`is_new_registration` in the response tells the client which side of this it landed on.
+
+**Why this matters for clients.** A returning verified patient does not need to re-enter their name, and cannot change it here — profile updates go through `PATCH /api/v1/patient/me`. A patient who abandoned an earlier registration part-way can correct a typo in their name simply by registering again.
+
+**Interaction with staff-created appointments.** When a clinic secretary registers a walk-in by phone (`STAFF_API_DOCS.md` §7.9), an unverified patient record is created for an unknown phone. When that person later logs in here, they land in the **known-but-unverified** branch: their name is updated to whatever they type, and — because identity is the phone number — **the appointment the secretary created is already attached to them and visible immediately** through `GET /api/v1/patient/visits`. No linking step is required, and none is offered.
+
+**Name on the appointment versus name on the account.** These are deliberately separate. `visits.attendee_name` records who a particular appointment is for, and is never overwritten by a later login; the account's own `full_name` follows the rules above. A secretary entering a name while booking sets the appointment's name only — a clinic can never rename a patient's account.
+
 ### Success behavior
 
 The client stores the phone number temporarily for verification and opens the OTP screen. The value of `is_new_registration` may be used to identify whether this is a new registration flow.

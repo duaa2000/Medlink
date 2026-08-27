@@ -100,17 +100,35 @@ class PolicyRegistrationTest extends TestCase
         $this->assertFalse($staff->can('update', $staff->clinic));
     }
 
-    public function test_booking_creation_is_denied_to_every_api_principal(): void
+    /**
+     * Replaces an earlier case asserting booking creation was denied to
+     * everyone. It is now built (Spec §4), so what matters is the clinic
+     * boundary: staff may book into their own clinic and nowhere else.
+     *
+     * A patient carries no clinic, so the policy admits them and the session
+     * they name settles reachability inside BookingService, under the lock.
+     */
+    public function test_staff_may_only_create_a_booking_at_their_own_clinic(): void
     {
-        // Deferred: Scheduling Spec §5 needs an unassigned queue_number state and
-        // §8.2 an internal ordering key, both requiring schema work that §19
-        // excludes. Present-and-denied rather than absent, so adding a route
-        // later cannot silently allow it.
-        $patient = Patient::factory()->create();
         $staff = ClinicStaff::factory()->create(['status' => 'active']);
+        $otherClinic = Clinic::factory()->create(['status' => 'active']);
 
-        $this->assertFalse($patient->can('create', Visit::class));
-        $this->assertFalse($staff->can('create', Visit::class));
+        $this->assertTrue($staff->can('create', [Visit::class, $staff->clinic]));
+        $this->assertFalse($staff->can('create', [Visit::class, $otherClinic]));
+    }
+
+    public function test_an_inactive_staff_member_cannot_create_a_booking(): void
+    {
+        $staff = ClinicStaff::factory()->create(['status' => 'inactive']);
+
+        $this->assertFalse($staff->can('create', [Visit::class, $staff->clinic]));
+    }
+
+    public function test_a_patient_may_attempt_a_booking(): void
+    {
+        $patient = Patient::factory()->create();
+
+        $this->assertTrue($patient->can('create', Visit::class));
     }
 
     public function test_session_adjustment_is_denied_to_staff(): void

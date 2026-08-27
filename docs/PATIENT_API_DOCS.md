@@ -496,9 +496,9 @@ GET /api/v1/patient/clinics/{clinic}/availability
 | `window_days` | The clinic's configured window, informational |
 | `calendar_cap_date` | The 180-day hard limit the search stopped at |
 | `no_availability` | `true` → display *"No appointments currently available, please try again later"*. A normal `200`, not an error |
-| `days[].sessions[].session_visit_id` | `null` means the session exists in the schedule but has no bookings yet. Still bookable — never invent an id |
+| `days[].sessions[].session_visit_id` | May be `null` here. The day is scheduled but its concrete session row has not been generated yet — **this endpoint deliberately does not generate it**, since it scans up to 180 days and would otherwise create a row for every templated day in the horizon. Still bookable: call §7.4 for the chosen date, which always returns a real id. Never invent an id |
 | `days[].sessions[].advance_booking_quota` | The Advance ceiling for the session, so a client can show "4 of 12 advance places left" without inferring it. `null` = no quota configured |
-| `days[].sessions[].remaining_capacity` | Remaining **Advance** capacity. `null` = unlimited. Never negative |
+| `days[].sessions[].remaining_capacity` | Remaining **Advance** capacity. Always a number — capacity is mandatory, so there is no unlimited session. Never negative |
 | `days[].sessions[].accepting_bookings` | `true` when the session can take an Advance booking right now. Always `true` here, because sessions that cannot are filtered out — it is returned for shape-compatibility with §7.4, where it varies |
 
 > `accepting_bookings` intentionally ignores `end_time`. Per Booking Policy §12 the planned end is **not** a hard deadline — a session running past its scheduled end is not closed by that fact, and no warning is raised.
@@ -568,8 +568,9 @@ GET /api/v1/patient/clinics/{clinic}/availability/{date}
 | `sessions[].max_patients` | The session's total capacity, for display context. **Not** what `remaining_capacity` counts against |
 | `sessions[].booked_count` | All active appointments, both channels |
 | `sessions[].advance_booked_count` | Active **Advance** appointments only — the number `remaining_capacity` is measured against |
-| `sessions[].remaining_capacity` | Remaining **Advance** capacity. `0` once the Daily window opens. `null` = unlimited |
+| `sessions[].remaining_capacity` | Remaining **Advance** capacity. `0` once the Daily window opens. Always a number |
 | `sessions[].accepting_bookings` | Whether this session can take an Advance booking right now |
+| `sessions[].session_visit_id` | **Always a real integer here**, never `null`. Asking about a specific date generates the session row if it does not exist yet, so the id you need for §7.8 always comes back. This is the endpoint to call before booking |
 | `sessions[].daily_booking` | Daily-window state — see below |
 
 #### `daily_booking`
@@ -581,17 +582,21 @@ Reports only what the approved specification defines, and `null` for the rest ra
 | `enabled` | Whether the clinic accepts Daily bookings at all |
 | `opens_at` | ISO-8601. When the Daily window opens for this session. Configured by the clinic and may fall on the **previous day** (Spec §7.1). `null` when Daily booking is disabled or no opening offset is configured |
 | `has_opened` | Whether `opens_at` has passed. `null` when there is no opening moment to compare against. **Once `true`, Advance booking is closed for this session** |
-| `closes_at` | Always `null` — **undetermined**, see below |
-| `is_open_now` | Always `null` — **undetermined**, see below |
-| `undetermined` | Names the fields that could not be determined, so "unknown" is distinguishable from "not applicable" |
+| `closes_at` | ISO-8601. When the Daily window closes for this session — see below. `null` only when Daily booking is disabled, since a window that does not exist has no closing moment |
+| `is_open_now` | Whether the window is open at the moment of the request. `false`, never `null` — a disabled or unopened window is simply not open |
+| `undetermined` | Names any field that could not be determined, so "unknown" is distinguishable from "not applicable". **Now always empty**, since both values above are determined |
 
-**Why `closes_at` and `is_open_now` are `null`.** Spec §7.2 closes the window at the *earliest* of three events, and none is currently available:
+**`closes_at` and `is_open_now` are determinate as of Spec v5.** All three of §7.2's closing triggers are now decided, so these fields carry real values rather than `null`:
 
-1. **Session midpoint** — §20 item 8 is **UNRESOLVED**: whether the midpoint uses the *planned* duration or the *actual* elapsed duration when a session started late has not been decided.
-2. **Staff stopping intake** — an explicit employee action that nothing persists.
-3. **Daily Capacity reached** — needs the Advance count held at the moment the window opened (§6.1), which is not stored.
+1. **Session midpoint** — settled: the midpoint is computed from the session's **planned** duration measured from its **planned** start. A session that starts late does **not** push the midpoint later, and a session that has not started at all does not suspend it. *(Spec §7.2. The former note here cited "§20 item 8" as unresolved; §20 has no item 8 and the basis is settled — that citation was stale.)*
+2. **Staff stopping intake** — an explicit employee action. **This trigger cannot currently fire:** MedLink has no field, control or endpoint by which staff stop intake, so nothing sets it. It is absent rather than unknown, and `is_open_now` never reflects it.
+3. **Daily Capacity reached** — `C − A` as defined in Spec §6.1. In practice: no unclaimed position remains in the session.
 
-The clinic's `daily_booking_closes_minutes_before` setting is *not* the answer: Booking Policy §4 states it describes when the window *would* close under normal circumstances and "does not force-close Daily booking". Publishing it as `closes_at` would present a nominal value as an authoritative one. These fields will be populated when the specification resolves those points — the keys exist now so the contract does not change then.
+`closes_at` reports the midpoint, which is the only trigger knowable in advance; `is_open_now` reflects whichever trigger has actually fired. The clinic's `daily_booking_closes_minutes_before` setting is still *not* the answer and is never published as `closes_at`.
+
+> **The window may close before the doctor arrives.** If the Planned Start passes and staff have not started the session (Spec §7.6), the midpoint still arrives on schedule and Daily booking still closes. This is intended. Clients must not infer from `is_open_now: false` that examinations have begun — read `session_state` (§7.5) for that.
+
+**Daily capacity is never exposed before the window opens.** While `has_opened` is `false`, this response reports Advance capacity only. Unused Daily capacity is not reserved for the patient, is not bookable, and must not be presented as either (Spec §7.7, invariant 16).
 
 ```json
 {
@@ -620,9 +625,9 @@ The clinic's `daily_booking_closes_minutes_before` setting is *not* the answer: 
           "enabled": true,
           "opens_at": "2026-08-23T12:30:00+03:00",
           "has_opened": false,
-          "closes_at": null,
-          "is_open_now": null,
-          "undetermined": ["closes_at", "is_open_now"]
+          "closes_at": "2026-08-23T16:00:00+03:00",
+          "is_open_now": false,
+          "undetermined": []
         }
       }
     ]
@@ -683,6 +688,8 @@ Passing `completed`, `no_show` or `cancelled` as `status` returns **`422 VALIDAT
         "status": "booked",
         "booking_channel": "advance",
         "attendee_name": null,
+        "queue_number": 7,
+        "expected_time": "2026-08-23T10:30:00+03:00",
         "booked_at": "2026-08-16T10:22:41+03:00",
         "checked_in_at": null,
         "cancellation_reason": null
@@ -697,7 +704,11 @@ Passing `completed`, `no_show` or `cancelled` as `status` returns **`422 VALIDAT
 
 Both are returned, and both need care on the client.
 
-**`queue_number` may be `null`.** It is assigned when the day's queue is run — **triggered by session start**, not by the Daily booking window closing (Scheduling Spec §7.3, §5). A patient added after the queue run keeps `null` until they are called. While `null`, show the approved copy: **"Queue number will be assigned when the session queue starts."** Never substitute a placeholder, a provisional number, or a computed guess. Once a number appears it is permanent: MedLink will never show a patient one number and later replace it.
+**`queue_number` is normally present from the moment of booking.** *(Changed in Spec v5 — see the warning below.)* It is assigned **at booking creation**, inside the same request that creates the appointment, and is returned in that response. There is no waiting period and no later event that revises it.
+
+> **Breaking change from Spec v1–v4.** Earlier revisions of this document said the number was assigned by a *queue run* at session start, and that every patient held `null` until then. **That mechanism has been removed.** There is no queue run. Session start assigns no number and changes no number. Clients written against the old behaviour — polling for a number to appear after the session begins — should be updated, though they remain correct in the narrow sense that they must still tolerate `null`.
+
+**`queue_number` may still be `null`, in one case.** A patient inserted by staff *between* two appointments that already hold numbers has no number of its own to take — assigning one would either misrepresent their position or renumber their neighbours, both forbidden. Such a patient receives their number **when they are called**. While `null`, show the approved copy: **"Queue number will be assigned when you are called."** *(The wording changed in v5; the former copy referenced the queue run.)* Never substitute a placeholder, a provisional number, a computed guess, or the array index. Once a number appears it is permanent: MedLink will never show a patient one number and later replace it.
 
 **`expected_time` only ever moves later.** It is an approximate, server-derived estimate (Scheduling Spec §12) and may be revised as the session runs — but **never to an earlier time.** Build the UI on that guarantee: a patient told 11:20 will never be told 11:05.
 
@@ -706,6 +717,25 @@ Both are returned, and both need care on the client.
 Consequently, none of the following will pull an appointment forward: another patient cancelling, a no-show, an unfilled gap in the queue, or consultations running unusually fast. If the clinic can see a waiting patient sooner, staff do that explicitly, and it changes nobody else's number or time.
 
 Never compute either value locally, and never sort by `expected_time` — order comes from the server.
+
+#### `session_state` — has the doctor actually started?
+
+*(New in Spec v5.)* Every appointment carries a `session_state` block describing its session's real operational state. **The clock is not the answer** — a session whose planned start has passed has not necessarily begun.
+
+| Field | Notes |
+|---|---|
+| `doctor_started` | `true` only once a clinic employee has explicitly confirmed the doctor began examining patients (Spec §7.6). Never inferred from the time of day |
+| `delay_minutes` | How late the start is, in **whole 5-minute steps**. While unstarted this grows as time passes; once started it is the frozen value carried into the session's delay |
+| `message` | Server-supplied, localized patient-facing copy for the current state |
+
+**Client rules — these matter more than most:**
+
+1. **Never tell the patient examinations have started because the planned start time passed.** Render `doctor_started` as given. A patient who travels to the clinic on a false "the doctor is seeing patients now" has been actively misled by the app.
+2. `delay_minutes` moves in steps of 5 and **only ever increases**. It reports `0` for the first four minutes past the planned start, `5` from the fifth minute, `10` from the tenth, and so on — the delay is only shown once genuinely elapsed.
+3. Prefer `message` over composing your own copy, so wording stays consistent across the Flutter app and the web client.
+4. Bookings are still accepted while a session is unstarted. A late doctor blocks nothing.
+
+**Worked example.** Planned start `09:00`. At `09:00`–`09:04` the patient sees *not started, delay 0*; at `09:05` *not started, delay 5*; if staff press Start at `09:07`, the patient sees *started*, and `5` minutes of delay is carried into every subsequent Expected Time — not 7. The residual is absorbed naturally by the first consultation.
 
 ### 7.6 Get one appointment
 
@@ -756,6 +786,83 @@ POST /api/v1/patient/visits/{visit}/cancel
 | 409 | `CANCELLATION_NOT_ALLOWED` | Not in `booked` status | Refresh the appointment and show its real state |
 | 403 / 404 | `FORBIDDEN` / `NOT_FOUND` | Another patient's appointment | Generic error |
 | 422 | `VALIDATION_FAILED` | `reason` too long | Field error |
+
+### 7.8 Create a booking
+
+```
+POST /api/v1/patient/visits
+```
+
+*(New in Spec v5. Previously listed under "Deliberately absent" — booking creation was blocked pending the queue-number lifecycle, the internal ordering key, and the idempotency contract. All three are now approved.)*
+
+**Guard:** patient token + verified phone. **Rate limit:** write tier. **`Idempotency-Key` header: required.**
+
+#### Request
+
+| Field | Rules |
+|---|---|
+| `session_visit_id` | **required**, integer. The patient chooses **one specific session** (Spec §7.7). It is never inferred from a date, a doctor, or "the next available". **Take it from §7.4**, which always returns a real id for a scheduled date — §7.3 may report `null` and must not be booked from directly |
+| `attendee_name` | nullable, string, max 255. The person the appointment is for. Omit or send `null` when booking for yourself — the account's registered name is used |
+
+#### Validation sequence
+
+The server evaluates in this order, and stops at the first failure:
+
+1. **Authorization** — the patient is authenticated, phone-verified, and the clinic is active and visible.
+2. **Idempotency** — a replayed key returns the original result without creating anything.
+3. **Session validation** — the session exists, belongs to that clinic, and is `open`.
+4. **Channel determination** — per Spec §7.7. This is where a Daily attempt before the window opens is refused.
+5. **Duplicate-attendee check** — an account may hold several bookings in one session, but only for **different** attendees (Spec §4.1).
+6. **Capacity** — evaluated under a lock. **A patient booking that would exceed capacity is refused.**
+7. **Position, queue number, Expected Time** — allocated and returned.
+
+#### Which channel will my booking be?
+
+Determined by the session selected and the moment of the request — **never** by who is booking:
+
+| You selected | Result |
+|---|---|
+| A **future** session | `advance`, if Advance capacity remains |
+| **Today**, Daily window **not yet open** | `advance` if Advance capacity remains; otherwise **refused** — you may not book Daily early |
+| **Today**, Daily window **open** | `daily`, if Daily Capacity remains |
+| **Today**, Daily window **closed** | Refused. Contact the clinic; staff may still add you |
+
+> **You cannot book Daily before the window opens.** Unused Daily capacity is not held for you and is not shown as bookable. This is a firm rule (Spec invariant 16), not a temporary limitation.
+
+#### Response — `201`
+
+```json
+{
+  "success": true, "message": "تم تأكيد الحجز.", "errors": null,
+  "data": {
+    "id": 9001,
+    "session_visit_id": 812,
+    "status": "booked",
+    "booking_channel": "advance",
+    "attendee_name": null,
+    "queue_number": 7,
+    "expected_time": "2026-08-23T15:30:00+03:00",
+    "booked_at": "2026-08-21T10:14:02+03:00",
+    "session_state": { "doctor_started": false, "delay_minutes": 0, "message": "…" }
+  }
+}
+```
+
+`queue_number` and `expected_time` are **real values in this response** — there is no waiting period. See §7.5 for the one case where `queue_number` is `null` (a staff insertion between two numbered appointments), which cannot arise from this endpoint.
+
+#### Errors
+
+| Status | `errors.code` | Condition |
+|---|---|---|
+| 409 | `CONFLICT` | **Session is full.** No appointment was created — no provisional row, no position, no number. Patients have no capacity override |
+| 409 | `CONFLICT` | Duplicate booking for the same attendee in the same session (§4.1) |
+| 409 | `SESSION_NOT_ACTIVE` | Session is paused, completed, or cancelled |
+| 409 | `CONFLICT` | Same `Idempotency-Key` replayed with a **different** payload |
+| 422 | `VALIDATION_FAILED` | Daily attempted before the window opened; window already closed; session date in the past; field errors |
+| 403 | `FORBIDDEN` | Clinic not visible to this patient |
+| 404 | `NOT_FOUND` | Unknown session |
+
+**On `409` for capacity, do not retry.** There is no confirmation flow for patients and no flag that unlocks one. Offer another session or another date.
 
 ---
 
@@ -844,6 +951,7 @@ So `remaining_capacity: 0` has two possible causes, and the UI should read them 
 | GET | `/api/v1/patient/clinics/{clinic}/availability/{date}` | Patient |
 | GET | `/api/v1/patient/visits` | Patient |
 | GET | `/api/v1/patient/visits/{visit}` | Patient |
+| **POST** | **`/api/v1/patient/visits`** | **Patient — `Idempotency-Key` required (§7.8, new in v5)** |
 | POST | `/api/v1/patient/visits/{visit}/cancel` | Patient |
 
 ---
@@ -856,30 +964,46 @@ The scheduling rules are now approved in [`SCHEDULING_ALGORITHM_SPECIFICATION.md
 
 | Capability | Governing rule |
 |---|---|
-| Patient-visible `queue_number`, its `null` state before assignment, and the exact copy shown while unassigned | Spec §5 |
+| **`queue_number` assigned at booking creation**, its one remaining `null` case, and the exact copy shown while unassigned | Spec §5 |
 | `expected_time`, the guarantee that it never moves earlier, and that no two appointments ever share one | Spec §12, §12.7, §13 |
-| Advance distribution across the session and the fixed advance:daily ratio | Spec §6 |
-| Daily Capacity and the daily-window open/close rules | Spec §6.1, §7.1, §7.2 |
-| **The queue run — triggered by session start, independent of the Daily window's state** | Spec §7.3 |
-| Live queue position, including post-start Daily claims (uncapped) and staff-directed insertions (capped at 3 per gap) | Spec §8.4, §8.5 |
+| Advance distribution across the session, the fixed advance:daily ratio, and the general-case accumulator | Spec §6, §6.3.1 |
+| The placement map and its stability across arrivals | Spec §6.3.2 |
+| Daily Capacity and the daily-window open/close rules, including the planned-duration midpoint | Spec §6.1, §7.1, §7.2 |
+| **Explicit session start, and the patient-facing "doctor has not started" state** | Spec §7.6 |
+| **Pre-start delay in 5-minute floor steps** | Spec §12.3a |
+| **Patient session selection and channel determination — including that a patient may not book Daily before the window opens** | Spec §7.7 |
+| Live queue position, including Daily slot claims (uncapped) and staff-directed insertions (capped at 3 per gap) | Spec §8.4, §8.5 |
+| Internal-key gap width, fixed at 1000 | Spec §8.2 |
 | Cancellation and no-show behavior | Spec §11 |
 | Late-patient handling — a safe patient-facing representation, distinct from the internal `deferred` term | Spec §10 |
 | Session continuation past the planned end | Spec §15 |
-| The full Idempotency-Key contract | Spec §17 |
+| Capacity, over-capacity, and the patient refusal rule | Spec §18 |
+| The full Idempotency-Key contract, including persistence | Spec §17 |
+| **Booking creation** — request, validation sequence, responses, and errors | §7.8 of this document |
+
+### Removed in Spec v5 — do not build against these
+
+| Removed | Replacement |
+|---|---|
+| **The queue run.** Formerly "triggered by session start, independent of the Daily window's state" (old Spec §7.3) | Numbers are assigned at booking creation (§7.5, §7.8). Nothing happens to numbering at session start |
+| **Scheduled / lazy queue-run execution** (old Spec §7.5) | No scheduled process exists. Session start is an explicit staff action that no scheduler performs |
+| The copy *"Queue number will be assigned when the session queue starts."* | *"Queue number will be assigned when you are called."* |
 
 ### Still UNRESOLVED — do not build against these
 
-1. **The exact general-case distribution accumulator** (Spec §6.3) — required inputs, rounding direction, and the one-Advance/zero-Advance special cases are approved; the general position-allocation function is not.
-2. **Internal-key gap width for staff-directed insertion** (Spec §8.5).
-3. The exact field name and shape for the patient-facing "late" representation (Spec §10) — the *behavior* is approved; the response schema is not yet written here.
+1. The exact field name and shape for the patient-facing "late" representation (Spec §10) — the *behavior* is approved; the response schema is not yet written here.
 
-**Persistence — excluded from this documentation pass by direction:** where idempotency keys and unassigned queue numbers are stored (Spec §17, §5).
+*(The over-capacity warning-history item listed here at v5 is resolved: Spec §18.5 approves that no warning history is stored. It never affected any patient-facing contract. **No scheduling rule remains UNRESOLVED** as of Spec v6 §20.4.)*
+
+**Postponement is now specified** (Spec §11a). It is a **staff-only** operation — there is no patient-facing postpone action, and none is planned. A patient's own action remains cancellation (§7.7). A patient whose appointment is postponed by the clinic will see their `expected_time` move **later**, never earlier; their `queue_number` is **unchanged** for a same-day postponement, and is reassigned by the new session's rules if they are moved to a different day.
+
+*(The two items listed here in v2–v4 — the general-case distribution accumulator and the internal-key gap width — were approved in Spec §6.3.1 and §8.2 respectively and have been removed from this list. They were stale.)*
 
 ### Endpoint status
 
-Booking creation and rescheduling are **unblocked by rule**, but their request and response schemas are not yet written into this document, and the data-model work supporting the unassigned `queue_number` state is **deferred to a separate authorized pass**.
+**Booking creation is documented and unblocked** (§7.8). Rescheduling remains unwritten. The persistence supporting the nullable `queue_number` state, the internal ordering key, and idempotency-key storage is specified in Spec §20 and is no longer deferred.
 
-**For client developers:** the *rules* above are stable and safe to design against — in particular, build on the guarantee that `expected_time` never moves earlier and that an assigned `queue_number` never changes. Do not build against a guessed booking *payload*; the schema will be added here before implementation.
+**For client developers:** the rules above are stable and safe to design against — in particular, build on the guarantee that `expected_time` never moves earlier, that an assigned `queue_number` never changes, and that `doctor_started` — never the clock — is the only signal that examinations have begun.
 
 ---
 
@@ -890,4 +1014,7 @@ Booking creation and rescheduling are **unblocked by rule**, but their request a
 | v1 draft | 2026-08-21 | Initial contract. Discovery consolidated into `GET /api/v1/doctors/{doctor}`; standard envelope introduced for all `/api/v1` endpoints; booking creation deferred under Policy §20 |
 | v2 draft | 2026-08-22 | Aligned to the approved Scheduling Algorithm specification. `daily_booking_opening_time` documented as clinic-configured and possibly one day before the session; `accepting_bookings` now reflects the daily-window close (midpoint / staff stop / Daily Capacity). Availability capacity restated against Daily Capacity (`max_patients − advance booked at window-open`). `queue_number` (nullable until assigned) and `expected_time` (never moves earlier) both documented. Cancellation and no-show clarified to advance nobody. `deferred` defined as *late*. `Idempotency-Key` added; booking cutoff explicitly dropped. §11 rewritten from a governance block to an approved-rules summary. **No schema changes specified.** |
 | v3 draft | 2026-08-22 | **The internal `deferred` term is no longer exposed to patients** — the status enum now documents a distinct, safe patient-facing representation instead (superseding v2's direct exposure). **Queue run corrected to session start**, independent of the Daily window's state. `queue_number`-unassigned copy set to the exact approved text. `expected_time` documented as never shared between two appointments. Idempotency-Key contract fully specified (24-hour retention, same/different-payload behavior). §11's UNRESOLVED list narrowed accordingly. |
+| **v6.2 draft** | **2026-08-26** | **Sessions are materialized on demand, so §7.4 always returns a real `session_visit_id`.** A `SessionVisit` is generated from its weekly template the first time the concrete day is needed, and nothing pre-generates a calendar — so a scheduled future day previously reported `session_visit_id: null` and could not be booked, since §7.8 requires the id. **§7.4 now generates the session for the date asked about** and always returns an integer id; repeat calls return the same id and create nothing. **§7.3 is deliberately left virtual** and may still report `null`: it scans up to 180 days to find the nearest bookable ones, and generating there would create a row for every templated day in the horizon just because someone browsed. The booking flow is therefore: list days (§7.3) → open one date (§7.4) → book the id it returns (§7.8). §7.8's request is unchanged — `session_visit_id` stays a required integer. Generation snapshots the session's capacity, Advance quota and consultation duration, so a later clinic or template edit never reaches a day already generated. No endpoint, request shape or error code changed. |
+| **v6.1 draft** | **2026-08-26** | **API surface wired to the implemented scheduling rules; no rule changed.** §7.5/§7.6 now return a **real `queue_number`** (Spec §5) and a **real `expected_time`** (§12) instead of `null`; `expected_time` is `null` only for an appointment with no ordering key, and `queue_number` only in §8.5's insertion case, which already had its approved copy. §7.4's `daily_booking` block now reports **`closes_at`** — the planned-duration midpoint (§7.2) — and **`is_open_now`** as a real boolean, with `undetermined` consequently always empty; `closes_at` is `null` only when Daily booking is disabled, since a window that does not exist has no closing moment. §7.2's second close trigger, staff stopping intake, is documented as one that **cannot currently fire**: MedLink has no field, control or endpoint for it, so it is absent rather than unknown. `session_state` (§7.5) is **not** yet implemented and is unchanged here. No endpoint, request shape or error code changed. |
+| **v5 draft** | **2026-08-25** | **Aligned to Scheduling Spec v5 — breaking.** **`queue_number` is now assigned at booking creation** and returned in the booking response; the *queue run* is removed entirely, and the old "assigned at session start, `null` until then" behaviour is withdrawn (§7.5). Unassigned copy changed to *"Queue number will be assigned when you are called."* — `null` now arises only for a staff insertion between two numbered appointments. **New §7.8, `POST /api/v1/patient/visits`** — booking creation, previously deferred: request, ordered validation sequence, channel-determination table, `201` shape, and the full error matrix; a capacity `409` creates nothing and offers no override, since patients have no confirmation path. **New `session_state` block** (§7.5): `doctor_started`, `delay_minutes`, `message` — clients must never infer that examinations began from the clock, only from `doctor_started`. Pre-start delay documented in 5-minute floor steps with the `09:00`/`09:07` → `5` reference case. **§7.4's `closes_at` and `is_open_now` are no longer `null`** — all three of Spec §7.2's close triggers are settled, and the stale "§20 item 8 is UNRESOLVED" citation is removed (§20 has no item 8; the midpoint uses the *planned* duration). Documented that Daily capacity is never exposed before the window opens and is never reserved for the patient. **§11 rewritten**: the two stale UNRESOLVED items (general-case accumulator, internal-key gap width) removed — both were approved in Spec §6.3.1 and §8.2 — and a "Removed in Spec v5" table added so clients built against v2–v4 can see what changed. |
 | v4 draft | 2026-08-22 | **`remaining_capacity` now means remaining Advance-booking capacity only** on §7.3 and §7.4 — never Daily Capacity, never total capacity — and the responses carry `capacity_basis: "advance"` to say so. §7.3 returns only days that can still take an Advance booking, skipping unscheduled days, days out of Advance quota, and sessions whose Daily window has already opened. §7.4 adds a per-session `daily_booking` block (`enabled`, `opens_at`, `has_opened`), with `closes_at` and `is_open_now` reported as **undetermined** because Spec §7.2's three close conditions are unresolved or unpersisted; §7.4 answers "is today's Daily window open", so **no separate daily-availability endpoint was created**. §7.5 now returns **active appointments only** (`booked`, `called`, `in_progress`, `late`); history statuses are excluded and rejected as filter values. The internal `deferred` term is mapped to the patient-facing `late` everywhere. |

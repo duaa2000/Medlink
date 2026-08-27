@@ -51,9 +51,10 @@ class SessionCapacityCalculator
         return [
             'max_patients' => $maxPatients,
             'booked_count' => $bookedCount,
-            // Null means unlimited. May go negative when over-capacity additions
-            // exist — that is real information for staff, so it is not clamped.
-            'remaining_capacity' => $maxPatients === null ? null : $maxPatients - $bookedCount,
+            // May go negative when over-capacity additions exist — that is real
+            // information for staff, so it is not clamped. Never null: capacity
+            // is mandatory, so there is always a number to subtract from.
+            'remaining_capacity' => $maxPatients - $bookedCount,
 
             'advance_booking_quota' => $advanceQuota,
             // Channel counts are reporting only. They never affect ordering
@@ -69,9 +70,7 @@ class SessionCapacityCalculator
             // Spec §18.2: total-based, and reported as 0 rather than negative
             // when within capacity. Distinct from the per-booking
             // is_over_capacity flag, which is immutable history (§18.3).
-            'over_capacity_count' => $maxPatients === null
-                ? 0
-                : max(0, $bookedCount - $maxPatients),
+            'over_capacity_count' => max(0, $bookedCount - $maxPatients),
         ];
     }
 
@@ -95,30 +94,24 @@ class SessionCapacityCalculator
      * "treat the entire capacity as Advance and do not split it." `Q` is then not
      * applied at all and the only bound is `C`.
      *
-     * `null` means genuinely unbounded — no ceiling is configured on either
-     * basis. Never negative: an over-capacity session reports 0, not a deficit.
+     * Never negative: an over-capacity session reports 0, not a deficit. Never
+     * null either — `C` is mandatory, so there is always at least one ceiling
+     * and the result is always a number. The previously unbounded case was
+     * removed with the unlimited session itself.
      *
      * @param  bool  $dailyBookingEnabled  Whether the clinic splits capacity at all.
      */
     public function remainingAdvanceCapacity(
-        ?int $maxPatients,
+        int $maxPatients,
         ?int $advanceQuota,
         int $activeCount,
         int $advanceCount,
         bool $dailyBookingEnabled,
-    ): ?int {
-        $ceilings = [];
-
-        if ($maxPatients !== null) {
-            $ceilings[] = $maxPatients - $activeCount;
-        }
+    ): int {
+        $ceilings = [$maxPatients - $activeCount];
 
         if ($dailyBookingEnabled && $advanceQuota !== null) {
             $ceilings[] = $advanceQuota - $advanceCount;
-        }
-
-        if ($ceilings === []) {
-            return null;
         }
 
         return max(0, min($ceilings));

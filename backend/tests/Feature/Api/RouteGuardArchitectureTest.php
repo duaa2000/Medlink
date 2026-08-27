@@ -129,17 +129,40 @@ class RouteGuardArchitectureTest extends TestCase
         }
     }
 
-    public function test_no_booking_write_or_postpone_route_exists_yet(): void
+    /**
+     * Narrowed rather than removed. Booking creation is now built (Spec §4), so
+     * only postponement remains absent: its rule is approved (§11a) but its
+     * route, request schema and error codes are not written, and building it by
+     * guessing them is exactly what this guard exists to prevent.
+     */
+    public function test_no_postpone_route_exists_yet(): void
     {
-        // Deferred under Booking Policy §20 until the Scheduling Algorithm
-        // specification is approved. Asserted so the block is deliberate.
         foreach ($this->apiRoutes() as $route) {
-            $uri = $route->uri();
+            $this->assertStringNotContainsString(
+                'postpone',
+                $route->uri(),
+                'Postponement has an approved rule but no approved contract yet.'
+            );
+        }
+    }
 
-            $this->assertStringNotContainsString('postpone', $uri);
-            $this->assertFalse(
-                in_array($route->methods()[0], ['POST'], true) && str_ends_with($uri, '/visits'),
-                "Route [{$uri}] creates a booking, which is deferred under Booking Policy §20."
+    /**
+     * Every booking-creation route must carry the idempotency middleware. A
+     * client that times out mid-booking cannot tell whether the booking landed,
+     * so a creation endpoint without it invites duplicates — and that is far
+     * easier to miss when adding a route than to notice afterwards.
+     */
+    public function test_every_booking_creation_route_is_idempotent(): void
+    {
+        foreach ($this->apiRoutes() as $route) {
+            if ($route->methods()[0] !== 'POST' || ! str_ends_with($route->uri(), '/visits')) {
+                continue;
+            }
+
+            $this->assertContains(
+                'idempotent',
+                $route->gatherMiddleware(),
+                "Booking route [{$route->uri()}] must carry the idempotent middleware (Spec §17)."
             );
         }
     }

@@ -6,6 +6,7 @@ use App\Models\Clinic;
 use App\Models\ScheduleTemplate;
 use App\Models\SessionVisit;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
@@ -40,7 +41,8 @@ class SessionProvisioner
      *
      * Capacity is snapshotted from the template at creation and never refreshed,
      * so editing a template cannot retroactively change a day that is already
-     * running or already booked.
+     * running or already booked. The consultation duration is snapshotted from
+     * the clinic for the same reason (Spec §12.1).
      */
     public function ensureSessionFor(Clinic $clinic, ScheduleTemplate $template, Carbon $date): SessionVisit
     {
@@ -69,6 +71,12 @@ class SessionProvisioner
                 'end_time' => $template->end_time,
                 'max_patients' => $template->max_patients,
                 'advance_booking_quota' => $template->advance_booking_quota,
+                // Snapshotted from the clinic, not the template, which has no
+                // duration of its own. Frozen for the same reason capacity is
+                // (Spec §12.1): `D` drives Expected Time, so letting a later
+                // settings change reach a session already booked could compute
+                // earlier times for patients who have been given later ones.
+                'consultation_duration_minutes' => $clinic->standard_appointment_duration_minutes,
                 'is_over_capacity' => false,
                 'status' => 'open',
             ]);
@@ -76,9 +84,37 @@ class SessionProvisioner
     }
 
     /**
+     * Every sitting a clinic runs on one date, materializing whichever are
+     * missing. Ordered by start time; empty when the weekday is unscheduled.
+     *
+     * All sittings, not just the earliest: a clinic running a morning and an
+     * evening surgery would otherwise leave the second permanently
+     * unmaterialized, since `GET /sessions/by-date` answers with the earliest
+     * and nothing else would ever reach the other one.
+     *
+     * Idempotent for the same reason ensureSessionFor() is — an existing row is
+     * returned untouched, so calling this twice creates nothing and rewrites no
+     * snapshot.
+     *
+     * @return Collection<int, SessionVisit>
+     */
+    public function ensureSessionsForDate(Clinic $clinic, Carbon $date): Collection
+    {
+        return ScheduleTemplate::query()
+            ->where('clinic_id', $clinic->id)
+            ->where('day_of_week', $this->dayOfWeekFor($date))
+            ->orderBy('start_time')
+            ->get()
+            ->map(fn (ScheduleTemplate $template) => $this->ensureSessionFor($clinic, $template, $date))
+            ->values();
+    }
+
+    /**
      * The already-materialized session for a template on a date, if any.
      *
-     * Used by read paths, which must not create rows as a side effect of a GET.
+     * For read paths that must not create rows — the availability *window*
+     * (PATIENT_API_DOCS §7.3), which describes up to 180 days and would
+     * otherwise materialize a whole calendar for one browse.
      */
     public function findExisting(Clinic $clinic, ScheduleTemplate $template, Carbon $date): ?SessionVisit
     {

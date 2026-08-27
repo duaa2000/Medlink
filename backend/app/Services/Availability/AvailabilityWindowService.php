@@ -17,20 +17,20 @@ use Illuminate\Support\Collection;
  *
  *   - Total Appointment Capacity (`C`) is the session's planned total. Staff see
  *     it; a patient choosing an Advance slot cannot book against it directly.
- *   - Daily Capacity (`DC = C − A`, Scheduling Spec §6.1) is fixed once, when the
- *     Daily window opens, from the Advance count held at that moment. That
- *     historical count is not persisted, so `DC` is not reconstructible and this
- *     service never reports it.
+ *   - Daily Capacity (`DC = C − A`, Scheduling Spec §6.1) is never reported
+ *     here. It is not exposed at all before the Daily window opens: unused Daily
+ *     capacity is not reserved for the patient and must not be presented as
+ *     bookable (§7.7, invariant 16).
  *   - Advance capacity is bounded by the Advance Quota and by `C` (§18.1) — see
  *     SessionCapacityCalculator::remainingAdvanceCapacity().
  *
  * What this service deliberately does NOT do:
  *   - no ordering, positions, or queue numbers;
- *   - no Advance/Daily distribution (§6.3 spreading function is UNRESOLVED, §20
- *     item 1);
  *   - no Expected Time;
- *   - no selectable slot times;
- *   - no Daily-window *close* determination — see DailyBookingWindow for why.
+ *   - no selectable slot times.
+ *
+ * It does report the Daily window's state per session, including `closes_at`
+ * and `is_open_now` — see DailyBookingWindow, which owns that determination.
  *
  * Results are never cached: Booking Policy §7 requires the window to be
  * recalculated on every request, because capacity changes continuously.
@@ -121,8 +121,12 @@ class AvailabilityWindowService
         return [
             'date' => $date->toDateString(),
             'day_of_week' => $this->provisioner->dayOfWeekFor($date),
+            // §7.4 materializes. The patient has chosen this date and the next
+            // thing they do is book it, and booking needs a real
+            // `session_visit_id` — so the row is created here rather than
+            // leaving the client holding a null it cannot use.
             'sessions' => $templates
-                ->map(fn (ScheduleTemplate $t) => $this->describeSession($clinic, $t, $date, $now, true))
+                ->map(fn (ScheduleTemplate $t) => $this->describeSession($clinic, $t, $date, $now, detailed: true, materialize: true))
                 ->values()
                 ->all(),
         ];
@@ -166,8 +170,14 @@ class AvailabilityWindowService
             return null;
         }
 
+        // §7.3 stays virtual: it scans up to 180 days to find the nearest N
+        // bookable ones, so materializing here would create a row for every
+        // templated day in the horizon just because someone browsed. The
+        // patient picks a day and calls §7.4, which materializes the one they
+        // actually chose. `session_visit_id` may therefore be null here, which
+        // §7.3 already documents.
         $sessions = $forDay
-            ->map(fn (ScheduleTemplate $t) => $this->describeSession($clinic, $t, $date, $now, false))
+            ->map(fn (ScheduleTemplate $t) => $this->describeSession($clinic, $t, $date, $now, detailed: false, materialize: false))
             ->filter(fn (array $session) => $session['accepting_bookings'])
             ->values()
             ->all();
@@ -180,10 +190,15 @@ class AvailabilityWindowService
     }
 
     /**
-     * A read path must not create rows, so an unmaterialized session is described
-     * from its template: no bookings exist yet, and its id is null. The client
-     * treats it as bookable and must never fabricate an id.
+     * @param  bool  $detailed  Whether to include the counts and window block
+     *                          that only the single-date view (§7.4) returns.
+     * @param  bool  $materialize  Whether to create the session row if the day
+     *                             is templated but has none yet. True only for
+     *                             §7.4 — see the callers for why.
      *
+     * When not materializing, an absent session is described from its template
+     * and its id is null: no bookings can exist yet, and the client must treat
+     * it as bookable without fabricating an id.
      * @return array<string, mixed>
      */
     private function describeSession(
@@ -192,15 +207,19 @@ class AvailabilityWindowService
         Carbon $date,
         Carbon $now,
         bool $detailed,
+        bool $materialize,
     ): array {
-        $session = $this->provisioner->findExisting($clinic, $template, $date);
+        $session = $materialize
+            ? $this->provisioner->ensureSessionFor($clinic, $template, $date)
+            : $this->provisioner->findExisting($clinic, $template, $date);
+
         $dateString = $date->toDateString();
 
         // Read wholly from the session when one exists, wholly from the template
-        // otherwise. Never field-by-field coalescing: a materialized session may
-        // legitimately hold NULL max_patients meaning "unlimited", and falling
-        // back to the template's number there would silently invent a limit the
-        // clinic removed.
+        // otherwise. Never field-by-field coalescing: a materialized session
+        // snapshots its own capacity and times, and mixing the two sources would
+        // describe a session that does not exist - a template's later edit does
+        // not reach a day already generated.
         $source = $session ?? $template;
 
         $startTime = (string) $source->start_time;
@@ -224,9 +243,11 @@ class AvailabilityWindowService
         // After that moment the remaining allocation is Daily, not Advance.
         $advanceStillOpen = $this->dailyWindow->advanceStillOpen($clinic, $dateString, $startTime, $now);
 
+        // remainingAdvanceCapacity() is always a number now that capacity is
+        // mandatory, so there is no unbounded case to admit here.
         $acceptingAdvance = $status === 'open'
             && $advanceStillOpen
-            && ($remainingAdvance === null || $remainingAdvance > 0);
+            && $remainingAdvance > 0;
 
         $base = [
             'session_visit_id' => $session?->id,
@@ -251,7 +272,16 @@ class AvailabilityWindowService
             'max_patients' => $maxPatients,
             'booked_count' => $activeCount,
             'advance_booked_count' => $advanceCount,
-            'daily_booking' => $this->dailyWindow->describe($clinic, $dateString, $startTime, $now),
+            // §7.2's third close trigger is "no position remains", which is the
+            // same comparison booking creation makes under the session lock.
+            'daily_booking' => $this->dailyWindow->describe(
+                $clinic,
+                $dateString,
+                $startTime,
+                $endTime,
+                $now,
+                capacityRemaining: $activeCount < (int) $maxPatients,
+            ),
         ];
     }
 }

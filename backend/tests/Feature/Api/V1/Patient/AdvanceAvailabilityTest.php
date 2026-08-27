@@ -193,18 +193,25 @@ class AdvanceAvailabilityTest extends TestCase
         $this->assertSame(2, $sessions[0]['remaining_capacity']);
     }
 
-    public function test_an_unlimited_session_reports_null_advance_capacity(): void
+    /**
+     * Replaces an earlier case asserting that an unlimited session reports a
+     * null remaining capacity. Total capacity is now mandatory, so that session
+     * cannot exist and the field is always a number - which is what a client
+     * must be able to rely on.
+     */
+    public function test_remaining_capacity_is_always_a_number(): void
     {
         $this->actingAsPatient();
 
         $clinic = $this->clinic(['daily_booking_enabled' => false]);
-        ScheduleTemplate::factory()->forClinic($clinic)->onDay('sunday')->unlimited()->create();
+        ScheduleTemplate::factory()->forClinic($clinic)->onDay('sunday')
+            ->withCapacity(60)->create();
 
         $sessions = $this->getJson("/api/v1/patient/clinics/{$clinic->id}/availability")
             ->assertOk()
             ->json('data.days.0.sessions');
 
-        $this->assertNull($sessions[0]['remaining_capacity']);
+        $this->assertSame(60, $sessions[0]['remaining_capacity']);
         $this->assertTrue($sessions[0]['accepting_bookings']);
     }
 
@@ -325,13 +332,64 @@ class AdvanceAvailabilityTest extends TestCase
         $this->assertSame('2026-08-23T12:30:00+03:00', $daily['opens_at']);
         $this->assertFalse($daily['has_opened']);
 
-        // Spec §7.2 closes the window at the earliest of session midpoint (§20
-        // item 8 UNRESOLVED), staff stopping intake (not persisted), and Daily
-        // Capacity reached (needs the advance count at window-open, not stored).
-        // Reported as undetermined rather than guessed.
-        $this->assertNull($daily['closes_at']);
-        $this->assertNull($daily['is_open_now']);
-        $this->assertSame(['closes_at', 'is_open_now'], $daily['undetermined']);
+        // Spec §7.2's midpoint: half the *planned* 14:00-18:00 duration from
+        // the planned start, so 16:00 — knowable in advance and unaffected by
+        // whether the session ever starts.
+        $this->assertSame('2026-08-23T16:00:00+03:00', $daily['closes_at']);
+
+        // 11:00, before the 12:30 opening.
+        $this->assertFalse($daily['is_open_now']);
+
+        // Both determined. The one trigger that cannot fire, staff stopping
+        // intake, has no control anywhere in MedLink - absent, not unknown.
+        $this->assertSame([], $daily['undetermined']);
+    }
+
+    public function test_the_window_is_open_between_its_opening_and_the_midpoint(): void
+    {
+        $now = $this->freezeAt('2026-08-23 15:00:00');
+        $this->actingAsPatient();
+        $clinic = $this->clinic([
+            'daily_booking_enabled' => true,
+            'daily_booking_opens_minutes_before' => 90,
+        ]);
+
+        $template = ScheduleTemplate::factory()->forClinic($clinic)
+            ->onDay(strtolower($now->englishDayOfWeek))
+            ->between('14:00:00', '18:00:00')->create();
+
+        SessionVisit::factory()->fromTemplate($template)->onDate($now->toDateString())->create();
+
+        $daily = $this->getJson("/api/v1/patient/clinics/{$clinic->id}/availability/{$now->toDateString()}")
+            ->assertOk()
+            ->json('data.sessions.0.daily_booking');
+
+        $this->assertTrue($daily['has_opened']);
+        $this->assertTrue($daily['is_open_now']);
+        $this->assertSame('2026-08-23T16:00:00+03:00', $daily['closes_at']);
+    }
+
+    public function test_the_window_is_closed_once_the_midpoint_has_passed(): void
+    {
+        $now = $this->freezeAt('2026-08-23 16:30:00');
+        $this->actingAsPatient();
+        $clinic = $this->clinic([
+            'daily_booking_enabled' => true,
+            'daily_booking_opens_minutes_before' => 90,
+        ]);
+
+        $template = ScheduleTemplate::factory()->forClinic($clinic)
+            ->onDay(strtolower($now->englishDayOfWeek))
+            ->between('14:00:00', '18:00:00')->create();
+
+        SessionVisit::factory()->fromTemplate($template)->onDate($now->toDateString())->create();
+
+        $daily = $this->getJson("/api/v1/patient/clinics/{$clinic->id}/availability/{$now->toDateString()}")
+            ->assertOk()
+            ->json('data.sessions.0.daily_booking');
+
+        $this->assertTrue($daily['has_opened']);
+        $this->assertFalse($daily['is_open_now']);
     }
 
     public function test_a_clinic_with_daily_booking_disabled_reports_no_window(): void
@@ -356,6 +414,9 @@ class AdvanceAvailabilityTest extends TestCase
         $this->assertFalse($daily['enabled']);
         $this->assertNull($daily['opens_at']);
         $this->assertNull($daily['has_opened']);
+        // No window exists, so it has no closing moment and is never open.
+        $this->assertNull($daily['closes_at']);
+        $this->assertFalse($daily['is_open_now']);
         // Nothing is undetermined: there is no window to describe.
         $this->assertSame([], $daily['undetermined']);
     }

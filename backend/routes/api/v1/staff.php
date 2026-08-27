@@ -57,6 +57,22 @@ Route::get('/sessions/{sessionVisit}/visits', [SessionController::class, 'visits
     ->name('sessions.visits.index');
 
 Route::middleware('throttle:api-write')->group(function (): void {
+    // Spec §7.6: the explicit confirmation that the doctor has arrived. No
+    // scheduled process may perform it, so there is no counterpart anywhere else.
+    // Spec 17 covers Start as well as booking creation. The key is optional
+    // here: the transition is idempotent in its own right (7.6), so a repeat
+    // without one is already safe. Supplying one additionally replays the exact
+    // original response rather than recomputing it.
+    Route::post('/sessions/{sessionVisit}/start', [SessionController::class, 'start'])
+        ->middleware('idempotent')
+        ->whereNumber('sessionVisit')->name('sessions.start');
+
+    // Spec 9 / US-S14-S16. Idempotent: a retry after a timeout must not add
+    // the same walk-in twice.
+    Route::post('/sessions/{sessionVisit}/visits', [SessionController::class, 'storeVisit'])
+        ->middleware('idempotent')
+        ->whereNumber('sessionVisit')->name('sessions.visits.store');
+
     Route::post('/sessions/{sessionVisit}/pause', [SessionController::class, 'pause'])
         ->whereNumber('sessionVisit')->name('sessions.pause');
 
@@ -89,17 +105,17 @@ Route::get('/patients/{clinicPatient}', [ClinicPatientController::class, 'show']
 | SessionLifecycleService::completeIfFinished(). The planned end_time is never
 | a deadline (Spec §15). SessionVisitPolicy::complete() denies unconditionally.
 |
-| No secretary booking: no POST /sessions/{sessionVisit}/visits, no
-| POST /visits, no patient creation, no appointment date/time selection, no
-| over-capacity override, no queue allocation. These need the unassigned
-| queue_number state (Spec §5) and the internal ordering key (§8.2), both
-| requiring schema work that §19 excludes, plus the idempotency contract that
-| is still UNRESOLVED (§17). VisitPolicy::create() denies unconditionally.
+| No postponement route. Unlike everything else here, this one is absent for
+| want of a contract rather than a rule: Spec §11a approves postponement in
+| full, but its route, request schema and error codes are unwritten
+| (STAFF_API_DOCS §7.7), and guessing them would create exactly the
+| unapproved surface CLAUDE.md §7 exists to prevent.
+| SessionVisitPolicy::adjust() denies unconditionally, so the endpoint cannot
+| be enabled by adding a route alone.
 |
-| No postponement or timed-interruption route: Spec §12 delay propagation and
-| the §8.2 internal key are not implementable yet, and §14.2's interruption
-| duration has nowhere to be recorded. SessionVisitPolicy::adjust() denies
-| unconditionally.
+| No timed-interruption route: unnecessary rather than deferred. pause and
+| resume already bound an interruption and their elapsed time is its duration
+| (Spec §14.2).
 |
 | Tests assert every one of these routes is absent, so the deferral is
 | enforced rather than merely intended.

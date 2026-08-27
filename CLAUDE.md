@@ -129,13 +129,21 @@ The following are immutable domain contracts unless an approved policy change ex
 
 - The planned session end time is not a hard operational deadline. A running session may extend while appointments remain.
 
-- `queue_number` becomes stable once assigned. Later bookings or insertions must not renumber existing patients.
+- `queue_number` is assigned **at booking creation**, wherever a numbered position can be claimed, and becomes stable once assigned. Later bookings, insertions, cancellations, delays, or overrides must never renumber existing patients. *(Amended 2026-08-25 for Spec v5 — supersedes "assigned at the queue run".)*
 
-- No queue number exists until the queue run assigns it. No provisional or placeholder number is ever stored or shown, and a patient must never see a number that is later replaced. A patient inserted after the queue run receives their number when they are called. While unassigned, the Patient API shows a clear non-final message, never a placeholder number.
+- **There is no queue run.** The one-time numbering event at session start described by Spec v1–v4 is **removed**. Nothing is numbered, renumbered, or inspected at session start. There is no scheduled queue run and no lazy fallback. Any code, comment, or test still referring to a queue run is stale.
 
-- **The queue run is triggered by session start, not by the Daily booking window closing.** The two are independent mechanisms: the Daily window governs when Daily bookings may be accepted, and may still be open when the queue run happens or may close before or after it. Do not conflate them.
+- No provisional or placeholder number is ever stored or shown, and a patient must never see a number that is later replaced. A patient **inserted between two appointments that already hold numbers** receives their number when they are called — the one remaining unassigned case. While unassigned, the Patient API shows a clear non-final message, never a placeholder number and never the array index.
 
-- A patient-created Daily booking made after session start claims the next available Daily slot in the already-computed distribution pattern; it is not squeezed between arbitrary neighbours and is not subject to the staff-insertion cap below. A staff-directed insertion at a specific time is the only insertion subject to that cap.
+- **Session start is an explicit staff action, never a clock event.** Reaching the planned start starts nothing. A session is operationally started only when a clinic employee invokes the Start action, which is rejected before the planned start. It records `actual_started_at`, is idempotent as a state transition (a repeat returns the existing state and never rewrites the timestamp, even with no idempotency key), and records **no** actor — `started_by_staff_id` must not exist. No scheduled process may start a session, assign a number, or advance an appointment's status.
+
+- **A patient may never create a Daily booking before the Daily booking window opens.** Unused Daily capacity is never reserved on a patient's behalf and no Daily booking opportunity may be exposed early. Staff are governed by the same channel rule but not by this gate — an employee may add a patient at any time, and a staff booking made before the window opens is classified `advance`. A staff booking is **never** automatically Daily.
+
+- A Daily booking claims the next available slot in the placement pattern; it is not squeezed between arbitrary neighbours and is not subject to the staff-insertion cap below. A staff-directed insertion at a specific time is the only insertion subject to that cap.
+
+- While the planned start has passed and the session has not been started, delay accrues as `floor(elapsed_minutes / 5) × 5` and is derived on read. On Start it is frozen at that last displayed step — planned 09:00, started 09:07 gives **5** minutes, not 7.
+
+- **Postponement moves an appointment later, never earlier**, same-day or different-day (Spec §11a). The postponed patient gets a new internal ordering key routed through the existing gap-insertion (3-per-gap capped) and slot-claim (uncapped) mechanisms — no new placement machinery. Their `queue_number` is **unchanged** for a same-day postponement and reassigned by the target session's normal rules for a different-day one; **no other patient is ever renumbered**. A group may be selected by time range and either shifted later in place or cancelled in the source session and re-booked in the target under that session's ordinary rules. Rejected outright: moving anyone earlier than an already-published Expected Time, postponing from a `completed`/`cancelled` session, and postponing a `completed`/`no_show` appointment. Explicit staff confirmation is required; no actor is recorded.
 
 - At most 3 staff-directed insertions may sit between the same two originally-adjacent appointments. A 4th is rejected with a clear error, never silently placed elsewhere and never force-allowed.
 
@@ -151,7 +159,17 @@ The following are immutable domain contracts unless an approved policy change ex
 
 - A staff manual addition that exceeds capacity is never silently rejected. The employee is warned and shown how many appointments exceed capacity, and decides.
 
-- `is_over_capacity` is historical and immutable after booking creation. It is distinct from the live, computed session over-capacity count.
+- `visits.is_over_capacity` is an **immutable snapshot of the capacity state at the exact moment the Visit was created**: `active booked visits including the new visit > max_patients` — note the strict `>`, so a booking landing exactly at capacity is not flagged. Computed once, transactionally. It never changes when another visit is created or cancelled, when `max_patients` changes, or when the queue changes. It is **not** the live capacity state and **not** an "override was used" marker.
+
+- `over_capacity_count` is a **live derived value**, `max(0, active booked visits − max_patients)`. It is **never persisted** — not on `visits`, not on the session, nowhere. An API response may return a computed value; that is a projection, not storage. **The session-level over-capacity boolean is removed**, so the concept exists exactly once per booking and exactly once as the derived count; no duplicate may be reintroduced under any name.
+
+- **`max_patients` is mandatory.** It is `NOT NULL` with a default of 60 on both `schedule_templates` and `session_visits`, and no layer may accept a null. An unlimited session has no placement map (Spec §6.3.2), so the state is removed rather than special-cased — capacity comparisons always have both operands.
+
+- A **patient** booking that would exceed capacity is **refused** — no Visit created, not even provisionally, no position claimed, no queue number assigned, no capacity state mutated. Patients have no override. A **staff** booking is warned with both the current and the resulting figures and proceeds only on explicit confirmation, recomputed under lock.
+
+- Booking creation and session start each take a **row lock on the session** as the first act inside their transaction. Every capacity count, position claim, and `is_over_capacity` evaluation happens inside that lock; a count read before acquiring it is worthless. Unique constraints are a backstop against a logic regression, never the primary mechanism.
+
+- The **patient's phone number is the identity**. `patients` is unique on `(phone, is_active)`, so a phone resolves to exactly one live patient or none. Staff booking **reuses** the existing patient for a known phone and creates one only for an unknown phone; the entered name goes on `visits.attendee_name` and never overwrites `patients.full_name`. Routine pruning of unverified patients must not delete a patient still needed by an active or future Visit.
 
 - Daily Capacity is `Total Appointment Capacity − Advance Appointments Booked Before the Daily Booking Window Opens`, evaluated when the window opens. The Advance quota is a maximum ceiling only and is never used to compute Daily Capacity.
 
@@ -163,15 +181,19 @@ The following are immutable domain contracts unless an approved policy change ex
 
 - Time zones beyond date interpretation, breaks within a session, and provider-unavailability windows are not modeled. Respect the clinic timezone for interpreting dates and times only.
 
-- No audit trail is required for queue-run or override decisions.
+- No audit trail is required for placement, session-start, or override decisions. In particular, session start records `actual_started_at` but never who performed it.
 
 ## 7. Scheduling Specification Protection
 
 The approved scheduling rules live in [`docs/SCHEDULING_ALGORITHM_SPECIFICATION.md`](docs/SCHEDULING_ALGORITHM_SPECIFICATION.md). Implement scheduling behavior only as that document specifies it.
 
-Advance/Daily distribution, the fixed ratio and its rounding direction, Daily Capacity, the Daily-window boundary, the queue-run trigger (session start), the two insertion mechanisms and the 3-per-gap staff-insertion cap, Expected Time calculation and delay propagation, and the full idempotency-key contract are **now approved** and are no longer blocked.
+The specification is at **v6 (2026-08-25)**. Advance/Daily distribution including the general-case accumulator (§6.3.1), the placement map (§6.3.2), Daily Capacity, the Daily-window boundary, **queue numbering at booking creation (§5)**, **explicit session start (§7.6)**, **patient session selection and channel determination (§7.7)**, **pre-start delay (§12.3a)**, **postponement (§11a)**, the internal-key gap width of 1000 (§8.2), the three placement routes and the 3-per-gap staff-insertion cap, Expected Time calculation and delay propagation, capacity and over-capacity (§18) including **no stored warning history (§18.5)**, and the full idempotency-key contract including its persistence are **all approved** and no longer blocked.
 
-The following remain **UNRESOLVED** and must not be invented or implemented until approved: the exact general-case distribution accumulator, and the internal-key gap width and rebalance trigger for staff-directed insertion. Where and how idempotency keys, unassigned queue numbers, and staff-entered interruption durations are persisted is data-model work excluded from this pass by direction, not an open policy question.
+**Schema work is no longer excluded.** Spec §20 states the data model this specification requires (§20.1), what must **not** be added (§20.2 — `over_capacity_count`, a session-level over-capacity boolean, `started_by_staff_id`, `daily_window_released_at`, any stored Expected Time, a persisted position map, any queue-run state marker), and the governance constraints on existing columns (§20.3).
+
+**No item in the specification remains UNRESOLVED** as of v6 (Spec §20.4). The two that stood open are both approved: the **postponement** rule (Spec §11a) and **over-capacity warning history**, which is approved as **not stored** (Spec §18.5) — no warnings table exists or may be added.
+
+The gating rule below still applies to anything a *future* revision marks UNRESOLVED, and to the parts of the API contracts that remain unwritten: postponement's rule is approved, but its route, request schema, and error codes are not yet specified, so the endpoint must not be built by guessing them (Staff API §7.7).
 
 If a task requires an unspecified rule, stop the affected domain implementation and report:
 

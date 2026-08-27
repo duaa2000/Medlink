@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
     'session_visit_id',
     'clinic_patient_id',
     'queue_number',
+    'sort_key',
     'status',
     'booked_at',
     'called_at',
@@ -23,6 +24,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
     'cancellation_reason',
     'booked_by_staff_id',
     'attendee_name',
+    'attendee_name_normalized',
     'booking_channel',
     'is_over_capacity',
 ])]
@@ -40,6 +42,10 @@ class Visit extends Model
             'ended_at' => 'datetime',
             'is_over_capacity' => 'boolean',
             'queue_number' => 'integer',
+            // The internal ordering key (Scheduling Spec §8.2). A bigint in the
+            // database because positions step by 1000; cast so comparisons and
+            // gap arithmetic are never done on a string.
+            'sort_key' => 'integer',
             'is_active' => 'boolean',
             'deleted_at' => 'datetime',
         ];

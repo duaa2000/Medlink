@@ -5,16 +5,40 @@ namespace App\Http\Controllers\Api\V1\Patient;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\Patient\CancelVisitRequest;
 use App\Http\Requests\Api\V1\Patient\ListVisitsRequest;
+use App\Http\Requests\Api\V1\Patient\StoreVisitRequest;
 use App\Http\Resources\Api\V1\VisitResource;
 use App\Http\Responses\ApiResponse;
 use App\Models\Visit;
+use App\Services\Booking\BookingRequest;
+use App\Services\Booking\BookingService;
 use App\Services\Visits\VisitStatusService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Carbon;
 
 class VisitController extends Controller
 {
-    public function __construct(private readonly VisitStatusService $visits) {}
+    public function __construct(
+        private readonly VisitStatusService $visits,
+        private readonly BookingService $booking,
+    ) {}
+
+    /**
+     * Create a booking (Scheduling Spec §4).
+     *
+     * Thin by design: every rule — channel, capacity, placement, numbering —
+     * lives in BookingService, under the session lock, so the Blade and API
+     * surfaces cannot drift apart on any of them.
+     */
+    public function store(StoreVisitRequest $request): JsonResponse
+    {
+        $visit = $this->booking->create(new BookingRequest(
+            sessionVisitId: (int) $request->integer('session_visit_id'),
+            patient: $request->user(),
+            attendeeName: $request->input('attendee_name'),
+        ));
+
+        return ApiResponse::created(new VisitResource($visit->fresh()), 'تم تأكيد الحجز.');
+    }
 
     /**
      * The patient's own appointments.
