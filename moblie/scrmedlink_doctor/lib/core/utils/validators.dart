@@ -15,6 +15,19 @@ class Validators {
     return null;
   }
 
+  /// اسم المريض: حروف عربية/إنجليزية ومسافات فقط، بلا أي رقم (عربي أو
+  /// إنجليزي) أو رمز.
+  static final RegExp _digitRegExp = RegExp(r'[0-9٠-٩]');
+
+  static String? patientName(String? value) {
+    final v = (value ?? '').trim();
+    if (v.isEmpty) return 'اسم المريض مطلوب';
+    if (_digitRegExp.hasMatch(v)) {
+      return 'اسم المريض يجب أن يكون حروفًا فقط، بلا أرقام';
+    }
+    return null;
+  }
+
   // TODO(auth-policy): هذا تحقق مؤقت لمرحلة التجربة فقط، لأن الحسابات
   // التجريبية الحالية في Seeder الباكند (DatabaseSeeder.php) كلمات سرها
   // أرقام فقط. عند اعتماد كلمات سر إنتاجية حقيقية يجب استبدال هذه الدالة

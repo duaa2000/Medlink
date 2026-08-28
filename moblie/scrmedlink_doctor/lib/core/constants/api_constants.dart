@@ -13,7 +13,7 @@
 class ApiConstants {
   ApiConstants._();
 
-  static const String baseUrl = 'http://localhost:62452/';
+  static const String baseUrl = 'http://192.168.1.244:8000';
 
   static const String staffLoginEndpoint = '$baseUrl/api/staff/auth/login';
 }
