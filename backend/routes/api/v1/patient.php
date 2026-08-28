@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\V1\Patient\AvailabilityController;
 use App\Http\Controllers\Api\V1\Patient\ProfileController;
+use App\Http\Controllers\Api\V1\Patient\RealtimeTicketController;
 use App\Http\Controllers\Api\V1\Patient\VisitController;
 use Illuminate\Support\Facades\Route;
 
@@ -36,3 +37,10 @@ Route::post('/visits/{visit}/cancel', [VisitController::class, 'cancel'])
 Route::post('/visits', [VisitController::class, 'store'])
     ->middleware(['throttle:api-write', 'idempotent'])
     ->name('visits.store');
+
+// PATIENT_SSE_DOCS.md §5.1 — mints the single-use ticket the stream endpoint
+// (routes/api/v1/patient-events.php) accepts in place of a bearer token.
+// Behind the normal patient guard, unlike the stream endpoint itself.
+Route::post('/events/ticket', [RealtimeTicketController::class, 'store'])
+    ->middleware('throttle:api-write')
+    ->name('events.ticket');

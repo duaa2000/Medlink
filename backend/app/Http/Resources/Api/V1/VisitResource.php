@@ -39,6 +39,17 @@ class VisitResource extends JsonResource
      */
     private const PATIENT_FACING_STATUS = ['deferred' => 'late'];
 
+    /**
+     * The same remap this resource applies to `status` below, exposed so
+     * PATIENT_SSE_DOCS.md's `visit.changed` event can publish the identical
+     * patient-facing value rather than duplicating the mapping
+     * (App\Listeners\Realtime\PublishVisitChanged).
+     */
+    public static function patientFacingStatus(string $status): string
+    {
+        return self::PATIENT_FACING_STATUS[$status] ?? $status;
+    }
+
     public function toArray(Request $request): array
     {
         return [
@@ -52,7 +63,7 @@ class VisitResource extends JsonResource
                 'end_time' => substr((string) $this->sessionVisit->end_time, 0, 5),
                 'status' => $this->sessionVisit->status,
             ] : null,
-            'status' => self::PATIENT_FACING_STATUS[$this->status] ?? $this->status,
+            'status' => self::patientFacingStatus($this->status),
             'booking_channel' => $this->booking_channel,
             'attendee_name' => $this->attendee_name,
             'queue_number' => $this->queue_number,

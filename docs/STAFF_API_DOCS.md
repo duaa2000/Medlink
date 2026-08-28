@@ -20,6 +20,7 @@ Two staff roles exist — `doctor` and `secretary`. **They currently have identi
 |---|---|
 | [`API_staff_clinic_login_DOCS`](./API_staff_clinic_login_DOCS) | Staff authentication (login, refresh, logout) — still authoritative |
 | [`PATIENT_API_DOCS.md`](./PATIENT_API_DOCS.md) | Patient and public endpoints |
+| [`STAFF_SSE_DOCS.md`](./STAFF_SSE_DOCS.md) | Real-time updates (SSE) for the clinic's queue |
 | [`ARCHITECTURE.md`](./ARCHITECTURE.md) | System architecture |
 | `MedLink_Booking_Policy.docx` | Domain rules referenced throughout as "Policy §n" |
 
@@ -1142,7 +1143,17 @@ One configuration question remains open and blocks nothing: whether `daily_booki
 
 ---
 
-## 12. Change Log
+## 13. Real-Time Updates (SSE)
+
+Clinic staff can receive live updates for their clinic's queue — bookings, status changes made
+by patients or other staff, session lifecycle actions, and Expected Time recalculation —
+without polling, over Server-Sent Events. This is documented as its own contract, separate from
+this REST document, in [`STAFF_SSE_DOCS.md`](./STAFF_SSE_DOCS.md). REST remains the source of
+truth; the SSE stream is a notification channel only.
+
+---
+
+## 14. Change Log
 
 | Version | Date | Change |
 |---|---|---|

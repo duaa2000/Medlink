@@ -34,3 +34,15 @@ Route::prefix('staff')
     ->middleware('auth:staff')
     ->name('staff.')
     ->group(base_path('routes/api/v1/staff.php'));
+
+// SSE stream endpoints. Deliberately outside auth:patient/auth:staff — see
+// each file's own header comment and PATIENT_SSE_DOCS.md / STAFF_SSE_DOCS.md
+// §4. Route names stay unique (events.stream vs. events.ticket above) despite
+// sharing the 'patient.'/'staff.' name prefix.
+Route::prefix('patient')
+    ->name('patient.')
+    ->group(base_path('routes/api/v1/patient-events.php'));
+
+Route::prefix('staff')
+    ->name('staff.')
+    ->group(base_path('routes/api/v1/staff-events.php'));

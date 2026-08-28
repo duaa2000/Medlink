@@ -35,6 +35,15 @@ class RouteGuardArchitectureTest extends TestCase
         'api/v1/specializations',
         'api/v1/doctors',
         'api/v1/doctors/{doctor}',
+
+        // SSE stream endpoints (PATIENT_SSE_DOCS.md / STAFF_SSE_DOCS.md §4).
+        // Deliberately outside auth:patient/auth:staff: browser EventSource
+        // cannot send an Authorization header, so each authenticates via a
+        // single-use ticket in the query string instead, minted only from an
+        // already-authenticated request (POST .../events/ticket, which does
+        // carry the normal guard) and validated inside the controller itself.
+        'api/v1/patient/events',
+        'api/v1/staff/events',
     ];
 
     /**

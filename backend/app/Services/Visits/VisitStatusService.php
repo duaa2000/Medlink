@@ -6,6 +6,7 @@ use App\Exceptions\Booking\CancellationNotAllowedException;
 use App\Exceptions\Booking\InvalidStatusTransitionException;
 use App\Models\ClinicStaff;
 use App\Models\Visit;
+use App\Services\Realtime\RealtimeNotifier;
 use App\Services\Scheduling\ExpectedTimeCalculator;
 use App\Services\Sessions\SessionDelayService;
 use App\Services\Sessions\SessionLifecycleService;
@@ -33,6 +34,7 @@ class VisitStatusService
         private readonly SessionSchedule $schedule,
         private readonly SessionDelayService $delay,
         private readonly ExpectedTimeCalculator $expectedTime,
+        private readonly RealtimeNotifier $realtime,
     ) {}
 
     /**
@@ -55,9 +57,21 @@ class VisitStatusService
         'cancelled' => [],
     ];
 
-    public function updateStatus(Visit $visit, string $status): Visit
+    /**
+     * `$actor` is optional only for backward compatibility with callers
+     * outside the HTTP layer (e.g. tests exercising delay accumulation
+     * directly) that have no staff member to attribute the change to. Every
+     * real caller is staff-only (STAFF_API_DOCS.md, `PATCH .../visits/{visit}/status`),
+     * so a null actor means "cannot attribute this change" and the realtime
+     * notification is skipped rather than publishing a fabricated actor id
+     * (PATIENT_SSE_DOCS.md / STAFF_SSE_DOCS.md §7.1) — the status transition
+     * itself is unaffected either way.
+     */
+    public function updateStatus(Visit $visit, string $status, ?ClinicStaff $actor = null): Visit
     {
-        return DB::transaction(function () use ($visit, $status) {
+        $before = $this->realtime->snapshotExpectedTimes((int) $visit->session_visit_id);
+
+        return DB::transaction(function () use ($visit, $status, $actor, $before) {
             $locked = Visit::query()->lockForUpdate()->findOrFail($visit->id);
             $current = $locked->status;
 
@@ -82,6 +96,15 @@ class VisitStatusService
             // session write either both land or neither does.
             $this->sessions->completeIfFinished($locked->sessionVisit);
 
+            if ($actor !== null) {
+                DB::afterCommit(function () use ($locked, $actor, $before) {
+                    $fresh = $locked->fresh()->load(['clinicPatient', 'sessionVisit']);
+
+                    $this->realtime->visitChanged($fresh, 'status_changed', ['type' => 'staff', 'id' => (int) $actor->id]);
+                    $this->realtime->queueMayHaveShifted($fresh->sessionVisit, $before, excludeVisitId: $fresh->id);
+                });
+            }
+
             return $locked->fresh();
         });
     }
@@ -93,7 +116,10 @@ class VisitStatusService
      */
     public function cancelByPatient(Visit $visit, ?string $reason, Carbon $now): Visit
     {
-        return $this->cancel($visit, $reason, $now, allowedFrom: ['booked']);
+        // No explicit actor: only the owning patient can reach this path
+        // (controller/policy enforced), so the actor is resolved from the
+        // visit's own clinic-patient record inside cancel().
+        return $this->cancel($visit, $reason, $now, allowedFrom: ['booked'], actor: null);
     }
 
     /**
@@ -102,7 +128,13 @@ class VisitStatusService
      */
     public function cancelByStaff(Visit $visit, ClinicStaff $staff, string $reason, Carbon $now): Visit
     {
-        return $this->cancel($visit, $reason, $now, allowedFrom: ['booked', 'called', 'deferred', 'no_show']);
+        return $this->cancel(
+            $visit,
+            $reason,
+            $now,
+            allowedFrom: ['booked', 'called', 'deferred', 'no_show'],
+            actor: ['type' => 'staff', 'id' => (int) $staff->id],
+        );
     }
 
     /**
@@ -129,10 +161,14 @@ class VisitStatusService
 
     /**
      * @param  list<string>  $allowedFrom
+     * @param  array{type: 'patient'|'staff', id: int}|null  $actor  Null resolves
+     *                                                               to the visit's own patient — see cancelByPatient().
      */
-    private function cancel(Visit $visit, ?string $reason, Carbon $now, array $allowedFrom): Visit
+    private function cancel(Visit $visit, ?string $reason, Carbon $now, array $allowedFrom, ?array $actor): Visit
     {
-        return DB::transaction(function () use ($visit, $reason, $allowedFrom) {
+        $before = $this->realtime->snapshotExpectedTimes((int) $visit->session_visit_id);
+
+        return DB::transaction(function () use ($visit, $reason, $allowedFrom, $actor, $before) {
             $locked = Visit::query()->lockForUpdate()->findOrFail($visit->id);
 
             if (! in_array($locked->status, $allowedFrom, true)) {
@@ -150,6 +186,15 @@ class VisitStatusService
             // Cancelling the last outstanding appointment finishes the session
             // just as completing it would.
             $this->sessions->completeIfFinished($locked->sessionVisit);
+
+            DB::afterCommit(function () use ($locked, $actor, $before) {
+                $fresh = $locked->fresh()->load(['clinicPatient', 'sessionVisit']);
+
+                $resolvedActor = $actor ?? ['type' => 'patient', 'id' => (int) $fresh->clinicPatient->patient_id];
+
+                $this->realtime->visitChanged($fresh, 'cancelled', $resolvedActor);
+                $this->realtime->queueMayHaveShifted($fresh->sessionVisit, $before, excludeVisitId: $fresh->id);
+            });
 
             return $locked->fresh();
         });

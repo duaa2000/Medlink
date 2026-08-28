@@ -12,6 +12,7 @@ use App\Models\Clinic;
 use App\Models\SessionVisit;
 use App\Models\Visit;
 use App\Services\Availability\DailyBookingWindow;
+use App\Services\Realtime\RealtimeNotifier;
 use App\Services\Scheduling\PlacementMapBuilder;
 use App\Services\Scheduling\PositionClaimService;
 use App\Services\Scheduling\SessionPlacement;
@@ -49,13 +50,19 @@ class BookingService
         private readonly CapacityGuard $capacity,
         private readonly PatientIdentityResolver $identity,
         private readonly AttendeeNameNormalizer $names,
+        private readonly RealtimeNotifier $realtime,
     ) {}
 
     public function create(BookingRequest $request, ?CarbonImmutable $now = null): Visit
     {
         $now ??= CarbonImmutable::now();
 
-        return DB::transaction(function () use ($request, $now) {
+        // Read-only, pre-transaction snapshot for the queue-shift diff after
+        // commit (RealtimeNotifier::queueMayHaveShifted — see its docblock
+        // for why this is safe to take outside the session lock).
+        $before = $this->realtime->snapshotExpectedTimes($request->sessionVisitId);
+
+        return DB::transaction(function () use ($request, $now, $before) {
             $session = SessionVisit::query()
                 ->lockForUpdate()
                 ->findOrFail($request->sessionVisitId);
@@ -95,7 +102,7 @@ class BookingService
                 throw BookingRefusedException::placement($placement->refusal);
             }
 
-            return Visit::query()->create([
+            $visit = Visit::query()->create([
                 'clinic_id' => $session->clinic_id,
                 'session_visit_id' => $session->id,
                 'clinic_patient_id' => $clinicPatient->id,
@@ -113,6 +120,21 @@ class BookingService
                 // §18.3 — an immutable snapshot, written once, never revised.
                 'is_over_capacity' => $this->capacity->isOverCapacity($assessment),
             ]);
+
+            // PATIENT_SSE_DOCS.md §7.1, STAFF_SSE_DOCS.md §7.1 — only after
+            // this transaction actually commits.
+            DB::afterCommit(function () use ($visit, $request, $session, $before) {
+                $actor = $request->isStaffBooking()
+                    ? ['type' => 'staff', 'id' => (int) $request->bookedByStaff->id]
+                    : ['type' => 'patient', 'id' => (int) $request->patient->id];
+
+                $fresh = $visit->fresh(['clinicPatient']);
+
+                $this->realtime->visitChanged($fresh, 'booked', $actor);
+                $this->realtime->queueMayHaveShifted($session, $before, excludeVisitId: $fresh->id);
+            });
+
+            return $visit;
         });
     }
 

@@ -24,7 +24,7 @@ class VisitController extends Controller
      */
     public function updateStatus(UpdateVisitStatusRequest $request, Visit $visit): JsonResponse
     {
-        $updated = $this->visits->updateStatus($visit, $request->validated()['status']);
+        $updated = $this->visits->updateStatus($visit, $request->validated()['status'], $request->user());
 
         return ApiResponse::success([
             'visit' => new StaffVisitResource($updated->load(['clinicPatient.patient', 'bookedByStaff'])),

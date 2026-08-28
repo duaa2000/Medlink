@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\V1\Staff\ClinicPatientController;
 use App\Http\Controllers\Api\V1\Staff\ClinicSettingsController;
+use App\Http\Controllers\Api\V1\Staff\RealtimeTicketController;
 use App\Http\Controllers\Api\V1\Staff\ScheduleTemplateController;
 use App\Http\Controllers\Api\V1\Staff\SessionController;
 use App\Http\Controllers\Api\V1\Staff\VisitController;
@@ -94,6 +95,13 @@ Route::get('/patients', [ClinicPatientController::class, 'index'])->name('patien
 Route::get('/patients/{clinicPatient}', [ClinicPatientController::class, 'show'])
     ->whereNumber('clinicPatient')
     ->name('patients.show');
+
+// STAFF_SSE_DOCS.md §5.1 — mints the single-use ticket the stream endpoint
+// (routes/api/v1/staff-events.php) accepts in place of a bearer token.
+// Behind the normal staff guard, unlike the stream endpoint itself.
+Route::post('/events/ticket', [RealtimeTicketController::class, 'store'])
+    ->middleware('throttle:api-write')
+    ->name('events.ticket');
 
 /*
 |--------------------------------------------------------------------------

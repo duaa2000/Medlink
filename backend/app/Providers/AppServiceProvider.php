@@ -2,9 +2,16 @@
 
 namespace App\Providers;
 
+use App\Events\SessionLifecycleChanged;
+use App\Events\SessionQueueRecalculated;
+use App\Events\VisitChanged;
+use App\Listeners\Realtime\PublishSessionLifecycleChanged;
+use App\Listeners\Realtime\PublishSessionQueueRecalculated;
+use App\Listeners\Realtime\PublishVisitChanged;
 use App\Services\Scheduling\ExpectedTimeResolver;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 
@@ -28,6 +35,19 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->configureRateLimiting();
+        $this->configureRealtimeListeners();
+    }
+
+    /**
+     * PATIENT_SSE_DOCS.md / STAFF_SSE_DOCS.md §2 — registered explicitly,
+     * matching this file's existing style, rather than relying on listener
+     * auto-discovery.
+     */
+    private function configureRealtimeListeners(): void
+    {
+        Event::listen(VisitChanged::class, PublishVisitChanged::class);
+        Event::listen(SessionLifecycleChanged::class, PublishSessionLifecycleChanged::class);
+        Event::listen(SessionQueueRecalculated::class, PublishSessionQueueRecalculated::class);
     }
 
     /**

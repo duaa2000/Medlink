@@ -18,6 +18,7 @@ The same endpoints serve the Flutter application and the Blade patient dashboard
 |---|---|
 | [`API_patient _login_Documentation.md`](./API_patient%20_login_Documentation.md) | Patient authentication flows (OTP, refresh, logout) — still authoritative |
 | [`STAFF_API_DOCS.md`](./STAFF_API_DOCS.md) | Clinic staff endpoints |
+| [`PATIENT_SSE_DOCS.md`](./PATIENT_SSE_DOCS.md) | Real-time updates (SSE) for the patient's own appointments |
 | [`ARCHITECTURE.md`](./ARCHITECTURE.md) | System architecture |
 | `MedLink_Booking_Policy.docx` | Domain rules referenced throughout as "Policy §n" |
 
@@ -1007,7 +1008,17 @@ The scheduling rules are now approved in [`SCHEDULING_ALGORITHM_SPECIFICATION.md
 
 ---
 
-## 12. Change Log
+## 13. Real-Time Updates (SSE)
+
+Patients can receive live updates for their own appointments — status changes, cancellations,
+and Expected Time recalculation — without polling, over Server-Sent Events. This is documented
+as its own contract, separate from this REST document, in
+[`PATIENT_SSE_DOCS.md`](./PATIENT_SSE_DOCS.md). REST remains the source of truth; the SSE
+stream is a notification channel only.
+
+---
+
+## 14. Change Log
 
 | Version | Date | Change |
 |---|---|---|

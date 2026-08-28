@@ -34,11 +34,20 @@ enum ApiErrorCode: string
     case SCHEDULING_RULE_NOT_SPECIFIED = 'SCHEDULING_RULE_NOT_SPECIFIED';
     case SERVER_ERROR = 'SERVER_ERROR';
 
+    /**
+     * PATIENT_SSE_DOCS.md / STAFF_SSE_DOCS.md §5.2 — the SSE stream ticket
+     * (query string) is missing, unknown, expired, or was already used. One
+     * code covers all four cases; the client's only correct response is to
+     * mint a new ticket, never to distinguish why the old one failed.
+     */
+    case INVALID_TICKET = 'INVALID_TICKET';
+
     public function httpStatus(): int
     {
         return match ($this) {
             self::VALIDATION_FAILED => 422,
-            self::UNAUTHENTICATED => 401,
+            self::UNAUTHENTICATED,
+            self::INVALID_TICKET => 401,
             self::PHONE_NOT_VERIFIED,
             self::FORBIDDEN => 403,
             self::NOT_FOUND => 404,

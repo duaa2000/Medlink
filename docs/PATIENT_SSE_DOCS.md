@@ -1,0 +1,313 @@
+# MedLink — Patient Real-Time Updates (SSE) Documentation
+
+**Status:** Draft contract for review · **Version:** v1 · **Audience:** Flutter mobile developers and Blade/JS web developers
+
+---
+
+## 1. Purpose and Scope
+
+This document is the complete contract for **patient-facing** real-time updates delivered over
+Server-Sent Events (SSE). It covers how a patient's own client learns — without polling — that
+one of their own appointments changed: a status transition, a cancellation, or an Expected Time
+recalculation caused by something else happening in the session (another patient finishing,
+being delayed, or the session starting).
+
+This is a companion to [`PATIENT_API_DOCS.md`](./PATIENT_API_DOCS.md), not a replacement for
+it. Every field an SSE event carries also exists on that document's REST endpoints, and REST
+remains the only source of truth — see §8.
+
+Clinic-staff real-time updates are documented separately in
+[`STAFF_SSE_DOCS.md`](./STAFF_SSE_DOCS.md).
+
+> **SSE is a notification channel, not a data channel.** A client must never treat an event
+> payload as more authoritative than the REST response it mirrors, and must never derive
+> booking, queue, or Expected Time logic from it — the server remains the sole authority
+> (`PATIENT_API_DOCS.md` §1).
+
+### Related documents
+
+| Document | Covers |
+|---|---|
+| [`PATIENT_API_DOCS.md`](./PATIENT_API_DOCS.md) | Patient REST API contract — the source of truth this stream only notifies about |
+| [`STAFF_SSE_DOCS.md`](./STAFF_SSE_DOCS.md) | Clinic staff real-time updates |
+| [`ARCHITECTURE.md`](./ARCHITECTURE.md) | System architecture |
+
+---
+
+## 2. Architecture Summary
+
+Domain Services (booking creation, appointment status changes, session lifecycle actions)
+dispatch a Laravel event after their database transaction commits. A listener publishes that
+event to Redis. A dedicated SSE controller subscribes to the Redis channel scoped to the
+authenticated patient and streams matching events to the open connection as they arrive.
+
+There is no Laravel Echo, no WebSocket, and no Pusher/Reverb involved — the stream is plain
+`text/event-stream` over HTTP, authenticated with a short-lived ticket (§4) rather than a
+broadcast channel handshake, because browser `EventSource` cannot send an `Authorization`
+header.
+
+---
+
+## 3. Base URL
+
+Base path for everything in this document: **`/api/v1/patient`**. All responses other than the
+event stream itself use the standard envelope defined in `PATIENT_API_DOCS.md` §4.
+
+---
+
+## 4. Authentication Model
+
+The patient's normal Sanctum access token (`Authorization: Bearer ...`) cannot be attached to
+an `EventSource` connection — browsers give that API no way to set custom headers, and a
+long-lived token must never be placed in a URL or query string where it can end up in logs,
+browser history, or a proxy's access log.
+
+Instead, the client exchanges its existing, already-authenticated session for a **single-use,
+short-lived ticket**, and opens the stream with that ticket in the query string instead of the
+real token:
+
+1. Client calls `POST /api/v1/patient/events/ticket` with its normal `Authorization: Bearer`
+   header (§5.1).
+2. Server mints an opaque, random ticket bound to that patient, valid for **60 seconds**, and
+   returns it.
+3. Client immediately opens `GET /api/v1/patient/events?ticket=...` (§5.2).
+4. The server validates the ticket, **consumes it (deletes it on first use)**, and only then
+   begins streaming. A ticket can open exactly one connection — a second attempt with the same
+   ticket is rejected, even within the 60-second window.
+5. When the stream later closes (§9) and the client needs to reconnect, it must mint a **new**
+   ticket — a ticket is never reusable across reconnects.
+
+---
+
+## 5. Endpoints
+
+### 5.1 Mint a stream ticket
+
+`POST /api/v1/patient/events/ticket`
+
+Requires `Authorization: Bearer <patient access token>`, same as any other patient endpoint.
+
+**Success — `200`**
+
+```json
+{
+  "success": true,
+  "message": null,
+  "data": {
+    "ticket": "5f2c1a...c93e",
+    "expires_in": 60
+  },
+  "errors": null
+}
+```
+
+`expires_in` is seconds. Open the stream well before it elapses — there is no grace period.
+
+**Errors**
+
+| Status | Code | When |
+|---|---|---|
+| 401 | `UNAUTHENTICATED` | Missing, expired, invalid, or revoked access token — same handling as every other patient endpoint (`PATIENT_API_DOCS.md` §5) |
+
+### 5.2 Open the event stream
+
+`GET /api/v1/patient/events?ticket={ticket}`
+
+This endpoint is **not** behind the `Authorization: Bearer` middleware — the query-string
+ticket from §5.1 is the only credential it accepts. It is a separate authentication path,
+deliberately, because `EventSource` cannot send headers.
+
+**Success**
+
+`200`, `Content-Type: text/event-stream`. The connection stays open; see §9 for heartbeat and
+lifetime behavior, and §7 for the events it may deliver.
+
+**Errors**
+
+The same standard JSON envelope used everywhere else is returned — **not** a bare status with
+an empty body — so a client can inspect it exactly like any other failed request:
+
+| Status | Code | When |
+|---|---|---|
+| 401 | `INVALID_TICKET` | `ticket` missing, unknown, expired, or already used |
+
+```json
+{
+  "success": false,
+  "message": "...",
+  "data": null,
+  "errors": {
+    "code": "INVALID_TICKET",
+    "details": null
+  }
+}
+```
+
+On this error, mint a new ticket (§5.1) and retry — do not retry the stream request with the
+same ticket.
+
+---
+
+## 6. Channel Scope
+
+A patient's stream delivers events for **that patient's own appointments only**. It is scoped
+server-side to the authenticated patient at ticket-mint time — there is no parameter to widen
+or change the scope, and events for any other patient, or for clinic-wide session/queue
+activity, are never sent on this channel (see `STAFF_SSE_DOCS.md` for the clinic-wide view).
+
+---
+
+## 7. Events
+
+Every event is delivered as a standard SSE `data:` line containing one JSON object. The `event`
+field inside that JSON identifies the event type (in addition to, or instead of, an SSE
+`event:` line, depending on implementation — treat the JSON `event` field as authoritative).
+
+### 7.1 `visit.changed`
+
+Fired when one of the patient's own appointments is booked, has a status transition, or is
+cancelled — by the patient themselves or by clinic staff.
+
+```json
+{
+  "event": "visit.changed",
+  "change_type": "status_changed",
+  "visit_id": 4821,
+  "clinic_id": 12,
+  "patient_id": 901,
+  "session_id": 355,
+  "status": "late",
+  "queue_number": 14,
+  "expected_time": "2026-08-26T10:35:00+03:00",
+  "actor": { "type": "staff", "id": 7 },
+  "occurred_at": "2026-08-26T10:12:41+03:00"
+}
+```
+
+| Field | Notes |
+|---|---|
+| `change_type` | `booked`, `status_changed`, or `cancelled` |
+| `status` | Uses the **same patient-facing status set as `PATIENT_API_DOCS.md` §7.5/§9** — the internal `deferred` status is always shown as `late`, exactly as on the REST contract. Never `deferred`. |
+| `queue_number` | May be absent/`null` if not yet assigned — same unassigned case as the REST contract (`PATIENT_API_DOCS.md` §7.5) |
+| `expected_time` | Same derivation as the REST contract; only ever moves later, never earlier |
+| `actor` | Who made the change — `patient` (the patient's own action) or `staff` |
+
+### 7.2 `session.queue_recalculated`
+
+Fired when something elsewhere in the session (another patient's status change, the session
+starting, etc.) causes **this patient's own** Expected Time to be recalculated. Only sent when
+this patient's own Expected Time actually changed — not on every session event.
+
+```json
+{
+  "event": "session.queue_recalculated",
+  "session_id": 355,
+  "clinic_id": 12,
+  "changes": [
+    { "visit_id": 4822, "patient_id": 902, "expected_time": "2026-08-26T10:40:00+03:00" }
+  ],
+  "occurred_at": "2026-08-26T10:12:41+03:00"
+}
+```
+
+On the patient channel, `changes` contains exactly one entry — this patient's own line. The
+array shape is kept identical to the clinic-wide staff version (`STAFF_SSE_DOCS.md` §7.3) so
+client code can share a parser.
+
+There is no `session.lifecycle_changed` event on the patient channel. Session lifecycle actions
+(start, pause, resume, completion, day cancellation) are staff-only events — see
+`STAFF_SSE_DOCS.md` §7.2. When a lifecycle action affects this patient's Expected Time, that
+arrives as `session.queue_recalculated`.
+
+---
+
+## 8. How to Treat a Payload
+
+Treat every event as a **hint to refresh**, not as the final word:
+
+- It is safe to apply an event's fields directly to update the UI optimistically (e.g. bump the
+  displayed status or Expected Time immediately).
+- On reconnect, or whenever in doubt, re-fetch the authoritative state via the existing REST
+  endpoints (`GET /api/v1/patient/visits/{visit}`, `PATIENT_API_DOCS.md` §7.6) — the stream
+  gives no delivery guarantee (§13) and a missed event must never leave the UI stale
+  indefinitely.
+- Never use an event to compute booking, queue, or Expected Time logic locally — only to decide
+  *when* to re-render or re-fetch.
+
+---
+
+## 9. Connection Lifecycle
+
+- **Heartbeat.** The server sends a comment line (`: hb`) roughly every 15 seconds to keep the
+  connection alive through intermediate proxies. This carries no data and can be ignored by
+  application code — it exists purely so the transport layer doesn't time the connection out.
+- **Max stream lifetime.** The server closes the stream after roughly 120 seconds regardless of
+  activity. This is expected, not an error — reconnect per below.
+- **Reconnect strategy.** Whenever the stream closes for any reason (the max-lifetime cutoff, a
+  heartbeat timeout, or a network drop), mint a fresh ticket (§5.1) and reopen the stream
+  (§5.2). A ticket from a previous connection cannot be reused (§4).
+
+---
+
+## 10. Client Notes — Flutter
+
+The Flutter app has no built-in `EventSource`. Use a streaming HTTP client (e.g. the `http`
+package's streamed `Request`/`StreamedResponse`, or an SSE-capable package) against
+`GET /api/v1/patient/events?ticket=...`, parsing `text/event-stream` frames manually or via the
+chosen package. Follow the same ticket-mint-then-connect flow as every other client (§4) —
+there is no alternate, header-based auth path for this endpoint.
+
+On stream close, re-mint a ticket and reconnect (§9) — Dart's HTTP clients do not auto-reconnect
+the way browser `EventSource` does, so this must be handled explicitly in application code.
+
+## 11. Client Notes — Blade / plain JS
+
+Native `EventSource` works directly:
+
+```js
+const res = await fetch('/api/v1/patient/events/ticket', {
+  method: 'POST',
+  headers: { Authorization: `Bearer ${accessToken}` },
+});
+const { data } = await res.json();
+const stream = new EventSource(`/api/v1/patient/events?ticket=${data.ticket}`);
+stream.onmessage = (e) => handleEvent(JSON.parse(e.data));
+```
+
+`EventSource` auto-reconnects on its own when the underlying connection drops, but it will
+retry the **same URL**, and a used or expired ticket will always be rejected (§5.2) — so
+`onerror` must re-mint a ticket and open a **new** `EventSource` instance rather than relying on
+the browser's built-in retry.
+
+---
+
+## 12. Error Cases and Handling
+
+| Case | Symptom | Client action |
+|---|---|---|
+| Access token missing/expired at ticket-mint | `401 UNAUTHENTICATED` from §5.1 | Standard token refresh flow (`PATIENT_API_DOCS.md` §5), then retry the ticket mint |
+| Ticket missing, unknown, expired, or already used | `401 INVALID_TICKET` from §5.2 | Mint a new ticket and retry — never retry with the same ticket |
+| Heartbeat timeout / max-lifetime close / network drop | Stream simply ends | Mint a new ticket and reconnect (§9) — this is routine, not a failure to surface to the user |
+| Any missed event | No direct signal | Re-fetch authoritative state via REST on reconnect and periodically while connected (§8) |
+
+---
+
+## 13. Non-Goals
+
+- **No delivery guarantee.** Events are at-most-once and there is no replay or backfill of
+  missed events — always be prepared to reconcile via REST.
+- **No presence, typing, or read-receipt features.**
+- **No mobile push notifications.** This stream only delivers while the app has an open
+  connection in the foreground; background/offline delivery (APNs/FCM) is a separate,
+  unimplemented feature.
+- **No postponement events yet.** Postponement (Spec §11a) is an approved domain rule, but its
+  endpoint is not yet built (`PATIENT_API_DOCS.md` §11), so no `visit.changed` with
+  `change_type: "postponed"` exists yet.
+
+---
+
+## 14. Change Log
+
+| Version | Date | Change |
+|---|---|---|
+| v1 draft | 2026-08-26 | Initial contract: ticket-based authentication, `visit.changed` and `session.queue_recalculated` events, connection lifecycle, and client notes for Flutter and Blade/JS. |

@@ -9,6 +9,7 @@ use App\Models\ClinicStaff;
 use App\Models\SessionAdjustment;
 use App\Models\SessionVisit;
 use App\Models\Visit;
+use App\Services\Realtime\RealtimeNotifier;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 
@@ -35,6 +36,7 @@ class SessionLifecycleService
     public function __construct(
         private readonly SessionSchedule $schedule,
         private readonly SessionDelayService $delay,
+        private readonly RealtimeNotifier $realtime,
     ) {}
 
     /**
@@ -63,7 +65,13 @@ class SessionLifecycleService
     {
         $now ??= CarbonImmutable::now();
 
-        return DB::transaction(function () use ($session, $now) {
+        // STAFF_SSE_DOCS.md §7.3 — taken before the lock so a genuine start
+        // (never an idempotent replay, which returns early below without
+        // touching Redis at all) can report which appointments' Expected Time
+        // moved once the freshly-frozen delay is applied.
+        $before = $this->realtime->snapshotExpectedTimes((int) $session->id);
+
+        return DB::transaction(function () use ($session, $now, $before) {
             // Locked first, so two simultaneous requests produce one write and
             // the loser observes the winner's value rather than overwriting it.
             $locked = SessionVisit::query()->lockForUpdate()->findOrFail($session->id);
@@ -92,6 +100,13 @@ class SessionLifecycleService
             $locked->actual_started_at = $now;
             $locked->accumulated_delay_seconds = $this->delay->frozenDelaySeconds($plannedStart, $now);
             $locked->save();
+
+            DB::afterCommit(function () use ($locked, $before) {
+                $fresh = $locked->fresh();
+
+                $this->realtime->sessionLifecycleChanged($fresh, 'started');
+                $this->realtime->queueMayHaveShifted($fresh, $before);
+            });
 
             return $locked->fresh();
         });
@@ -168,6 +183,11 @@ class SessionLifecycleService
                 'occurred_at' => now(),
             ]);
 
+            // No queue-shift diff here: a pause never touches accumulated
+            // delay (only resume() does, via accumulateDelay()), so Expected
+            // Time cannot have moved.
+            DB::afterCommit(fn () => $this->realtime->sessionLifecycleChanged($locked->fresh(), 'paused'));
+
             return $locked;
         });
     }
@@ -180,7 +200,12 @@ class SessionLifecycleService
      */
     public function resume(SessionVisit $session): SessionVisit
     {
-        return DB::transaction(function () use ($session) {
+        // Taken before the lock, mirroring start() — resume can add to
+        // accumulated delay below and shift Expected Time for the session's
+        // active appointments (STAFF_SSE_DOCS.md §7.3).
+        $before = $this->realtime->snapshotExpectedTimes((int) $session->id);
+
+        return DB::transaction(function () use ($session, $before) {
             $locked = $this->transition($session, from: ['paused'], to: 'open', action: 'resume');
 
             $openPause = SessionAdjustment::query()
@@ -192,6 +217,8 @@ class SessionLifecycleService
                 ->first();
 
             if ($openPause === null) {
+                DB::afterCommit(fn () => $this->realtime->sessionLifecycleChanged($locked->fresh(), 'resumed'));
+
                 return $locked;
             }
 
@@ -201,10 +228,19 @@ class SessionLifecycleService
             // Spec §14.2: applied at the moment the interruption is recorded as
             // complete, and exactly once. Resolving the row first is what makes
             // that true — a second resume finds no open pause and adds nothing.
-            return $this->accumulateDelay($locked, $this->delay->interruptionSeconds(
+            $resumed = $this->accumulateDelay($locked, $this->delay->interruptionSeconds(
                 CarbonImmutable::parse($openPause->occurred_at),
                 $resumedAt,
             ));
+
+            DB::afterCommit(function () use ($resumed, $before) {
+                $fresh = $resumed->fresh();
+
+                $this->realtime->sessionLifecycleChanged($fresh, 'resumed');
+                $this->realtime->queueMayHaveShifted($fresh, $before);
+            });
+
+            return $resumed;
         });
     }
 
@@ -253,6 +289,11 @@ class SessionLifecycleService
 
             $locked->update(['status' => 'completed']);
 
+            // No queue-shift diff: completion requires zero non-terminal
+            // appointments left in the session (`$pending === 0` above), so
+            // there is nothing left an Expected Time could be published for.
+            DB::afterCommit(fn () => $this->realtime->sessionLifecycleChanged($locked->fresh(), 'completed'));
+
             return true;
         });
     }
@@ -293,6 +334,12 @@ class SessionLifecycleService
                 ]);
 
             $locked->update(['status' => 'cancelled']);
+
+            // One coarse event, not one visit.changed per cancelled
+            // appointment (STAFF_SSE_DOCS.md §7.2): the client is told to
+            // refetch the session's visit list rather than being sent a
+            // potentially large burst of individual events.
+            DB::afterCommit(fn () => $this->realtime->sessionLifecycleChanged($locked->fresh(), 'cancelled'));
 
             return [
                 'session' => $locked->fresh(),
