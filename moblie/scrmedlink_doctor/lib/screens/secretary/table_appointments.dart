@@ -39,7 +39,9 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
   void _openPostponeScreen(PatientAppointment patient) {
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (context) => PostponingAppointmentsScreen(patient: patient)),
+      MaterialPageRoute(
+        builder: (context) => PostponingAppointmentsScreen(appointments: [patient]),
+      ),
     );
   }
 
@@ -74,7 +76,7 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
   }
 
   Future<void> _openDatePicker() async {
-    final options = controller.enabledUpcomingDates;
+    final options = controller.selectableDates;
 
     final selected = await showModalBottomSheet<DateTime>(
       context: context,

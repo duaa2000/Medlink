@@ -9,11 +9,18 @@ import 'notifications_controller.dart';
 /// إمكانية اختيار وقت أيضًا، اختياريًا) أو لوقت آخر فقط (نفس اليوم).
 enum PostponeMode { day, time }
 
-/// يدير حالة شاشة "تأجيل المواعيد" لموعد مريض واحد محدَّد [patient].
+/// يدير حالة شاشة "تأجيل المواعيد" — تُستخدم لحالتين:
+/// - تأجيل فردي: [appointments] تحوي موعدًا واحدًا (من قائمة خيارات مريض).
+/// - تأجيل جماعي: [appointments] تحوي كل مواعيد اليوم الحالي (من زر
+///   "تأجيل المواعيد" بالشاشة الرئيسية).
+///
+/// نفس منطق الحساب يخدم الحالتين دون تفريع خاص، راجع [_shiftedTimesByDelay].
 class PostponingAppointmentController extends GetxController {
-  PostponingAppointmentController({required this.patient});
+  PostponingAppointmentController({required this.appointments});
 
-  final PatientAppointment patient;
+  final List<PatientAppointment> appointments;
+
+  bool get isBulk => appointments.length > 1;
 
   final Rx<PostponeMode> mode = PostponeMode.day.obs;
 
@@ -84,31 +91,78 @@ class PostponingAppointmentController extends GetxController {
     return timeError.value == null;
   }
 
-  /// يُستدعى عند "حفظ". يُعيد true عند النجاح (وعندها يكون قد حدَّث حالة
-  /// الموعد إلى "مؤجل" في [HomeController] وسجَّل إشعارًا)، أو false مع
-  /// رسائل خطأ تحت الحقول المعنية.
+  /// يُستدعى عند "حفظ". يُعيد true عند النجاح (وعندها يكون قد حدَّث تاريخ/
+  /// وقت كل موعد في [appointments] فعليًا عبر [HomeController]، وسجَّل
+  /// إشعارًا)، أو false مع رسائل خطأ تحت الحقول المعنية.
   bool save() {
     if (!_validate()) return false;
 
-    Get.find<HomeController>().postponeAppointment(patient);
-
+    final home = Get.find<HomeController>();
     final notifications = Get.find<NotificationsController>();
 
     if (mode.value == PostponeMode.day) {
       final date = dateOptions[selectedDateIndex.value!];
-      final timeLabel =
-          isTimeOptionalSectionEnabled.value && selectedTimeIndexForDay.value != null
-          ? ' الساعة ${timeOptions[selectedTimeIndexForDay.value!]}'
-          : '';
+
+      Map<PatientAppointment, String>? newTimes;
+      String timeLabel = '';
+      if (isTimeOptionalSectionEnabled.value && selectedTimeIndexForDay.value != null) {
+        final anchorTime = timeOptions[selectedTimeIndexForDay.value!];
+        newTimes = _shiftedTimesByDelay(anchorTime);
+        timeLabel = ' الساعة $anchorTime';
+      }
+
+      home.postponeToDay(appointments: appointments, newDate: date, newTimes: newTimes);
+
+      final target = 'يوم ${ArabicDate.dayName(date)} بتاريخ ${ArabicDate.shortDate(date)}$timeLabel';
       notifications.addCustom(
-        'تم تأجيل موعد ${patient.name} إلى يوم ${ArabicDate.dayName(date)} '
-        'بتاريخ ${ArabicDate.shortDate(date)}$timeLabel.',
+        isBulk
+            ? 'تم تأجيل كل مواعيد اليوم إلى $target.'
+            : 'تم تأجيل موعد ${appointments.first.name} إلى $target.',
       );
     } else {
       final time = timeOptions[selectedTimeIndexOnly.value!];
-      notifications.addCustom('تم تأجيل موعد ${patient.name} لوقت $time.');
+      home.postponeToTime(appointments: appointments, newTime: time);
+
+      notifications.addCustom(
+        isBulk
+            ? 'تم تأجيل كل مواعيد اليوم لوقت $time.'
+            : 'تم تأجيل موعد ${appointments.first.name} لوقت $time.',
+      );
     }
 
     return true;
+  }
+
+  /// يحسب مدة التأخير بين [anchorTime] والوقت الأصلي لأبكر موعد ضمن
+  /// [appointments]، ثم يُطبِّق نفس مقدار الإزاحة على وقت كل موعد فيها —
+  /// فيحافظ على ترتيبها الأصلي وتباعدها النسبي بدل تسويتها كلها على وقت
+  /// واحد. لموعد واحد فقط (تأجيل فردي)، هذا يُكافئ عمليًا تعيين وقته
+  /// الجديد = anchorTime مباشرة.
+  Map<PatientAppointment, String> _shiftedTimesByDelay(String anchorTime) {
+    if (appointments.isEmpty) return {};
+
+    final earliestOriginalMinutes = appointments
+        .map((a) => _parseMinutes(a.time))
+        .reduce((a, b) => a < b ? a : b);
+    final delayMinutes = _parseMinutes(anchorTime) - earliestOriginalMinutes;
+
+    return {
+      for (final appointment in appointments)
+        appointment: _formatMinutes(_parseMinutes(appointment.time) + delayMinutes),
+    };
+  }
+
+  static int _parseMinutes(String hhmm) {
+    if (hhmm.isEmpty) return 0;
+    final parts = hhmm.split(':');
+    return int.parse(parts[0]) * 60 + int.parse(parts[1]);
+  }
+
+  static String _formatMinutes(int minutes) {
+    const minutesPerDay = 24 * 60;
+    final wrapped = ((minutes % minutesPerDay) + minutesPerDay) % minutesPerDay;
+    final hour = wrapped ~/ 60;
+    final minute = wrapped % 60;
+    return '${hour.toString().padLeft(2, '0')}:${minute.toString().padLeft(2, '0')}';
   }
 }

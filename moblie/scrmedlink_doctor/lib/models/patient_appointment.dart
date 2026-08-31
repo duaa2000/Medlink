@@ -15,10 +15,14 @@ class PatientAppointment {
   final String phone;
 
   /// تاريخ الموعد (بلا وقت — يُستخدم للمقارنة بيوم جدول المواعيد المعروض).
-  final DateTime date;
+  /// قابل للتعديل: تأجيل الموعد "ليوم آخر" ينقل الاسم فعليًا لليوم الجديد
+  /// (راجع HomeController.postponeToDay).
+  DateTime date;
 
   /// وقت الموعد كنص جاهز للعرض (مثل "09:30")، أو فارغ إن لم يُحدَّد وقت.
-  final String time;
+  /// قابل للتعديل: تأجيل الموعد "لوقت آخر" يُحدّثه (راجع
+  /// HomeController.postponeToTime/postponeToDay).
+  String time;
 
   AppointmentStatus status;
 }

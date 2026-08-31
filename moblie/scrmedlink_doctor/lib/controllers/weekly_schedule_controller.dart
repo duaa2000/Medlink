@@ -8,15 +8,28 @@ import '../models/day_schedule.dart';
 /// شاشة setting2 فقط؛ رُفع لمستوى Controller مشترك لأن شاشة "جدول
 /// المواعيد" تحتاج معرفة الأيام المفعّلة أيضًا (لقائمة "اختر تاريخ").
 class WeeklyScheduleController extends GetxController {
+  /// كل الأيام معطّلة افتراضيًا عند الوصول لهذه الشاشة أول مرة (الحالة
+  /// الابتدائية للجدول الأسبوعي — لا يوجد يوم مفعّل قبل أن يختار المستخدم).
   final RxList<DaySchedule> days = <DaySchedule>[
-    DaySchedule(weekday: DateTime.saturday, name: 'السبت', isEnabled: true),
-    DaySchedule(weekday: DateTime.sunday, name: 'الأحد', isEnabled: true),
-    DaySchedule(weekday: DateTime.monday, name: 'الاثنين', isEnabled: true),
+    DaySchedule(weekday: DateTime.saturday, name: 'السبت'),
+    DaySchedule(weekday: DateTime.sunday, name: 'الأحد'),
+    DaySchedule(weekday: DateTime.monday, name: 'الاثنين'),
     DaySchedule(weekday: DateTime.tuesday, name: 'الثلاثاء'),
     DaySchedule(weekday: DateTime.wednesday, name: 'الأربعاء'),
     DaySchedule(weekday: DateTime.thursday, name: 'الخميس'),
     DaySchedule(weekday: DateTime.friday, name: 'الجمعة'),
   ].obs;
+
+  /// نسخة من GeneralSettingsController.isDailySettingsEnabled (شاشة
+  /// setting1)، تُمرَّر عند الضغط على "المتابعة" هناك (راجع
+  /// GeneralSettingsScreen._handleContinuePressed) — وليست قراءة حيّة عبر
+  /// الشاشتين. عند التعطيل: "عدد المرضى الكلي" لكل يوم يصبح غير قابل
+  /// للتعديل ويُشتق تلقائيًا من "عدد المرضى المسبق" (راجع
+  /// onAdvancePatientsChanged).
+  final RxBool isDailySettingsEnabled = false.obs;
+
+  void setDailySettingsEnabled(bool value) =>
+      isDailySettingsEnabled.value = value;
 
   bool isDayEnabled(DateTime date) {
     return days.firstWhere((d) => d.weekday == date.weekday).isEnabled;
@@ -27,40 +40,78 @@ class WeeklyScheduleController extends GetxController {
     days.refresh();
   }
 
-  void setRangeTime({
+  void setTime({
     required int dayIndex,
-    required int rangeIndex,
     required bool isFrom,
     required TimeOfDay time,
   }) {
     final day = days[dayIndex];
-    final old = day.ranges[rangeIndex];
-    day.ranges[rangeIndex] = isFrom
+    final old = day.range;
+    day.range = isFrom
         ? TimeRange(from: time, to: old.to)
         : TimeRange(from: old.from, to: time);
     days.refresh();
   }
 
-  void addRange(int dayIndex) {
-    days[dayIndex].ranges.add(
-      const TimeRange(
-        from: TimeOfDay(hour: 9, minute: 0),
-        to: TimeOfDay(hour: 13, minute: 0),
-      ),
-    );
+  void clearPatientsErrors(int dayIndex) {
+    final day = days[dayIndex];
+    if (day.totalPatientsError == null && day.advancePatientsError == null) {
+      return;
+    }
+    day.totalPatientsError = null;
+    day.advancePatientsError = null;
     days.refresh();
   }
 
-  void removeRange(int dayIndex, int rangeIndex) {
-    final ranges = days[dayIndex].ranges;
-    if (ranges.length == 1) {
-      ranges[0] = const TimeRange(
-        from: TimeOfDay(hour: 9, minute: 0),
-        to: TimeOfDay(hour: 13, minute: 0),
+  /// "عدد المرضى المسبق" تغيّر. عندما تكون "الإعدادات اليومية" (setting1)
+  /// معطّلة، "عدد المرضى الكلي" ليس حقلاً مستقلاً — يُطابق نفس القيمة
+  /// المُدخَلة هنا تلقائيًا (راجع تعليق [isDailySettingsEnabled]).
+  void onAdvancePatientsChanged(int dayIndex) {
+    final day = days[dayIndex];
+    if (!isDailySettingsEnabled.value) {
+      day.totalPatientsController.text = day.advancePatientsController.text;
+    }
+    clearPatientsErrors(dayIndex);
+  }
+
+  String? _requiredPositiveNumber(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return 'قيمة مطلوبة';
+    final parsed = int.tryParse(trimmed);
+    if (parsed == null || parsed <= 0) return 'قيمة غير صحيحة';
+    return null;
+  }
+
+  /// يُستدعى عند الضغط على "حفظ البيانات". يتحقق فقط من الأيام المفعّلة
+  /// (عدد المرضى الكلي/المسبق مطلوبان لكل يوم مفعّل)، ويُعيد true فقط إذا
+  /// كانت كل الأيام المفعّلة صحيحة.
+  bool validate() {
+    var isValid = true;
+    for (final day in days) {
+      if (!day.isEnabled) {
+        day.totalPatientsError = null;
+        day.advancePatientsError = null;
+        continue;
+      }
+      day.totalPatientsError = _requiredPositiveNumber(
+        day.totalPatientsController.text,
       );
-    } else {
-      ranges.removeAt(rangeIndex);
+      day.advancePatientsError = _requiredPositiveNumber(
+        day.advancePatientsController.text,
+      );
+      if (day.totalPatientsError != null || day.advancePatientsError != null) {
+        isValid = false;
+      }
     }
     days.refresh();
+    return isValid;
+  }
+
+  @override
+  void onClose() {
+    for (final day in days) {
+      day.dispose();
+    }
+    super.onClose();
   }
 }

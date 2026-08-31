@@ -19,10 +19,15 @@ class TableAppointmentsController extends GetxController {
 
   bool get isViewingToday => viewedDate.value == _dateOnly(DateTime.now());
 
-  /// حسب الطلب: يظهر سهم "اليوم التالي" دائمًا، بينما سهم "اليوم السابق"
-  /// يظهر فقط بعد التحرك للأمام عن اليوم الحالي (لا يمكن الرجوع لما قبل
-  /// اليوم).
-  bool get canGoToPreviousDay => !isViewingToday;
+  /// سهم "اليوم التالي" يظهر دائمًا. سهم "اليوم السابق" يظهر دائمًا أثناء
+  /// التنقّل للأمام (للعودة نحو اليوم الحالي)، وأيضًا من اليوم الحالي نفسه
+  /// إن وُجدت مواعيد سابقة له فعلاً (معاينات سابقة منجزة أو غير منجزة) —
+  /// حتى يمكن مراجعتها، لا حجب أي تاريخ فيه بيانات فعلية.
+  bool get canGoToPreviousDay {
+    if (!isViewingToday) return true;
+    final dayBefore = viewedDate.value.subtract(const Duration(days: 1));
+    return _home.queue.any((a) => !_dateOnly(a.date).isAfter(dayBefore));
+  }
 
   List<PatientAppointment> get appointmentsForViewedDate {
     final matching = _home.queue.where((a) => _dateOnly(a.date) == viewedDate.value);
@@ -54,17 +59,25 @@ class TableAppointmentsController extends GetxController {
     searchQuery.value = value;
   }
 
-  /// الأيام القادمة (بدءًا من اليوم) التي تقع ضمن الجدول الأسبوعي المفعَّل
-  /// فقط — لقائمة "اختر تاريخ".
-  List<DateTime> get enabledUpcomingDates {
-    final result = <DateTime>[];
+  /// لقائمة "اختر تاريخ": اتحاد (أ) الأيام القادمة المفعّلة بالجدول
+  /// الأسبوعي (للحجز المستقبلي، حتى بلا مواعيد فيها بعد) و(ب) كل يوم فيه
+  /// موعد فعليًا — ماضيًا أو مستقبلًا، مفعّلاً بالجدول الأسبوعي أو لا —
+  /// حتى لا يُحجب أي يوم فيه حجوزات فعلية عن هذه القائمة.
+  List<DateTime> get selectableDates {
+    final result = <DateTime>{};
+
     var cursor = _dateOnly(DateTime.now());
     var scanned = 0;
-    while (result.length < 14 && scanned < 60) {
+    while (scanned < 60) {
       if (_schedule.isDayEnabled(cursor)) result.add(cursor);
       cursor = cursor.add(const Duration(days: 1));
       scanned++;
     }
-    return result;
+
+    for (final appointment in _home.queue) {
+      result.add(_dateOnly(appointment.date));
+    }
+
+    return result.toList()..sort();
   }
 }
