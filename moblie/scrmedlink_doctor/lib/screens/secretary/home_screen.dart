@@ -212,7 +212,9 @@ class HomeScreen extends StatelessWidget {
   Widget _buildSummaryLine() {
     return Obx(
       () => Column(
-        crossAxisAlignment: CrossAxisAlignment.end,
+        // start = يمين الشاشة تحت الاتجاه العام RTL (وليس end التي تعني
+        // يسارها) — راجع نفس الإصلاح في setting1.dart.
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             controller.dateLabel,
@@ -267,7 +269,7 @@ class HomeScreen extends StatelessWidget {
         ),
         const SizedBox(width: 10),
         Expanded(
-          child: _buildPrimaryActionButton(
+          child: _buildSecondaryActionButton(
             icon: Icons.person_add_alt_1_rounded,
             label: 'إضافة مريض',
             onTap: () => _openAddPatient(context),
@@ -277,6 +279,9 @@ class HomeScreen extends StatelessWidget {
     );
   }
 
+  /// الأزرار الثلاثة كلها بنفس المظهر: أبيض في الحالة العامة، ويتحول
+  /// لونها أخضر أثناء الضغط عليها فقط (InkWell splash/highlight)، لا
+  /// تمييز دائم لأي منها.
   Widget _buildSecondaryActionButton({
     required IconData icon,
     required String label,
@@ -288,6 +293,8 @@ class HomeScreen extends StatelessWidget {
       elevation: 1,
       child: InkWell(
         borderRadius: BorderRadius.circular(15),
+        splashColor: AppColors.green.withValues(alpha: 0.3),
+        highlightColor: AppColors.green.withValues(alpha: 0.3),
         onTap: onTap,
         child: Container(
           height: 85,
@@ -305,47 +312,6 @@ class HomeScreen extends StatelessWidget {
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
                   color: AppColors.navyBlue,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildPrimaryActionButton({
-    required IconData icon,
-    required String label,
-    required VoidCallback onTap,
-  }) {
-    return Container(
-      height: 85,
-      decoration: BoxDecoration(
-        color: AppColors.dark1Green,
-        borderRadius: BorderRadius.circular(15),
-        boxShadow: const [
-          BoxShadow(color: Color(0x30000000), blurRadius: 3, offset: Offset(0, 2)),
-        ],
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(15),
-          onTap: onTap,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, color: AppColors.white, size: 28),
-              const SizedBox(height: 4),
-              Text(
-                label,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontFamily: 'Tajawal',
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.white,
                 ),
               ),
             ],
