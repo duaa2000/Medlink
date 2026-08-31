@@ -49,20 +49,20 @@ class HomeScreen extends StatelessWidget {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => PostponingAppointmentsScreen(patient: patient),
+        builder: (context) => PostponingAppointmentsScreen(appointments: [patient]),
       ),
     );
   }
 
-  /// جدول المواعيد وتأجيل المواعيد لهما تصاميم جاهزة (screen_secrtary) لكن
-  /// شاشتاهما لم تُبرمَجا بعد في هذا المشروع — نطاق دورة عمل قادمة منفصلة.
-  void _openNotImplementedYet(BuildContext context, String label) {
-    Get.snackbar(
-      label,
-      'هذه الشاشة قيد الإنشاء وستُضاف في دورة قادمة.',
-      snackPosition: SnackPosition.BOTTOM,
-      backgroundColor: AppColors.navyBlue,
-      colorText: AppColors.white,
+  /// زر "تأجيل المواعيد" بالشاشة الرئيسية: يؤجّل كل مواعيد اليوم دفعة
+  /// واحدة (بخلاف تأجيل موعد فرد واحد من قائمة خيارات المريض).
+  void _openBulkPostponeScreen(BuildContext context) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) =>
+            PostponingAppointmentsScreen(appointments: controller.todaysQueue),
+      ),
     );
   }
 
@@ -115,7 +115,9 @@ class HomeScreen extends StatelessWidget {
               _buildHeader(context),
               Expanded(
                 child: Obx(() {
-                  if (controller.queue.isEmpty) {
+                  // فارغة/قائمة يومية بحسب مواعيد اليوم فقط، لا كل المواعيد
+                  // بكل التواريخ (راجع HomeController.todaysQueue).
+                  if (controller.todaysQueue.isEmpty) {
                     return _buildEmptyBody(context);
                   }
                   if (!controller.sessionStarted.value) {
@@ -247,7 +249,6 @@ class HomeScreen extends StatelessWidget {
 
   Widget _buildThreeButtonsRow(BuildContext context) {
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(
           child: _buildSecondaryActionButton(
@@ -261,7 +262,7 @@ class HomeScreen extends StatelessWidget {
           child: _buildSecondaryActionButton(
             icon: Icons.schedule_send_rounded,
             label: 'تأجيل المواعيد',
-            onTap: () => _openNotImplementedYet(context, 'تأجيل المواعيد'),
+            onTap: () => _openBulkPostponeScreen(context),
           ),
         ),
         const SizedBox(width: 10),
@@ -270,30 +271,6 @@ class HomeScreen extends StatelessWidget {
             icon: Icons.person_add_alt_1_rounded,
             label: 'إضافة مريض',
             onTap: () => _openAddPatient(context),
-          ),
-        ),
-      ],
-    );
-  }
-
-  /// صف الزرين (إضافة مريض / تأجيل المواعيد) — يُستخدم بعد بدء الاستقبال.
-  Widget _buildTwoButtonsRow(BuildContext context) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(
-          child: _buildPrimaryActionButton(
-            icon: Icons.person_add_alt_1_rounded,
-            label: 'إضافة مريض',
-            onTap: () => _openAddPatient(context),
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: _buildSecondaryActionButton(
-            icon: Icons.schedule_send_rounded,
-            label: 'تأجيل المواعيد',
-            onTap: () => _openNotImplementedYet(context, 'تأجيل المواعيد'),
           ),
         ),
       ],
@@ -539,7 +516,7 @@ class HomeScreen extends StatelessWidget {
         children: [
           _buildSummaryLine(),
           const SizedBox(height: 20),
-          _buildTwoButtonsRow(context),
+          _buildThreeButtonsRow(context),
           const SizedBox(height: 24),
           if (current != null) ...[
             const Align(
@@ -708,7 +685,7 @@ class HomeScreen extends StatelessWidget {
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
       itemCount: items.length,
-      onReorderItem: controller.reorderRemaining,
+      onReorder: controller.reorderRemaining,
       itemBuilder: (context, index) {
         final patient = items[index];
         return Padding(

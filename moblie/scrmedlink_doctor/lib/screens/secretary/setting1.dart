@@ -3,6 +3,8 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../../controllers/general_settings_controller.dart';
+import '../../controllers/weekly_schedule_controller.dart';
+import '../../widgets/toggle_section_card.dart';
 import 'setting2.dart';
 
 class GeneralSettingsScreen extends StatefulWidget {
@@ -18,7 +20,6 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
   static const Color fieldBackground = Color(0xFFE4F4F5);
   static const Color textColor = Color(0xFF073B4C);
   static const Color secondaryText = Color(0xFF777777);
-  static const Color borderColor = Color(0xFFE4E4E4);
   static const Color errorColor = Color(0xFFD32F2F);
 
   final GeneralSettingsController controller = Get.put(
@@ -52,6 +53,13 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
   void _handleContinuePressed() {
     if (!controller.validate()) return;
 
+    // تمرير حالة مفتاح "الإعدادات اليومية" لشاشة الجدول الأسبوعي — تتحكم
+    // بإمكانية تعديل "عدد المرضى الكلي" هناك يدويًا (راجع
+    // WeeklyScheduleController.isDailySettingsEnabled).
+    Get.find<WeeklyScheduleController>().setDailySettingsEnabled(
+      controller.isDailySettingsEnabled.value,
+    );
+
     Navigator.push(
       context,
       MaterialPageRoute(builder: (context) => const WeeklyScheduleScreen()),
@@ -77,11 +85,9 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
                     children: [
                       _buildSteps(),
                       const SizedBox(height: 28),
-                      _buildDefaultsCard(),
-                      const SizedBox(height: 20),
                       _buildDailySettings(),
                       const SizedBox(height: 20),
-                      _buildPreviousSettings(),
+                      _buildDefaultsCard(),
                       const SizedBox(height: 20),
                       _buildContinueButton(),
                     ],
@@ -193,200 +199,72 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
     );
   }
 
+  /// الحقول الافتراضية الثلاثة (تعليمات/كلفة المعاينة/مدة الموعد) — كل
+  /// حقل بطاقة منفصلة بخلفية فاتحة حسب التصميم الجديد (لم تعد داخل بطاقة
+  /// بيضاء واحدة بحدود مشتركة).
   Widget _buildDefaultsCard() {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(15),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: borderColor),
-      ),
-      child: Column(
-        children: [
-          _buildInstructionsField(),
-          const SizedBox(height: 18),
-          _buildExaminationCostField(),
-          const SizedBox(height: 18),
-          _buildDurationField(),
-        ],
-      ),
-    );
-  }
-
-  /// "إعدادات المواعيد اليومية" — نفس نمط بطاقة "إعدادات المواعيد السابقة"
-  /// (بدون أي مفتاح تفعيل/تعطيل: هذا القسم مطلوب دائمًا حسب التصميم).
-  Widget _buildDailySettings() {
-    return _SectionCard(
-      title: 'إعدادات المواعيد اليومية',
-      child: Column(
-        children: [
-          Obx(
-            () => _buildPatientsField(
-              controller: controller.dailyMaxPatientsController,
-              errorText: controller.dailyMaxPatientsError.value,
-              onChanged: (_) {
-                if (controller.dailyMaxPatientsError.value != null) {
-                  controller.dailyMaxPatientsError.value = null;
-                }
-              },
-            ),
-          ),
-          const SizedBox(height: 14),
-          const Align(
-            alignment: Alignment.centerRight,
-            child: Text(
-              'اختيار فترة قبول المواعيد',
-              textAlign: TextAlign.right,
-              style: TextStyle(
-                fontFamily: 'Tajawal',
-                fontSize: 14,
-                fontWeight: FontWeight.w700,
-                color: secondaryText,
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Obx(
-            () => Row(
-              children: [
-                Expanded(
-                  child: _buildTimeField(
-                    label: 'من الساعة',
-                    value: controller.formatTime(controller.fromTime.value),
-                    icon: Icons.access_time_rounded,
-                    onTap: () => selectTime(isFrom: true),
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: _buildTimeField(
-                    label: 'إلى الساعة',
-                    value: controller.formatTime(controller.toTime.value),
-                    icon: Icons.access_time_rounded,
-                    onTap: () => selectTime(isFrom: false),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPreviousSettings() {
-    return _SectionCard(
-      title: 'إعدادات المواعيد السابقة',
-      child: Obx(
-        () => _buildPatientsField(
-          controller: controller.previousMaxPatientsController,
-          errorText: controller.previousMaxPatientsError.value,
-          onChanged: (_) {
-            if (controller.previousMaxPatientsError.value != null) {
-              controller.previousMaxPatientsError.value = null;
-            }
-          },
-        ),
-      ),
-    );
-  }
-
-  /// "عدد المرضى الممكن حجزها يومياً" — يُدخله المستخدم يدويًا (لا عداد
-  /// +/-، ولا قيمة افتراضية حقيقية: أي رقم بالتصميم المرجعي مثال توضيحي
-  /// فقط). ملاحظة: يُستدعى دائمًا من داخل Obx يقرأ [errorText] فعليًا
-  /// (راجع _buildDailySettings/_buildPreviousSettings)، فلا حاجة لأي Obx
-  /// داخلي هنا.
-  Widget _buildPatientsField({
-    required TextEditingController controller,
-    required String? errorText,
-    required ValueChanged<String> onChanged,
-  }) {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Container(
-          height: 75,
-          padding: const EdgeInsets.symmetric(horizontal: 17, vertical: 10),
-          decoration: BoxDecoration(
-            color: fieldBackground,
-            borderRadius: BorderRadius.circular(14),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x22000000),
-                blurRadius: 1,
-                offset: Offset(0, 1),
-              ),
-            ],
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Row(
-                  textDirection: TextDirection.rtl,
-                  children: [
-                    const Icon(
-                      Icons.people_alt_rounded,
-                      size: 24,
-                      color: primary,
-                    ),
-                    const SizedBox(width: 14),
-                    const Expanded(
-                      child: Text(
-                        'عدد المرضى الممكن حجزها يومياً',
-                        textAlign: TextAlign.right,
-                        style: TextStyle(
-                          fontFamily: 'Tajawal',
-                          fontSize: 16,
-                          fontWeight: FontWeight.w500,
-                          color: textColor,
-                        ),
-                      ),
-                    ),
-                  ],
+        _buildInstructionsField(),
+        const SizedBox(height: 18),
+        _buildExaminationCostField(),
+        const SizedBox(height: 18),
+        _buildDurationField(),
+      ],
+    );
+  }
+
+  /// "إعدادات المواعيد اليومية" — قسم بمفتاح تفعيل/تعطيل حسب التصميم
+  /// الجديد (نفس مكوّن [ToggleSectionCard] المستخدَم في شاشة إضافة مريض).
+  /// المحتوى (فترة قبول المواعيد) يظهر فقط عند التفعيل.
+  Widget _buildDailySettings() {
+    return Obx(
+      () => ToggleSectionCard(
+        title: 'إعدادات المواعيد اليومية',
+        enabled: controller.isDailySettingsEnabled.value,
+        onToggle: controller.toggleDailySettings,
+        child: Column(
+          children: [
+            const Align(
+              alignment: Alignment.centerRight,
+              child: Text(
+                'اختيار فترة قبول المواعيد',
+                textAlign: TextAlign.right,
+                style: TextStyle(
+                  fontFamily: 'Tajawal',
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: secondaryText,
                 ),
-              ),
-              SizedBox(
-                width: 56,
-                child: TextField(
-                  controller: controller,
-                  keyboardType: TextInputType.number,
-                  textDirection: TextDirection.rtl,
-                  textAlign: TextAlign.right,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  onChanged: onChanged,
-                  style: const TextStyle(
-                    fontFamily: 'Tajawal',
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    color: textColor,
-                  ),
-                  decoration: const InputDecoration(
-                    isDense: true,
-                    border: InputBorder.none,
-                    hintText: '٠',
-                    hintTextDirection: TextDirection.rtl,
-                    hintStyle: TextStyle(color: secondaryText),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        if (errorText != null && errorText.isNotEmpty)
-          Padding(
-            padding: const EdgeInsetsDirectional.only(top: 6, start: 4),
-            child: Text(
-              errorText,
-              textAlign: TextAlign.right,
-              style: const TextStyle(
-                color: errorColor,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
               ),
             ),
-          ),
-      ],
+            const SizedBox(height: 12),
+            Obx(
+              () => Row(
+                children: [
+                  Expanded(
+                    child: _buildTimeField(
+                      label: 'من الساعة',
+                      value: controller.formatTime(controller.fromTime.value),
+                      icon: Icons.access_time_rounded,
+                      onTap: () => selectTime(isFrom: true),
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: _buildTimeField(
+                      label: 'إلى الساعة',
+                      value: controller.formatTime(controller.toTime.value),
+                      icon: Icons.access_time_rounded,
+                      onTap: () => selectTime(isFrom: false),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -463,6 +341,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
           ],
         ),
         child: Row(
+          textDirection: TextDirection.ltr,
           children: [
             const Icon(
               Icons.access_time_rounded,
@@ -472,7 +351,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
             const SizedBox(width: 15),
             Expanded(
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   const Text(
@@ -555,6 +434,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
         children: [
           Row(
             mainAxisSize: MainAxisSize.min,
+            textDirection: TextDirection.ltr,
             children: [
               const Icon(Icons.people_alt_rounded, color: primary, size: 23),
               const SizedBox(width: 10),
@@ -624,6 +504,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
               ],
             ),
             child: Row(
+              textDirection: TextDirection.ltr,
               children: [
                 const Icon(
                   Icons.account_balance_wallet_outlined,
@@ -632,7 +513,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
                 ),
                 const Spacer(),
                 Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     const Text(
@@ -727,52 +608,6 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
             fontWeight: FontWeight.w700,
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _SectionCard extends StatelessWidget {
-  final String title;
-  final Widget child;
-
-  const _SectionCard({required this.title, required this.child});
-
-  static const Color borderColor = Color(0xFFE4E4E4);
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: borderColor),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        children: [
-          Container(
-            width: double.infinity,
-            height: 42,
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            alignment: Alignment.centerRight,
-            decoration: const BoxDecoration(
-              color: Color(0xFFF4F4F4),
-              border: Border(bottom: BorderSide(color: borderColor)),
-            ),
-            child: Text(
-              title,
-              style: const TextStyle(
-                fontFamily: 'Tajawal',
-                fontSize: 18,
-                fontWeight: FontWeight.w500,
-                color: Color(0xFF222222),
-              ),
-            ),
-          ),
-          Padding(padding: const EdgeInsets.all(14), child: child),
-        ],
       ),
     );
   }

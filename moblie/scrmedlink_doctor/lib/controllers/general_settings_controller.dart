@@ -10,23 +10,18 @@ class GeneralSettingsController extends GetxController {
   // إعدادات المواعيد اليومية
   // ===========================================================================
 
-  /// عدد المرضى: يُدخله الطبيب/السكرتيرة يدويًا (لا قيمة افتراضية حقيقية —
-  /// أي رقم ظاهر في التصميم هو مثال توضيحي فقط، وليس Default قابلاً للإرسال
-  /// دون تدخّل المستخدم).
-  final TextEditingController dailyMaxPatientsController =
-      TextEditingController();
-  final RxnString dailyMaxPatientsError = RxnString();
+  /// تفعيل/تعطيل قسم "إعدادات المواعيد اليومية" (مفتاح التبديل بجانب
+  /// عنوان القسم في التصميم الجديد). محتوى القسم (فترة قبول المواعيد)
+  /// يظهر فقط عند التفعيل. الحالة الافتراضية معطّلة — وهذا ما يقرأه
+  /// WeeklyScheduleController (setting2) ليقرر إن كان "عدد المرضى الكلي"
+  /// لكل يوم قابلاً للتعديل يدويًا أو مُشتقًا تلقائيًا من "عدد المرضى
+  /// المسبق" (راجع GeneralSettingsScreen._handleContinuePressed).
+  final RxBool isDailySettingsEnabled = false.obs;
 
   final Rx<TimeOfDay> fromTime = const TimeOfDay(hour: 9, minute: 0).obs;
   final Rx<TimeOfDay> toTime = const TimeOfDay(hour: 13, minute: 0).obs;
 
-  // ===========================================================================
-  // إعدادات المواعيد السابقة
-  // ===========================================================================
-
-  final TextEditingController previousMaxPatientsController =
-      TextEditingController();
-  final RxnString previousMaxPatientsError = RxnString();
+  void toggleDailySettings(bool value) => isDailySettingsEnabled.value = value;
 
   // ===========================================================================
   // الإعدادات الافتراضية (تعليمات، كلفة المعاينة، مدة الموعد)
@@ -88,28 +83,16 @@ class GeneralSettingsController extends GetxController {
   /// تحت كل حقل غير صالح، ويُعيد true فقط إذا كانت كل الحقول المطلوبة
   /// صحيحة (باستثناء تعليمات المرضى، دائمًا صالحة لأنها اختيارية).
   bool validate() {
-    dailyMaxPatientsError.value = _requiredPositiveNumber(
-      dailyMaxPatientsController.text,
-      'عدد المرضى مطلوب',
-    );
-    previousMaxPatientsError.value = _requiredPositiveNumber(
-      previousMaxPatientsController.text,
-      'عدد المرضى مطلوب',
-    );
     examinationCostError.value = _requiredPositiveNumber(
       examinationCostController.text,
       'كلفة المعاينة مطلوبة',
     );
 
-    return dailyMaxPatientsError.value == null &&
-        previousMaxPatientsError.value == null &&
-        examinationCostError.value == null;
+    return examinationCostError.value == null;
   }
 
   @override
   void onClose() {
-    dailyMaxPatientsController.dispose();
-    previousMaxPatientsController.dispose();
     instructionsController.dispose();
     examinationCostController.dispose();
     super.onClose();

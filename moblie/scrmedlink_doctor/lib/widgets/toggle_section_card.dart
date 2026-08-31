@@ -66,7 +66,7 @@ class ToggleSectionCard extends StatelessWidget {
                 if (showSwitch)
                   Switch(
                     value: enabled,
-                    activeThumbColor: AppColors.white,
+                    thumbColor: const WidgetStatePropertyAll(AppColors.white),
                     activeTrackColor: AppColors.green,
                     onChanged: onToggle,
                   ),

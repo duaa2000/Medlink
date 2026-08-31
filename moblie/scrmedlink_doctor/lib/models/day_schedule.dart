@@ -8,24 +8,43 @@ class TimeRange {
 }
 
 /// جدول يوم واحد من أيام الأسبوع (مطابق لِـ setting2 — الجدول الأسبوعي).
+/// كل يوم مفعّل له فترة زمنية واحدة ثابتة (لا تعدد فترات)، وعدد مرضى
+/// كلي/مسبق خاصّين به (حسب التصميم الجديد — راجع screen_secrtary/setting2.jpg).
 class DaySchedule {
   DaySchedule({
     required this.weekday,
     required this.name,
     this.isEnabled = false,
-    List<TimeRange>? ranges,
-  }) : ranges =
-           ranges ??
-           [
-             const TimeRange(
-               from: TimeOfDay(hour: 9, minute: 0),
-               to: TimeOfDay(hour: 13, minute: 0),
-             ),
-           ];
+    TimeRange? range,
+    int totalPatients = 20,
+    int advancePatients = 20,
+  }) : range =
+           range ??
+           const TimeRange(
+             from: TimeOfDay(hour: 9, minute: 0),
+             to: TimeOfDay(hour: 13, minute: 0),
+           ),
+       totalPatientsController = TextEditingController(text: '$totalPatients'),
+       advancePatientsController = TextEditingController(
+         text: '$advancePatients',
+       );
 
   /// حسب اصطلاح DateTime.weekday في Dart: 1=الاثنين ... 7=الأحد.
   final int weekday;
   final String name;
   bool isEnabled;
-  final List<TimeRange> ranges;
+  TimeRange range;
+
+  /// "عدد المرضى الكلي" — مطلوب لكل يوم مفعّل.
+  final TextEditingController totalPatientsController;
+  String? totalPatientsError;
+
+  /// "عدد المرضى المسبق" — مطلوب لكل يوم مفعّل.
+  final TextEditingController advancePatientsController;
+  String? advancePatientsError;
+
+  void dispose() {
+    totalPatientsController.dispose();
+    advancePatientsController.dispose();
+  }
 }

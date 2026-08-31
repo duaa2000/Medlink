@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../../controllers/weekly_schedule_controller.dart';
@@ -11,6 +12,7 @@ class WeeklyScheduleScreen extends StatelessWidget {
   static const Color background = Color(0xFFEFFFFF);
   static const Color fieldBackground = Color(0xFFE4F4F5);
   static const Color borderColor = Color(0xFFE4E4E4);
+  static const Color errorColor = Color(0xFFD32F2F);
 
   WeeklyScheduleController get controller => Get.find<WeeklyScheduleController>();
 
@@ -24,10 +26,9 @@ class WeeklyScheduleScreen extends StatelessWidget {
   Future<void> _selectTime(
     BuildContext context, {
     required int dayIndex,
-    required int rangeIndex,
     required bool from,
   }) async {
-    final range = controller.days[dayIndex].ranges[rangeIndex];
+    final range = controller.days[dayIndex].range;
     final initial = from ? range.from : range.to;
 
     final selected = await showTimePicker(
@@ -40,12 +41,7 @@ class WeeklyScheduleScreen extends StatelessWidget {
 
     if (selected == null) return;
 
-    controller.setRangeTime(
-      dayIndex: dayIndex,
-      rangeIndex: rangeIndex,
-      isFrom: from,
-      time: selected,
-    );
+    controller.setTime(dayIndex: dayIndex, isFrom: from, time: selected);
   }
 
   @override
@@ -100,29 +96,26 @@ class WeeklyScheduleScreen extends StatelessWidget {
         ),
       ),
       child: Padding(
-        padding: const EdgeInsets.only(top: 8),
-        child: Stack(
+        // نفس بنية هيدر setting1 (Row + Spacer)، بدل Stack، حتى يبقى شكل
+        // العنوانين متناسقًا بين الشاشتين.
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Row(
           children: [
-            const Align(
-              alignment: Alignment.center,
-              child: Text(
-                'الإعدادات العامة',
-                textDirection: TextDirection.rtl,
-                style: TextStyle(
-                  fontFamily: 'Tajawal',
-                  fontSize: 28,
-                  fontWeight: FontWeight.w800,
-                  color: Colors.white,
-                  height: 1.1,
-                ),
+            const Text(
+              'الإعدادات العامة',
+              textDirection: TextDirection.rtl,
+              style: TextStyle(
+                fontFamily: 'Tajawal',
+                fontSize: 28,
+                fontWeight: FontWeight.w800,
+                color: Colors.white,
+                height: 1.1,
               ),
             ),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: IconButton(
-                onPressed: () => Navigator.pop(context),
-                icon: const Icon(Icons.arrow_back_rounded, color: Colors.white, size: 28),
-              ),
+            const Spacer(),
+            IconButton(
+              onPressed: () => Navigator.pop(context),
+              icon: const Icon(Icons.arrow_back_rounded, color: Colors.white, size: 28),
             ),
           ],
         ),
@@ -216,7 +209,7 @@ class WeeklyScheduleScreen extends StatelessWidget {
                 Switch(
                   value: day.isEnabled,
                   onChanged: (value) => controller.setDayEnabled(dayIndex, value),
-                  activeThumbColor: Colors.white,
+                  thumbColor: const WidgetStatePropertyAll(Colors.white),
                   activeTrackColor: const Color(0xFF14788B),
                   inactiveThumbColor: const Color(0xFFE6EAEA),
                   inactiveTrackColor: const Color(0xFFBEC9CF),
@@ -230,112 +223,87 @@ class WeeklyScheduleScreen extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
               child: Column(
                 children: [
-                  ...List.generate(day.ranges.length, (rangeIndex) {
-                    final range = day.ranges[rangeIndex];
-                    return Padding(
-                      padding: EdgeInsets.only(
-                        bottom: rangeIndex == day.ranges.length - 1 ? 12 : 16,
-                      ),
-                      child: Column(
-                        children: [
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: InkWell(
-                              onTap: () => controller.removeRange(dayIndex, rangeIndex),
-                              borderRadius: BorderRadius.circular(6),
-                              child: const Padding(
-                                padding: EdgeInsets.all(2),
-                                child: Icon(
-                                  Icons.delete_outline_rounded,
-                                  color: Color(0xFFFF1A1A),
-                                  size: 24,
-                                ),
-                              ),
-                            ),
+                  Row(
+                    children: const [
+                      Expanded(
+                        child: Text(
+                          'من الساعة',
+                          textDirection: TextDirection.rtl,
+                          textAlign: TextAlign.right,
+                          style: TextStyle(
+                            fontFamily: 'Tajawal',
+                            fontSize: 16,
+                            color: Color(0xFF7B7B7B),
                           ),
-                          Row(
-                            children: const [
-                              Expanded(
-                                child: Text(
-                                  'من الساعة',
-                                  textDirection: TextDirection.rtl,
-                                  textAlign: TextAlign.right,
-                                  style: TextStyle(
-                                    fontFamily: 'Tajawal',
-                                    fontSize: 16,
-                                    color: Color(0xFF7B7B7B),
-                                  ),
-                                ),
-                              ),
-                              SizedBox(width: 14),
-                              Expanded(
-                                child: Text(
-                                  'إلى الساعة',
-                                  textDirection: TextDirection.rtl,
-                                  textAlign: TextAlign.right,
-                                  style: TextStyle(
-                                    fontFamily: 'Tajawal',
-                                    fontSize: 16,
-                                    color: Color(0xFF7B7B7B),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _buildTimePill(
-                                  value: _formatTime(range.from),
-                                  onTap: () => _selectTime(
-                                    context,
-                                    dayIndex: dayIndex,
-                                    rangeIndex: rangeIndex,
-                                    from: true,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 14),
-                              Expanded(
-                                child: _buildTimePill(
-                                  value: _formatTime(range.to),
-                                  onTap: () => _selectTime(
-                                    context,
-                                    dayIndex: dayIndex,
-                                    rangeIndex: rangeIndex,
-                                    from: false,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    );
-                  }),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 57,
-                    child: ElevatedButton(
-                      onPressed: () => controller.addRange(dayIndex),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: primary,
-                        foregroundColor: Colors.white,
-                        elevation: 2,
-                        shadowColor: Colors.black26,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                      ),
-                      child: const Text(
-                        '+ إضافة فترة زمنية أخرى',
-                        textDirection: TextDirection.rtl,
-                        style: TextStyle(
-                          fontFamily: 'Tajawal',
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
                         ),
                       ),
-                    ),
+                      SizedBox(width: 14),
+                      Expanded(
+                        child: Text(
+                          'إلى الساعة',
+                          textDirection: TextDirection.rtl,
+                          textAlign: TextAlign.right,
+                          style: TextStyle(
+                            fontFamily: 'Tajawal',
+                            fontSize: 16,
+                            color: Color(0xFF7B7B7B),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _buildTimePill(
+                          value: _formatTime(day.range.from),
+                          onTap: () => _selectTime(
+                            context,
+                            dayIndex: dayIndex,
+                            from: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: _buildTimePill(
+                          value: _formatTime(day.range.to),
+                          onTap: () => _selectTime(
+                            context,
+                            dayIndex: dayIndex,
+                            from: false,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: _buildPatientsField(
+                          label: 'عدد المرضى الكلي',
+                          controller: day.totalPatientsController,
+                          errorText: day.totalPatientsError,
+                          // معطّل ومُشتق تلقائيًا من "عدد المرضى المسبق" ما
+                          // دامت "الإعدادات اليومية" (setting1) معطّلة.
+                          readOnly: !controller.isDailySettingsEnabled.value,
+                          onChanged: (_) => controller.clearPatientsErrors(dayIndex),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: _buildPatientsField(
+                          label: 'عدد المرضى المسبق',
+                          controller: day.advancePatientsController,
+                          errorText: day.advancePatientsError,
+                          onChanged: (_) =>
+                              controller.onAdvancePatientsChanged(dayIndex),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -379,12 +347,118 @@ class WeeklyScheduleScreen extends StatelessWidget {
     );
   }
 
+  /// "عدد المرضى الكلي/المسبق" — رقم يُدخله المستخدم يدويًا لكل يوم مفعّل
+  /// (راجع WeeklyScheduleController.validate). ارتفاع ثابت وسطر واحد
+  /// للعنوان (بلا التفاف) حتى يتساوى الإطاران دائمًا بغضّ النظر عن طول
+  /// النص ("عدد المرضى الكلي" أقصر من "عدد المرضى المسبق").
+  Widget _buildPatientsField({
+    required String label,
+    required TextEditingController controller,
+    required String? errorText,
+    required ValueChanged<String> onChanged,
+    bool readOnly = false,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          height: 68,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: readOnly ? const Color(0xFFEDEDED) : fieldBackground,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: readOnly ? borderColor : const Color(0xFFBFDDE0),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Center(
+                child: Row(
+                  textDirection: TextDirection.ltr,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.people_alt_rounded,
+                      size: 15,
+                      color: readOnly ? const Color(0xFF9A9A9A) : primary,
+                    ),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        label,
+                        textDirection: TextDirection.rtl,
+                        textAlign: TextAlign.right,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: 'Tajawal',
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                          color: readOnly
+                              ? const Color(0xFF9A9A9A)
+                              : const Color(0xFF073B4C),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 2),
+              TextField(
+                controller: controller,
+                readOnly: readOnly,
+                keyboardType: TextInputType.number,
+                textDirection: TextDirection.rtl,
+                textAlign: TextAlign.center,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                onChanged: onChanged,
+                style: TextStyle(
+                  fontFamily: 'Tajawal',
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: readOnly
+                      ? const Color(0xFF9A9A9A)
+                      : const Color(0xFF073B4C),
+                ),
+                decoration: const InputDecoration(
+                  isDense: true,
+                  border: InputBorder.none,
+                  contentPadding: EdgeInsets.zero,
+                  hintText: '٠',
+                  hintTextDirection: TextDirection.rtl,
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (errorText != null && errorText.isNotEmpty)
+          Padding(
+            padding: const EdgeInsetsDirectional.only(top: 4, start: 4),
+            child: Text(
+              errorText,
+              textAlign: TextAlign.right,
+              style: const TextStyle(
+                color: errorColor,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _buildSaveButton(BuildContext context) {
     return SizedBox(
       width: double.infinity,
       height: 57,
       child: ElevatedButton(
         onPressed: () {
+          if (!controller.validate()) return;
+
           Navigator.pushAndRemoveUntil(
             context,
             MaterialPageRoute(builder: (context) => const HomeScreen()),

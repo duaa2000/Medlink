@@ -10,14 +10,15 @@ import '../../widgets/time_pill_grid.dart';
 import '../../widgets/toggle_section_card.dart';
 import 'setting1.dart';
 
-/// شاشة "تأجيل المواعيد" لموعد مريض واحد محدَّد. تبويبان أعلى الشاشة:
-/// "ليوم آخر" (screen_secrtary/Postponing_appointments.png) و"لوقت آخر"
-/// (screen_secrtary/Postponing_appointments22.png) — نفس الشاشة تتبدّل
-/// محتواها بينهما، وليستا شاشتين منفصلتين بالتنقّل.
+/// شاشة "تأجيل المواعيد" — لموعد مريض واحد (من قائمة خياراته)، أو لكل
+/// مواعيد اليوم دفعة واحدة (من زر "تأجيل المواعيد" بالشاشة الرئيسية).
+/// تبويبان أعلى الشاشة: "ليوم آخر" (screen_secrtary/Postponing_appointments.png)
+/// و"لوقت آخر" (screen_secrtary/Postponing_appointments22.png) — نفس
+/// الشاشة تتبدّل محتواها بينهما، وليستا شاشتين منفصلتين بالتنقّل.
 class PostponingAppointmentsScreen extends StatefulWidget {
-  const PostponingAppointmentsScreen({super.key, required this.patient});
+  const PostponingAppointmentsScreen({super.key, required this.appointments});
 
-  final PatientAppointment patient;
+  final List<PatientAppointment> appointments;
 
   @override
   State<PostponingAppointmentsScreen> createState() =>
@@ -27,7 +28,7 @@ class PostponingAppointmentsScreen extends StatefulWidget {
 class _PostponingAppointmentsScreenState
     extends State<PostponingAppointmentsScreen> {
   late final PostponingAppointmentController controller = Get.put(
-    PostponingAppointmentController(patient: widget.patient),
+    PostponingAppointmentController(appointments: widget.appointments),
   );
 
   @override
