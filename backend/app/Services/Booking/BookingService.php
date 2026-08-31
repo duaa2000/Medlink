@@ -4,6 +4,7 @@ namespace App\Services\Booking;
 
 use App\Enums\BookingChannel;
 use App\Enums\ChannelRefusal;
+use App\Events\CapacityThresholdReached;
 use App\Exceptions\Booking\BookingRefusedException;
 use App\Exceptions\Booking\DuplicateAttendeeException;
 use App\Exceptions\Booking\OverCapacityConfirmationRequiredException;
@@ -123,7 +124,7 @@ class BookingService
 
             // PATIENT_SSE_DOCS.md §7.1, STAFF_SSE_DOCS.md §7.1 — only after
             // this transaction actually commits.
-            DB::afterCommit(function () use ($visit, $request, $session, $before) {
+            DB::afterCommit(function () use ($visit, $request, $session, $before, $assessment) {
                 $actor = $request->isStaffBooking()
                     ? ['type' => 'staff', 'id' => (int) $request->bookedByStaff->id]
                     : ['type' => 'patient', 'id' => (int) $request->patient->id];
@@ -132,6 +133,15 @@ class BookingService
 
                 $this->realtime->visitChanged($fresh, 'booked', $actor);
                 $this->realtime->queueMayHaveShifted($session, $before, excludeVisitId: $fresh->id);
+
+                // §18 / NOTIFICATION_SYSTEM_PLAN.md §2.2 S4 — staff are told
+                // once the session is full, and again for each booking beyond
+                // it. Reported, never enforced: the booking above has already
+                // been decided and committed, and this changes nothing about
+                // it.
+                if ($assessment->resultingActive >= $assessment->maxPatients) {
+                    event(new CapacityThresholdReached($session, $assessment));
+                }
             });
 
             return $visit;

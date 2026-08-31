@@ -324,6 +324,21 @@ class SessionLifecycleService
                 'occurred_at' => now(),
             ]);
 
+            // Read before the update, because after it these rows are
+            // indistinguishable from appointments the patients had cancelled
+            // themselves — and the urgent notice owes an answer to exactly the
+            // people whose day this just ended (NOTIFICATION_SYSTEM_PLAN.md §2.3).
+            $strandedPatientIds = $locked->visits()
+                ->whereIn('status', VisitStatus::nonTerminal())
+                ->with('clinicPatient')
+                ->get()
+                ->map(fn ($visit) => $visit->clinicPatient?->patient_id)
+                ->filter()
+                ->map(fn ($id) => (int) $id)
+                ->unique()
+                ->values()
+                ->all();
+
             // Cancellation is a status change, never a delete: each row keeps its
             // queue number so nobody is renumbered (Spec §11).
             $cancelled = $locked->visits()
@@ -339,7 +354,11 @@ class SessionLifecycleService
             // appointment (STAFF_SSE_DOCS.md §7.2): the client is told to
             // refetch the session's visit list rather than being sent a
             // potentially large burst of individual events.
-            DB::afterCommit(fn () => $this->realtime->sessionLifecycleChanged($locked->fresh(), 'cancelled'));
+            DB::afterCommit(fn () => $this->realtime->sessionLifecycleChanged(
+                $locked->fresh(),
+                'cancelled',
+                $strandedPatientIds,
+            ));
 
             return [
                 'session' => $locked->fresh(),

@@ -58,6 +58,42 @@ services:
     networks:
       - medlink_network
 
+  # عامل الطابور (Queue Worker) — يعالج المهام المؤجَّلة، بما فيها إرسال إشعارات FCM.
+  # بدون هذه الخدمة تتراكم المهام في Redis ولا تُعالَج أبداً.
+  queue-worker:
+    build:
+      context: ./docker/php
+      dockerfile: Dockerfile
+    container_name: medlink_queue_worker
+    restart: unless-stopped
+    working_dir: /var/www
+    command: php artisan queue:work redis --sleep=3 --tries=3 --max-time=3600
+    volumes:
+      - ./backend:/var/www
+    networks:
+      - medlink_network
+    depends_on:
+      - mysql
+      - redis
+
+  # المُجدوِل (Scheduler) — يشغّل Schedule::command المسجّلة في routes/console.php
+  # كل دقيقة (تذكيرات المواعيد، فحص الجلسات غير المبدوءة، أرشفة الإشعارات القديمة...).
+  scheduler:
+    build:
+      context: ./docker/php
+      dockerfile: Dockerfile
+    container_name: medlink_scheduler
+    restart: unless-stopped
+    working_dir: /var/www
+    command: php artisan schedule:work
+    volumes:
+      - ./backend:/var/www
+    networks:
+      - medlink_network
+    depends_on:
+      - mysql
+      - redis
+
 
 networks:
   medlink_network:

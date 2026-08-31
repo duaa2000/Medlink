@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\V1\Staff\ClinicPatientController;
 use App\Http\Controllers\Api\V1\Staff\ClinicSettingsController;
+use App\Http\Controllers\Api\V1\Staff\DeviceTokenController;
 use App\Http\Controllers\Api\V1\Staff\RealtimeTicketController;
 use App\Http\Controllers\Api\V1\Staff\ScheduleTemplateController;
 use App\Http\Controllers\Api\V1\Staff\SessionController;
@@ -95,6 +96,12 @@ Route::get('/patients', [ClinicPatientController::class, 'index'])->name('patien
 Route::get('/patients/{clinicPatient}', [ClinicPatientController::class, 'show'])
     ->whereNumber('clinicPatient')
     ->name('patients.show');
+
+// NOTIFICATION_SYSTEM_PLAN.md §3.5 — registers this staff member's FCM device
+// token. Upsert keyed on the token, so no idempotency key is needed.
+Route::post('/device-tokens', [DeviceTokenController::class, 'store'])
+    ->middleware('throttle:api-write')
+    ->name('device-tokens.store');
 
 // STAFF_SSE_DOCS.md §5.1 — mints the single-use ticket the stream endpoint
 // (routes/api/v1/staff-events.php) accepts in place of a bearer token.

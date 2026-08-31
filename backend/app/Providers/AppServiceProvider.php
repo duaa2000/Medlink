@@ -2,14 +2,23 @@
 
 namespace App\Providers;
 
+use App\Events\CapacityThresholdReached;
 use App\Events\SessionLifecycleChanged;
 use App\Events\SessionQueueRecalculated;
 use App\Events\VisitChanged;
+use App\Listeners\Notifications\SendBookingConfirmation;
+use App\Listeners\Notifications\SendCancellationNotice;
+use App\Listeners\Notifications\SendCapacityAlert;
+use App\Listeners\Notifications\SendDelayNotice;
+use App\Listeners\Notifications\SendEmergencyNotice;
 use App\Listeners\Realtime\PublishSessionLifecycleChanged;
 use App\Listeners\Realtime\PublishSessionQueueRecalculated;
 use App\Listeners\Realtime\PublishVisitChanged;
+use App\Models\ClinicStaff;
+use App\Models\Patient;
 use App\Services\Scheduling\ExpectedTimeResolver;
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\RateLimiter;
@@ -36,6 +45,46 @@ class AppServiceProvider extends ServiceProvider
     {
         $this->configureRateLimiting();
         $this->configureRealtimeListeners();
+        $this->configureNotificationListeners();
+        $this->configureMorphMap();
+    }
+
+    /**
+     * NOTIFICATION_SYSTEM_PLAN.md §3.3 — push notifications ride the same
+     * domain events the SSE listeners already use, registered explicitly here
+     * in the same style.
+     *
+     * Deliberately additional to configureRealtimeListeners() rather than folded
+     * into it: the two subscribe to the same events for unrelated reasons, and
+     * one failing must not be able to take the other's delivery with it.
+     */
+    private function configureNotificationListeners(): void
+    {
+        Event::listen(VisitChanged::class, SendBookingConfirmation::class);
+        Event::listen(VisitChanged::class, SendCancellationNotice::class);
+
+        // P5 watches both events that can move a session's delay accumulator.
+        Event::listen(SessionLifecycleChanged::class, SendDelayNotice::class);
+        Event::listen(SessionQueueRecalculated::class, SendDelayNotice::class);
+
+        Event::listen(SessionLifecycleChanged::class, SendEmergencyNotice::class);
+        Event::listen(CapacityThresholdReached::class, SendCapacityAlert::class);
+    }
+
+    /**
+     * Stable aliases for the polymorphic `device_tokens.owner_type`
+     * (NOTIFICATION_SYSTEM_PLAN.md §3.5).
+     *
+     * morphMap rather than enforceMorphMap: it fixes the two types this feature
+     * stores without forbidding an unmapped polymorphic relation elsewhere in
+     * the app, which enforcing would turn into a runtime error far from here.
+     */
+    private function configureMorphMap(): void
+    {
+        Relation::morphMap([
+            'patient' => Patient::class,
+            'clinic_staff' => ClinicStaff::class,
+        ]);
     }
 
     /**

@@ -30,9 +30,18 @@ class RealtimeNotifier
         event(new VisitChanged($visit, $changeType, $actor, $this->currentExpectedTime($visit)));
     }
 
-    public function sessionLifecycleChanged(SessionVisit $session, string $transition): void
-    {
-        event(new SessionLifecycleChanged($session, $transition));
+    /**
+     * @param  list<int>  $affectedPatientIds  Patients still holding a live
+     *                                         appointment at the moment of the transition. Supplied only by callers
+     *                                         that end those appointments themselves, since the rows cannot say so
+     *                                         afterwards — see SessionLifecycleChanged.
+     */
+    public function sessionLifecycleChanged(
+        SessionVisit $session,
+        string $transition,
+        array $affectedPatientIds = [],
+    ): void {
+        event(new SessionLifecycleChanged($session, $transition, $affectedPatientIds));
     }
 
     /**

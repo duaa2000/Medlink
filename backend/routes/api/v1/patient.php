@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\V1\Patient\AvailabilityController;
+use App\Http\Controllers\Api\V1\Patient\DeviceTokenController;
 use App\Http\Controllers\Api\V1\Patient\ProfileController;
 use App\Http\Controllers\Api\V1\Patient\RealtimeTicketController;
 use App\Http\Controllers\Api\V1\Patient\VisitController;
@@ -37,6 +38,13 @@ Route::post('/visits/{visit}/cancel', [VisitController::class, 'cancel'])
 Route::post('/visits', [VisitController::class, 'store'])
     ->middleware(['throttle:api-write', 'idempotent'])
     ->name('visits.store');
+
+// NOTIFICATION_SYSTEM_PLAN.md §3.5 — registers this patient's FCM device
+// token. No `idempotent` middleware: the write is an upsert keyed on the token
+// itself, so a retry is already indistinguishable from the original (§3.5).
+Route::post('/device-tokens', [DeviceTokenController::class, 'store'])
+    ->middleware('throttle:api-write')
+    ->name('device-tokens.store');
 
 // PATIENT_SSE_DOCS.md §5.1 — mints the single-use ticket the stream endpoint
 // (routes/api/v1/patient-events.php) accepts in place of a bearer token.

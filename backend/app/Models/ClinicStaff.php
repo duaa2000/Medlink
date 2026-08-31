@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Laravel\Sanctum\HasApiTokens;
@@ -45,5 +46,13 @@ class ClinicStaff extends Authenticatable
     public function bookedVisits(): HasMany
     {
         return $this->hasMany(Visit::class, 'booked_by_staff_id');
+    }
+
+    /**
+     * Registered FCM devices (NOTIFICATION_SYSTEM_PLAN.md §3.5).
+     */
+    public function deviceTokens(): MorphMany
+    {
+        return $this->morphMany(DeviceToken::class, 'owner');
     }
 }

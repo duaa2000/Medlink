@@ -1,0 +1,91 @@
+<?php
+
+namespace App\Enums;
+
+/**
+ * NOTIFICATION_SYSTEM_PLAN.md §2 — one case per catalogue entry, and the key
+ * under which config/notifications.php states that entry's channels (§3.1).
+ *
+ * Distinct from NotificationPurpose, which is what the `notifications.purpose`
+ * column stores. The two are deliberately not the same enum: `purpose` predates
+ * this feature and several of its values already cover more than one catalogue
+ * entry, so collapsing them would either rename existing column values or
+ * duplicate them. purpose() below is the only place that mapping is stated.
+ *
+ * P9 (postponement) has no case here: it is deferred indefinitely (§7.1), and
+ * a case with no trigger would be an invitation to build one.
+ */
+enum NotificationType: string
+{
+    // Patient-facing (§2.1).
+    case BookingConfirmation = 'booking_confirmation';
+    case AppointmentReminder = 'appointment_reminder';
+    case AppointmentReminder24h = 'appointment_reminder_24h';
+    case DelayNotice = 'delay_notice';
+    case EmergencyNotice = 'emergency_notice';
+    case Cancellation = 'cancellation';
+
+    // Staff-facing (§2.2).
+    case StaffConsultationOpen = 'staff_consultation_open';
+    case StaffSessionNotStarted = 'staff_session_not_started';
+    case StaffPatientCancelled = 'staff_patient_cancelled';
+    case StaffCapacityReached = 'staff_capacity_reached';
+
+    /**
+     * The `notifications.purpose` value a row of this type is stored under.
+     *
+     * Five types reuse a value the column already had; five needed a new one
+     * (see the migration's note). AppointmentReminder24h → `confirmation_24h`
+     * is the mapping §2.1 P4 calls for by name.
+     */
+    public function purpose(): NotificationPurpose
+    {
+        return match ($this) {
+            self::BookingConfirmation => NotificationPurpose::BookingConfirmation,
+            self::AppointmentReminder => NotificationPurpose::Reminder,
+            self::AppointmentReminder24h => NotificationPurpose::Confirmation24h,
+            self::DelayNotice => NotificationPurpose::QueueUpdate,
+            self::EmergencyNotice => NotificationPurpose::EmergencyNotice,
+            self::Cancellation => NotificationPurpose::Cancellation,
+            self::StaffConsultationOpen => NotificationPurpose::StaffConsultationOpen,
+            self::StaffSessionNotStarted => NotificationPurpose::StaffSessionNotStarted,
+            self::StaffPatientCancelled => NotificationPurpose::StaffPatientCancelled,
+            self::StaffCapacityReached => NotificationPurpose::StaffCapacityReached,
+        };
+    }
+
+    /**
+     * The channels this type is delivered on, from config (§3.1).
+     *
+     * Reading config here rather than in each Notification's via() is what
+     * makes "which channel(s) for this type" a configuration decision:
+     * switching a type to SMS later touches config/notifications.php and
+     * nothing else.
+     *
+     * @return list<NotificationChannel>
+     */
+    public function channels(): array
+    {
+        /** @var list<string> $configured */
+        $configured = config('notifications.channels.'.$this->value, []);
+
+        return array_values(array_filter(
+            array_map(NotificationChannel::tryFrom(...), $configured),
+        ));
+    }
+
+    /**
+     * Whether the recipient is a ClinicStaff member rather than a Patient.
+     * Decides which of the two recipient columns a row of this type fills.
+     */
+    public function isStaffFacing(): bool
+    {
+        return match ($this) {
+            self::StaffConsultationOpen,
+            self::StaffSessionNotStarted,
+            self::StaffPatientCancelled,
+            self::StaffCapacityReached => true,
+            default => false,
+        };
+    }
+}
