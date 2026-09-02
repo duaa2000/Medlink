@@ -23,3 +23,6 @@ backend/yarn-error.log
 backend/.idea
 backend/.vscode
 backend/.DS_Store
+# ملفات إنتاج حقيقية — لا تُرفع أبداً (القوالب .example فقط تُتابَع بـ git)
+deploy/env.production
+deploy/.env

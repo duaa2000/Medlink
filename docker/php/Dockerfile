@@ -1,7 +1,32 @@
-FROM php:8.3-fpm
+# ============================================================
+# صورة مُصدَّرة (versioned) تحوي كود التطبيق داخلها.
+# تُبنى وتُوسم برقم Commit عبر deploy/build-and-tag.sh — لا تُشغَّل
+# بـ `build:` مباشرة في compose الإنتاج (راجع deploy/README.md).
+# ============================================================
 
-# أدوات النظام
-RUN apt-get update && apt-get install -y \
+# ---------- المرحلة 1: حزم Composer ----------
+FROM composer:2 AS vendor
+WORKDIR /app
+COPY backend/composer.json backend/composer.lock ./
+RUN composer install \
+    --no-dev \
+    --no-scripts \
+    --no-interaction \
+    --prefer-dist \
+    --no-autoloader
+
+# ---------- المرحلة 2: أصول الواجهة (Filament: Tailwind + Alpine عبر Vite) ----------
+FROM node:20-alpine AS assets
+WORKDIR /app
+COPY backend/package.json backend/package-lock.json ./
+RUN npm ci
+COPY backend/ ./
+RUN npm run build
+
+# ---------- المرحلة 3: صورة التشغيل (php-fpm) ----------
+FROM php:8.3-fpm AS app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     curl \
     unzip \
@@ -14,15 +39,8 @@ RUN apt-get update && apt-get install -y \
     libicu-dev \
     libonig-dev \
     libcurl4-openssl-dev \
-    gnupg \
-    ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# تثبيت Node.js (مطلوب لبناء أصول Filament: Tailwind, Alpine.js)
-RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
-    && apt-get install -y nodejs
-
-# إضافات PHP الأساسية
 RUN docker-php-ext-install \
     pdo \
     pdo_mysql \
@@ -33,17 +51,25 @@ RUN docker-php-ext-install \
     gd \
     curl \
     intl \
-    opcache
+    opcache \
+    && pecl install redis && docker-php-ext-enable redis
 
-# Redis (عبر PECL)
-RUN pecl install redis && docker-php-ext-enable redis
-
-# تثبيت Composer
 COPY --from=composer:latest /usr/bin/composer /usr/bin/composer
 
 WORKDIR /var/www
 
-RUN chown -R www-data:www-data /var/www
+# ينسخ كود المصدر كما هو عند لحظة البناء (نفس Commit المستخدم للوسم)
+COPY backend/ ./
+COPY --from=vendor /app/vendor ./vendor
+RUN composer dump-autoload --optimize --no-dev --no-interaction
+
+# أصول Vite المبنية (public/build) — تُستخدم أيضاً من صورة nginx المرتبطة بنفس الوسم
+COPY --from=assets /app/public/build ./public/build
+
+RUN chown -R www-data:www-data /var/www \
+    && chmod -R 775 storage bootstrap/cache
+
+USER www-data
 
 EXPOSE 9000
 

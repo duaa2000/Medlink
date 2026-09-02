@@ -1,0 +1,116 @@
+# ============================================================
+# قالب Compose الإنتاجي لـ MedLink — يوضع على السيرفر في ~/app/compose.yaml
+# (وليس في جذر المستودع). يعتمد على صور مُوسَّمة بـ APP_VERSION، لا build:.
+#
+# يتطلب بجانبه على السيرفر:
+#   ~/app/.env              (قيم غير سرية — انظر deploy/app.env.example)
+#   ~/app/env.production    (أسرار Laravel/DB — انظر deploy/env.production.example)
+#
+# البناء والنشر: راجع deploy/README.md و deploy/build-and-tag.sh
+# ============================================================
+
+name: ${PROJECT_NAME}
+
+x-app-common: &app-common
+  restart: unless-stopped
+  init: true
+  mem_limit: 1024m
+  mem_reservation: 256m
+  pids_limit: 256
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+  env_file:
+    - env.production
+  volumes:
+    - app_storage:/var/www/storage
+
+services:
+  app:
+    <<: *app-common
+    image: ${IMAGE_NAME}:${APP_VERSION}
+    networks:
+      - web
+      - db
+
+  nginx:
+    image: ${NGINX_IMAGE_NAME}:${APP_VERSION}
+    restart: unless-stopped
+    init: true
+    mem_limit: 256m
+    mem_reservation: 64m
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    ports:
+      # عقد المنفذ الإلزامي: الحاوية تستمع على 0.0.0.0:APP_PORT داخلياً،
+      # والمضيف يُربط على 127.0.0.1 فقط. Caddy المركزي هو نقطة الدخول العامة.
+      - "127.0.0.1:${HOST_PORT}:${APP_PORT}"
+    networks:
+      - web
+    depends_on:
+      - app
+
+  queue-worker:
+    <<: *app-common
+    image: ${IMAGE_NAME}:${APP_VERSION}
+    command: ["php", "artisan", "queue:work", "redis", "--sleep=3", "--tries=3", "--max-time=3600"]
+    networks:
+      - web   # يحتاج اتصال خارجي (FCM/Firebase)
+      - db
+    depends_on:
+      - mysql
+      - redis
+
+  scheduler:
+    <<: *app-common
+    image: ${IMAGE_NAME}:${APP_VERSION}
+    command: ["php", "artisan", "schedule:work"]
+    networks:
+      - web
+      - db
+    depends_on:
+      - mysql
+      - redis
+
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    env_file:
+      - env.production
+    environment:
+      MYSQL_DATABASE: medlink
+    volumes:
+      - medlink_mysql_data:/var/lib/mysql
+    networks:
+      - db   # لا اتصال إنترنت ولا منفذ منشور — معزولة بالكامل
+
+  redis:
+    image: redis:alpine
+    restart: unless-stopped
+    networks:
+      - db
+
+networks:
+  web:
+    driver: bridge
+  db:
+    driver: bridge
+    internal: true   # لا وصول للإنترنت ولا لخارج شبكة المشروع — لعزل قاعدة البيانات
+
+volumes:
+  medlink_mysql_data:
+  app_storage:
