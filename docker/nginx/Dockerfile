@@ -21,5 +21,14 @@ FROM nginxinc/nginx-unprivileged:stable-alpine
 
 # ينسخ public/ (بما فيها public/build المبنية بـ Vite) من صورة app
 # المبنية بنفس الـ Commit، بدل الاعتماد على bind mount حي.
-COPY --from=appsrc /var/www/public /var/www/public
-COPY docker/nginx/default.conf /etc/nginx/conf.d/default.conf
+#
+# --chown + chmod صراحة على كل شيء: ملفات المستودع في هذا المشروع
+# محفوظة بصلاحية 700 (owner فقط)، وCOPY يحافظ على هذه الصلاحية كما
+# هي. صورة app تعمل بمستخدم www-data فتقرأها بلا مشكلة (هي المالك)،
+# لكن nginx هنا يعمل بمستخدم مختلف تماماً (nginx, uid 101) ولن يملك
+# صلاحية قراءة أي من هذه الملفات دون تصحيح صريح.
+COPY --from=appsrc --chown=nginx:nginx /var/www/public /var/www/public
+RUN chmod -R 755 /var/www/public
+
+COPY --chown=nginx:nginx docker/nginx/default.conf /etc/nginx/conf.d/default.conf
+RUN chmod 644 /etc/nginx/conf.d/default.conf
