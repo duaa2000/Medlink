@@ -3,10 +3,16 @@
 # ضمن صورة app لنفس الوسم — تُبنى دائماً بعد app بنفس VERSION،
 # عبر: docker build --build-arg APP_IMAGE=medlink/app:$VERSION ...
 # (راجع deploy/build-and-tag.sh)
+#
+# nginxinc/nginx-unprivileged: يعمل بمستخدم غير جذري (uid 101) من
+# الأساس، بدون أي حاجة لـ chown وقت الإقلاع — يتوافق مع cap_drop: ALL
+# في compose الإنتاجي بدون إضافة أي صلاحية (cap_add). الفرق الوحيد:
+# يستمع على المنفذ 8080 داخلياً بدل 80 (منفذ >1024 لا يحتاج
+# CAP_NET_BIND_SERVICE) — انظر default.conf وAPP_PORT في ~/app/.env.
 # ============================================================
 ARG APP_IMAGE
 
-FROM nginx:stable-alpine
+FROM nginxinc/nginx-unprivileged:stable-alpine
 ARG APP_IMAGE
 
 # ينسخ public/ (بما فيها public/build المبنية بـ Vite) من صورة app

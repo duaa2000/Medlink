@@ -26,6 +26,28 @@ nano ~/app/env.production   # املأ APP_KEY وكلمات مرور DB الفع
 chmod 600 ~/app/.env ~/app/env.production
 ```
 
+## nginx بمستخدم غير جذري (nginx-unprivileged) — منفذ داخلي 8080 وليس 80
+
+`docker/nginx/Dockerfile` يُبنى من `nginxinc/nginx-unprivileged:stable-alpine`
+بدل `nginx:stable-alpine` الرسمية، حتى يعمل nginx بمستخدم غير جذري بالكامل
+منذ الإقلاع (بلا أي `chown` وقت التشغيل) — متوافق مع `cap_drop: ALL` في
+`compose.production.yaml` بدون إضافة أي `cap_add`، بنفس فلسفة صورة `app`.
+
+الأثر العملي الوحيد: nginx يستمع داخل الحاوية على **8080** بدل 80 (منفذ
+غير مميز، لا يحتاج `CAP_NET_BIND_SERVICE`). لذلك في `~/app/.env`:
+```
+APP_PORT=8080
+```
+وليس `80`. القيمة الخارجية (`HOST_PORT`، مثل `18001`) لا تتغيّر — Caddy
+المركزي على السيرفر يستمر بالربط لنفس المنفذ الخارجي كما هو.
+
+إذا كان `~/app/.env` الحالي عندك لا يزال يحمل `APP_PORT=80` من إعداد
+سابق، يجب تحديثه يدوياً إلى `8080` بعد سحب هذا التحديث، ثم:
+```bash
+cd ~/app
+docker compose up -d
+```
+
 ## البناء والنشر (كل تحديث)
 
 ```bash
