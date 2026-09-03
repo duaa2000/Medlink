@@ -12,10 +12,14 @@
 # ============================================================
 ARG APP_IMAGE
 
+# مرحلة وسيطة فقط لاستيراد صورة app الجاهزة عبر ARG بنطاق عام (global
+# scope) — BuildKit لا يسمح بمتغيّر مباشر داخل COPY --from=، فقط باسم
+# مرحلة (stage) معرَّفة بـ FROM.
+FROM ${APP_IMAGE} AS appsrc
+
 FROM nginxinc/nginx-unprivileged:stable-alpine
-ARG APP_IMAGE
 
 # ينسخ public/ (بما فيها public/build المبنية بـ Vite) من صورة app
 # المبنية بنفس الـ Commit، بدل الاعتماد على bind mount حي.
-COPY --from=${APP_IMAGE} /var/www/public /var/www/public
+COPY --from=appsrc /var/www/public /var/www/public
 COPY docker/nginx/default.conf /etc/nginx/conf.d/default.conf
