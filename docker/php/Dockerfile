@@ -13,7 +13,8 @@ RUN composer install \
     --no-scripts \
     --no-interaction \
     --prefer-dist \
-    --no-autoloader
+    --no-autoloader\
+    --ignore-platform-req=ext-intl
 
 # ---------- المرحلة 2: أصول الواجهة (Filament: Tailwind + Alpine عبر Vite) ----------
 FROM node:20-alpine AS assets
