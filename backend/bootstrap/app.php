@@ -16,6 +16,29 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        // Caddy terminates TLS on the deploy host and forwards to nginx over
+        // plain HTTP, so without this the request looks insecure to Laravel and
+        // every asset() emits http:// on an https:// page. The browser then
+        // blocks those stylesheets and scripts as mixed content and the site
+        // renders unstyled.
+        //
+        // Scoped to the RFC 1918 ranges rather than '*': the app container
+        // publishes no port (deploy/compose.production.yaml) and nginx reaches
+        // php-fpm only over the internal bridge network, so a forwarding header
+        // can never arrive from a public address. X-Forwarded-Host is
+        // deliberately not trusted — Caddy preserves the original Host header,
+        // so trusting it would only add a host-header injection vector.
+        //
+        // Local development is unaffected: docker/nginx/default.conf sends no
+        // X-Forwarded-* header at all, and with none present Laravel falls back
+        // to the request's real scheme.
+        $middleware->trustProxies(
+            at: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'],
+            headers: Request::HEADER_X_FORWARDED_FOR
+                | Request::HEADER_X_FORWARDED_PORT
+                | Request::HEADER_X_FORWARDED_PROTO,
+        );
+
         // Alias only. No global or group middleware is registered, so no existing
         // request path changes behaviour.
         $middleware->alias([
