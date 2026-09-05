@@ -2,6 +2,7 @@
 
 namespace App\Filament\Widgets;
 
+use App\Filament\Support\StatusBadgeColor;
 use App\Models\Visit;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
@@ -27,9 +28,13 @@ class RecentBookingsTableWidget extends TableWidget
                     ->formatStateUsing(fn ($state) => $state ? 'Clinic #' . $state : '—')
                     ->sortable(),
                 TextColumn::make('status')
+                    ->badge()
+                    ->color(fn (?string $state): string => StatusBadgeColor::forVisit($state))
                     ->sortable(),
                 TextColumn::make('booking_channel')
                     ->label('Channel')
+                    ->badge()
+                    ->color('gray')
                     ->sortable(),
                 TextColumn::make('booked_at')
                     ->label('Booked')

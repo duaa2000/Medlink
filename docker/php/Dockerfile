@@ -20,8 +20,22 @@ RUN composer install \
 FROM node:20-alpine AS assets
 WORKDIR /app
 COPY backend/package.json backend/package-lock.json ./
+
+# npm المرفق مع node:20-alpine (10.8.x) مصاب بعلة الاعتماديات الاختيارية
+# (npm/cli#4828): يختار ارتباط rolldown الأصلي حسب المعمارية فقط ويتجاهل
+# libc، فيثبّت binding-linux-x64-gnu على alpine (musl) ثم يفشل
+# `vite build` بـ "Cannot find native binding". npm 11 يحترم libc
+# ويثبّت binding-linux-x64-musl الموجود أصلاً في package-lock.json.
+RUN npm i -g npm@11
 RUN npm ci
 COPY backend/ ./
+
+# سمة Filament (resources/css/filament/admin/theme.css) تستورد
+# vendor/filament/filament/resources/css/index.css، فلا يمكن لـ Vite أن
+# يبني بدون vendor. تُؤخذ من مرحلة composer لا من المضيف حتى يطابق
+# الناتج composer.lock بدل ما يصادف وجوده على جهاز المطوّر.
+COPY --from=vendor /app/vendor ./vendor
+
 RUN npm run build
 
 # ---------- المرحلة 3: صورة التشغيل (php-fpm) ----------

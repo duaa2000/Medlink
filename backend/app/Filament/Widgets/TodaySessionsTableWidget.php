@@ -2,6 +2,7 @@
 
 namespace App\Filament\Widgets;
 
+use App\Filament\Support\StatusBadgeColor;
 use App\Models\SessionVisit;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
@@ -38,6 +39,8 @@ class TodaySessionsTableWidget extends TableWidget
                     ->label('End')
                     ->sortable(),
                 TextColumn::make('status')
+                    ->badge()
+                    ->color(fn (?string $state): string => StatusBadgeColor::forSession($state))
                     ->sortable(),
             ])
             ->paginated([5]);

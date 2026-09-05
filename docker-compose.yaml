@@ -3,8 +3,12 @@ services:
   # خدمة PHP (Laravel)
   app:
     build:
-      context: ./docker/php
-      dockerfile: Dockerfile
+      # سياق البناء هو جذر المستودع (وليس ./docker/php) لأن
+      # docker/php/Dockerfile ينسخ backend/ — نفس السياق الذي يستخدمه
+      # deploy/build-and-tag.sh على السيرفر. الإبقاء عليهما متطابقين
+      # يعني أن فشل البناء يظهر محلياً قبل الوصول إلى الإنتاج.
+      context: .
+      dockerfile: docker/php/Dockerfile
     container_name: medlink_app
     restart: unless-stopped
     working_dir: /var/www
@@ -22,7 +26,10 @@ services:
     container_name: medlink_nginx
     restart: unless-stopped
     ports:
-      - "8000:80"
+      # 8080 وليس 80: docker/nginx/default.conf يستمع على 8080 حتى يعمل
+      # nginx-unprivileged في الإنتاج بلا صلاحيات إضافية (cap_drop: ALL).
+      # نفس الملف مُركَّب هنا، فيجب أن يطابق التوجيه المنفذَ الداخلي.
+      - "8000:8080"
     volumes:
       - ./backend:/var/www
       - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf
@@ -62,8 +69,12 @@ services:
   # بدون هذه الخدمة تتراكم المهام في Redis ولا تُعالَج أبداً.
   queue-worker:
     build:
-      context: ./docker/php
-      dockerfile: Dockerfile
+      # سياق البناء هو جذر المستودع (وليس ./docker/php) لأن
+      # docker/php/Dockerfile ينسخ backend/ — نفس السياق الذي يستخدمه
+      # deploy/build-and-tag.sh على السيرفر. الإبقاء عليهما متطابقين
+      # يعني أن فشل البناء يظهر محلياً قبل الوصول إلى الإنتاج.
+      context: .
+      dockerfile: docker/php/Dockerfile
     container_name: medlink_queue_worker
     restart: unless-stopped
     working_dir: /var/www
@@ -80,8 +91,12 @@ services:
   # كل دقيقة (تذكيرات المواعيد، فحص الجلسات غير المبدوءة، أرشفة الإشعارات القديمة...).
   scheduler:
     build:
-      context: ./docker/php
-      dockerfile: Dockerfile
+      # سياق البناء هو جذر المستودع (وليس ./docker/php) لأن
+      # docker/php/Dockerfile ينسخ backend/ — نفس السياق الذي يستخدمه
+      # deploy/build-and-tag.sh على السيرفر. الإبقاء عليهما متطابقين
+      # يعني أن فشل البناء يظهر محلياً قبل الوصول إلى الإنتاج.
+      context: .
+      dockerfile: docker/php/Dockerfile
     container_name: medlink_scheduler
     restart: unless-stopped
     working_dir: /var/www

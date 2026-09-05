@@ -65,7 +65,10 @@
 
     --color-gray-50: #f3f4f5;
     --color-gray-100: #f3f4f5;
-    --color-gray-200: #e7ebec;
+    /* The redesign uses a single hairline value (#eef1f2) for every card edge,
+       table divider and form separator. Filament draws all of them from
+       gray-200, so setting it once here is what keeps them consistent. */
+    --color-gray-200: #eef1f2;
     --color-gray-300: #d9dfe0;
     --color-gray-400: #c4cbcc;
     --color-gray-500: #7d8a8d;
@@ -77,6 +80,25 @@
     --color-success-500: #399391;
     --color-warning-500: #d9b154;
     --color-danger-500: #d94b48;
+
+    /* --- MedLink shape scale -------------------------------------------
+       The redesign works with three radii only: a large one for anything
+       that reads as a card, a medium one for panels and menus, and a small
+       one for controls (buttons, inputs, icon tiles). Declared in the
+       `--radius-*` namespace so `rounded-medlink-card` and friends are also
+       available as utilities inside custom widget Blade views. */
+    --radius-medlink-card: 1.375rem; /* 22px */
+    --radius-medlink-panel: 1.25rem; /* 20px */
+    --radius-medlink-nav: 0.875rem; /* 14px */
+    --radius-medlink-control: 0.75rem; /* 12px */
+
+    /* --- MedLink elevation scale ----------------------------------------
+       One soft ambient shadow carries every surface; the tinted variants are
+       reserved for the primary call to action and for focus rings. */
+    --shadow-medlink-card: 0 10px 30px rgba(15, 46, 74, 0.05);
+    --shadow-medlink-overlay: 0 24px 60px rgba(15, 46, 74, 0.1);
+    --shadow-medlink-primary: 0 10px 24px rgba(57, 147, 145, 0.26);
+    --shadow-medlink-focus: 0 0 0 4px rgba(57, 147, 145, 0.15);
 }
 
 :root {
@@ -113,91 +135,186 @@
     --color-700: #0f2e4a;
     --color-800: #0b2335;
     --color-900: #0b2335;
+
+    /* Surface tokens used by the .fi-* overrides below. They are declared
+       per colour scheme so a single set of component rules serves both the
+       light design and Filament's dark mode. */
+    --medlink-surface: #ffffff;
+    --medlink-line: #eef1f2;
+    --medlink-nav-hover: #f3f4f5;
+    --medlink-nav-active: #e5f5f4;
+    --medlink-nav-active-text: #0f2e4a;
+    --medlink-table-head: #f3f4f5;
+    --medlink-table-head-text: #58696d;
+    --medlink-control-border: #c4cbcc;
+}
+
+:root.dark {
+    --medlink-surface: var(--color-gray-900);
+    --medlink-line: rgba(255, 255, 255, 0.1);
+    --medlink-nav-hover: rgba(255, 255, 255, 0.05);
+    --medlink-nav-active: rgba(57, 147, 145, 0.16);
+    --medlink-nav-active-text: #ffffff;
+    --medlink-table-head: rgba(255, 255, 255, 0.03);
+    --medlink-table-head-text: var(--color-gray-400);
+    --medlink-control-border: rgba(255, 255, 255, 0.2);
+
+    --shadow-medlink-card: 0 10px 30px rgba(0, 0, 0, 0.35);
+    --shadow-medlink-overlay: 0 24px 60px rgba(0, 0, 0, 0.45);
 }
 
 html,
 body,
-.fi-body,
-.fi-sidebar,
-.fi-main,
-.fi-page,
-.fi-section,
-.fi-table,
-.fi-modal,
-.fi-form,
-.fi-input,
-.fi-select,
-.fi-button,
-.fi-tabs,
-.fi-card {
+.fi-body {
     font-family: 'Tajawal', 'Segoe UI', sans-serif;
 }
 
-.fi-sidebar-item-active {
-    background-color: rgba(57, 147, 145, 0.12);
-    color: #0f2e4a;
+/* ---------------------------------------------------------------------------
+   Surfaces
+   Every card in the redesign is the same object: white, one hairline edge, a
+   large radius and a single soft ambient shadow. Filament draws that edge with
+   a Tailwind `ring`, which shares the `box-shadow` property, so these rules
+   restate both parts together as an inset ring plus the ambient shadow.
+   These selectors are unlayered, so they win over Filament's `components`
+   layer without needing `!important` or extra specificity.
+--------------------------------------------------------------------------- */
+.fi-section:not(.fi-aside):not(.fi-section-not-contained),
+.fi-fieldset,
+.fi-ta-ctn,
+.fi-wi-stats-overview-stat {
+    border-radius: var(--radius-medlink-card);
+    box-shadow:
+        var(--shadow-medlink-card),
+        inset 0 0 0 1px var(--medlink-line);
 }
 
-.fi-sidebar-item:hover,
-.fi-sidebar-item:focus-visible,
-.fi-btn-primary:hover,
-.fi-btn-primary:focus-visible,
-.fi-link:hover,
-.fi-link:focus-visible {
-    background-color: #256868;
-    color: #ffffff;
+.fi-section.fi-compact:not(.fi-aside):not(.fi-section-not-contained) {
+    border-radius: var(--radius-medlink-panel);
 }
 
-.fi-btn-primary {
-    background-color: #399391;
-    border-color: #399391;
-    color: #ffffff;
+.fi-modal-window,
+.fi-dropdown-panel {
+    border-radius: var(--radius-medlink-panel);
+    box-shadow:
+        var(--shadow-medlink-overlay),
+        inset 0 0 0 1px var(--medlink-line);
 }
 
-.fi-btn-primary:hover {
-    background-color: #256868;
-    border-color: #256868;
+/* ---------------------------------------------------------------------------
+   Sidebar
+   The mockup's nav item is a 44px pill: transparent by default, pale teal when
+   active, with the icon carrying the brand colour. Filament v5 marks the active
+   entry with `.fi-active` on `.fi-sidebar-item`, not with a modifier class on
+   the item itself.
+--------------------------------------------------------------------------- */
+.fi-sidebar {
+    background-color: var(--medlink-surface);
+    /* Logical edge: the rail sits at the inline start in both LTR and RTL, so
+       the hairline always falls on the side facing the content. */
+    border-inline-end: 1px solid var(--medlink-line);
 }
 
-.fi-badge,
-.fi-tag,
-.fi-pill {
+.fi-sidebar-item-btn {
+    min-height: 2.75rem;
+    border-radius: var(--radius-medlink-nav);
+}
+
+.fi-sidebar-item.fi-sidebar-item-has-url > .fi-sidebar-item-btn:hover,
+.fi-sidebar-item.fi-sidebar-item-has-url
+    > .fi-sidebar-item-btn:focus-visible {
+    background-color: var(--medlink-nav-hover);
+}
+
+.fi-sidebar-item.fi-active > .fi-sidebar-item-btn {
+    background-color: var(--medlink-nav-active);
+}
+
+.fi-sidebar-item.fi-active > .fi-sidebar-item-btn > .fi-sidebar-item-label {
+    color: var(--medlink-nav-active-text);
+    font-weight: 800;
+}
+
+.fi-sidebar-item.fi-active > .fi-sidebar-item-btn > .fi-icon {
+    color: var(--color-primary-500);
+}
+
+.fi-sidebar-group-label {
+    font-weight: 800;
+    letter-spacing: 0.04em;
+}
+
+/* ---------------------------------------------------------------------------
+   Tables
+   Header row on the canvas grey, small and heavy; body rows separated by the
+   shared hairline (see --color-gray-200 above).
+--------------------------------------------------------------------------- */
+.fi-ta-header-cell {
+    background-color: var(--medlink-table-head);
+    color: var(--medlink-table-head-text);
+    font-size: 0.78rem;
+    font-weight: 800;
+}
+
+.fi-ta-header-cell .fi-ta-header-cell-sort-btn {
+    color: inherit;
+}
+
+/* ---------------------------------------------------------------------------
+   Badges and pills
+--------------------------------------------------------------------------- */
+.fi-badge {
     border-radius: 9999px;
+    padding-inline: 0.75rem;
+    font-weight: 800;
 }
 
-.fi-page-header h1,
-.fi-heading,
-.fi-h1,
-.fi-h2,
-.fi-h3,
-.fi-h4,
-.fi-h5,
-.fi-h6 {
-    color: #0f2e4a;
-    font-weight: 700;
+.fi-badge.fi-size-xs,
+.fi-badge.fi-size-sm {
+    padding-inline: 0.5rem;
 }
 
-.fi-input,
-.fi-select,
-.fi-textarea,
-.fi-relationship,
-.fi-table thead th,
-.fi-table tbody td {
-    border-color: rgba(15, 46, 74, 0.12);
+.fi-pagination .fi-btn,
+.fi-pagination .fi-icon-btn {
+    border-radius: var(--radius-medlink-control);
 }
 
-.fi-input:focus,
-.fi-select:focus,
-.fi-textarea:focus,
-.fi-relationship:focus {
-    border-color: #256868;
-    box-shadow: 0 0 0 3px rgba(37, 104, 104, 0.18);
+/* ---------------------------------------------------------------------------
+   Controls
+   Buttons and inputs share the 12px control radius. The primary button carries
+   the tinted lift from the mockup, but only at the sizes used for real calls to
+   action — table row actions stay flat.
+--------------------------------------------------------------------------- */
+.fi-btn,
+.fi-icon-btn,
+.fi-input-wrp {
+    border-radius: var(--radius-medlink-control);
 }
 
-.fi-modal,
-.fi-card,
-.fi-dropdown,
-.fi-table,
-.fi-panel {
-    box-shadow: 0 10px 30px rgba(15, 46, 74, 0.06);
+.fi-btn.fi-color-primary:not(.fi-outlined):not(.fi-size-xs):not(.fi-size-sm):not(
+        .fi-disabled
+    ):not([disabled]) {
+    box-shadow: var(--shadow-medlink-primary);
+}
+
+/* `.fi-input-wrp` is the single element Filament rings for text inputs, selects
+   and textareas alike, so restating its ring here covers all three. The invalid
+   state is left to Filament's own danger ring. */
+.fi-input-wrp:not(.fi-invalid) {
+    box-shadow: inset 0 0 0 1px var(--medlink-control-border);
+}
+
+.fi-input-wrp:not(.fi-invalid):not(.fi-disabled):focus-within {
+    box-shadow:
+        inset 0 0 0 1.5px var(--color-primary-500),
+        var(--shadow-medlink-focus);
+}
+
+/* ---------------------------------------------------------------------------
+   Typography
+--------------------------------------------------------------------------- */
+.fi-header-heading,
+.fi-section-header-heading,
+.fi-ta-header-heading,
+.fi-wi-stats-overview-stat-value {
+    font-weight: 800;
 }

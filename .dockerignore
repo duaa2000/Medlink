@@ -1,0 +1,32 @@
+# سياق البناء هو جذر المستودع (docker/php/Dockerfile وdocker/nginx/Dockerfile
+# على السواء، محلياً وفي deploy/build-and-tag.sh). هذا الملف يمنع نسخ ما
+# تعيد الصورة بناءه بنفسها أو ما يجب ألّا يدخلها إطلاقاً.
+
+# تُبنى داخل الصورة: vendor في مرحلة composer، node_modules/public/build في
+# مرحلة node. نسخ نسخة المضيف يبطئ البناء ويخاطر بالكتابة فوق نتيجة البناء،
+# وعلى ويندوز يفشل البناء أصلاً على الوصلات الرمزية في node_modules/.bin.
+backend/vendor
+backend/node_modules
+backend/public/build
+
+# أسرار وبيانات محلية: الإنتاج يمرّر بيئته عبر env_file وقت التشغيل
+# (deploy/compose.production.yaml)، فلا يجوز خبز أي .env داخل الصورة.
+**/.env
+**/.env.*
+!**/.env.example
+
+# مخرجات محلية لا معنى لها داخل الصورة
+backend/storage/logs/*
+backend/storage/framework/cache/data/*
+backend/storage/framework/sessions/*
+backend/storage/framework/views/*
+backend/.phpunit.result.cache
+backend/.phpunit.cache
+
+# ليست جزءاً من صورة الواجهة الخلفية
+moblie
+docs
+.git
+.github
+.idea
+.vscode

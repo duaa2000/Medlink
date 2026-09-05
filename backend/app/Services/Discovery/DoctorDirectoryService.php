@@ -75,6 +75,60 @@ class DoctorDirectoryService
         );
     }
 
+    /**
+     * The public marketing directory: every active doctor who has at least one
+     * active clinic, as flat read-only rows.
+     *
+     * Deliberately not a paginator and deliberately not Eloquent models. The
+     * landing page is anonymous, so only the three fields it displays may leave
+     * this method — phone, email, photo_path, examination_fee and patient_notes
+     * are never read. Returning arrays rather than models means a future Blade
+     * edit cannot reach a sensitive attribute that simply is not there.
+     *
+     * @return list<array{name: string, specialization: string|null, locations: list<string>}>
+     */
+    public function publicDirectory(): array
+    {
+        $doctors = Doctor::query()
+            ->where('doctors.status', 'active')
+            ->with([
+                'specialization',
+                // Ordered explicitly so a doctor's locations do not reshuffle
+                // between identical requests.
+                'clinics' => fn ($q) => $q->where('status', 'active')
+                    ->orderBy('id')
+                    ->with('governorate'),
+            ])
+            // A doctor with no active clinic has nowhere to be visited, so they
+            // are not part of the public directory.
+            ->whereHas('clinics', fn (Builder $q) => $q->where('status', 'active'))
+            ->orderBy('doctors.full_name')
+            ->get();
+
+        return $doctors
+            ->map(fn (Doctor $doctor) => [
+                'name' => $doctor->full_name,
+                'specialization' => $doctor->specialization?->name,
+                'locations' => $doctor->clinics
+                    ->map(fn ($clinic) => $this->formatLocation($clinic->address_text, $clinic->governorate?->name_ar))
+                    ->filter()
+                    ->values()
+                    ->all(),
+            ])
+            ->all();
+    }
+
+    /**
+     * Either part may be missing: address_text and governorate_id are both
+     * nullable, so a clinic can legitimately have no displayable location.
+     */
+    private function formatLocation(?string $addressText, ?string $governorateName): ?string
+    {
+        $parts = array_filter([trim((string) $addressText), trim((string) $governorateName)]);
+
+        return $parts === [] ? null : implode(' — ', $parts);
+    }
+
     private function applyNameSearch(Builder $query, ?string $term): void
     {
         if ($term === null || trim($term) === '') {

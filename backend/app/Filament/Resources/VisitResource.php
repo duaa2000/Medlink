@@ -3,6 +3,7 @@
 namespace App\Filament\Resources;
 
 use App\Filament\Resources\VisitResource\Pages;
+use App\Filament\Support\StatusBadgeColor;
 use App\Models\Visit;
 use Filament\Forms\Components\DateTimePicker;
 use Filament\Forms\Components\Select;
@@ -62,11 +63,19 @@ class VisitResource extends Resource
                 TextColumn::make('id')->sortable(),
                 TextColumn::make('clinic.address_text')->label('Clinic')->sortable()->searchable()->toggleable(),
                 TextColumn::make('queue_number')->sortable()->searchable(),
-                TextColumn::make('status')->sortable()->searchable(),
-                TextColumn::make('booking_channel')->sortable()->searchable(),
+                TextColumn::make('status')
+                    ->badge()
+                    ->color(fn (?string $state): string => StatusBadgeColor::forVisit($state))
+                    ->sortable()
+                    ->searchable(),
+                TextColumn::make('booking_channel')->badge()->color('gray')->sortable()->searchable(),
                 TextColumn::make('booked_at')->dateTime()->sortable()->toggleable(),
                 TextColumn::make('attendee_name')->sortable()->searchable()->toggleable(),
-                IconColumn::make('is_over_capacity')->boolean()->sortable(),
+                IconColumn::make('is_over_capacity')
+                    ->boolean()
+                    ->trueColor('danger')
+                    ->falseColor('gray')
+                    ->sortable(),
             ])
             ->defaultSort('id', 'desc');
     }
