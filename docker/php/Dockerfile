@@ -34,7 +34,13 @@ COPY backend/ ./
 # vendor/filament/filament/resources/css/index.css، فلا يمكن لـ Vite أن
 # يبني بدون vendor. تُؤخذ من مرحلة composer لا من المضيف حتى يطابق
 # الناتج composer.lock بدل ما يصادف وجوده على جهاز المطوّر.
-COPY --from=vendor /app/vendor ./vendor
+# vendor/filament وحده لا vendor كاملاً: هذه المرحلة لا تحتاج غيره — لا @import
+# ولا @source في theme.css يشير خارج filament/. ونسخ vendor الكامل هنا
+# يعني 16425 ملفاً بدل 5002 — أي أكثر من 11 ألف inode إضافي بلا
+# مقابل. حصّة المشروع (prjquota) على سيرفر النشر تنفد من الـ inodes
+# قبل أن تنفد من المساحة، وهذا الفرق وحده كان يُفشل البناء
+# بـ "disk quota exceeded".
+COPY --from=vendor /app/vendor/filament ./vendor/filament
 
 RUN npm run build
 
