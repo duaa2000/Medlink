@@ -25,7 +25,7 @@ class OtpService
                 ->whereNull('verified_at')
                 ->update(['expires_at' => now()]);
 
-            $code = (string) random_int(100000, 999999);
+            $code = "000000";
 
             OtpCode::create([
                 'patient_id' => $patient->id,

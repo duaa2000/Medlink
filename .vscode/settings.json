@@ -2,5 +2,6 @@
   "css.customData": [
     "./.vscode/tailwind-v4.css-data.json"
   ],
-  "css.validate": true
+  "css.validate": true,
+  "cmake.sourceDirectory": "C:/Users/asus/Claude/Projects/MedLink/Project/moblie/scrmedlink_doctor/windows/runner"
 }
