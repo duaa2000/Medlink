@@ -49,7 +49,8 @@ class HomeScreen extends StatelessWidget {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => PostponingAppointmentsScreen(appointments: [patient]),
+        builder: (context) =>
+            PostponingAppointmentsScreen(appointments: [patient]),
       ),
     );
   }
@@ -148,7 +149,11 @@ class HomeScreen extends StatelessWidget {
           bottomRight: Radius.circular(38),
         ),
         boxShadow: [
-          BoxShadow(color: Color(0x25000000), blurRadius: 5, offset: Offset(0, 2)),
+          BoxShadow(
+            color: Color(0x25000000),
+            blurRadius: 5,
+            offset: Offset(0, 2),
+          ),
         ],
       ),
       child: Padding(
@@ -172,7 +177,11 @@ class HomeScreen extends StatelessWidget {
               onPressed: () => _openSettings(context),
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-              icon: const Icon(Icons.settings_outlined, color: AppColors.white, size: 27),
+              icon: const Icon(
+                Icons.settings_outlined,
+                color: AppColors.white,
+                size: 27,
+              ),
             ),
             Obx(() {
               final hasNotifications =
@@ -183,7 +192,10 @@ class HomeScreen extends StatelessWidget {
                   IconButton(
                     onPressed: () => showNotificationsSheet(context),
                     padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                    constraints: const BoxConstraints(
+                      minWidth: 40,
+                      minHeight: 40,
+                    ),
                     icon: const Icon(
                       Icons.notifications_none_rounded,
                       color: AppColors.white,
@@ -194,7 +206,10 @@ class HomeScreen extends StatelessWidget {
                     const Positioned(
                       top: 6,
                       left: 6,
-                      child: CircleAvatar(radius: 5, backgroundColor: Color(0xFFFF5252)),
+                      child: CircleAvatar(
+                        radius: 5,
+                        backgroundColor: Color(0xFFFF5252),
+                      ),
                     ),
                 ],
               );
@@ -212,8 +227,10 @@ class HomeScreen extends StatelessWidget {
   Widget _buildSummaryLine() {
     return Obx(
       () => Column(
-        // start = يمين الشاشة تحت الاتجاه العام RTL (وليس end التي تعني
-        // يسارها) — راجع نفس الإصلاح في setting1.dart.
+        // Directionality.of(context) هنا rtl (راجع build) — start/end
+        // بالإنجليزية معكوسة عن الشكل المرئي: end == يسار الشاشة، start ==
+        // يمينها. النصان أدناه RTL بالفعل (textAlign.right)؛ الخطأ السابق
+        // (end) كان يضع الكتلة نفسها يسار الشاشة رغم أن نصها يمينيّ.
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
@@ -253,7 +270,7 @@ class HomeScreen extends StatelessWidget {
     return Row(
       children: [
         Expanded(
-          child: _buildSecondaryActionButton(
+          child: _HomeActionButton(
             icon: Icons.calendar_month_rounded,
             label: 'جدول المواعيد',
             onTap: () => _openTableAppointments(context),
@@ -261,7 +278,7 @@ class HomeScreen extends StatelessWidget {
         ),
         const SizedBox(width: 10),
         Expanded(
-          child: _buildSecondaryActionButton(
+          child: _HomeActionButton(
             icon: Icons.schedule_send_rounded,
             label: 'تأجيل المواعيد',
             onTap: () => _openBulkPostponeScreen(context),
@@ -269,55 +286,13 @@ class HomeScreen extends StatelessWidget {
         ),
         const SizedBox(width: 10),
         Expanded(
-          child: _buildSecondaryActionButton(
+          child: _HomeActionButton(
             icon: Icons.person_add_alt_1_rounded,
             label: 'إضافة مريض',
             onTap: () => _openAddPatient(context),
           ),
         ),
       ],
-    );
-  }
-
-  /// الأزرار الثلاثة كلها بنفس المظهر: أبيض في الحالة العامة، ويتحول
-  /// لونها أخضر أثناء الضغط عليها فقط (InkWell splash/highlight)، لا
-  /// تمييز دائم لأي منها.
-  Widget _buildSecondaryActionButton({
-    required IconData icon,
-    required String label,
-    required VoidCallback onTap,
-  }) {
-    return Material(
-      color: AppColors.white,
-      borderRadius: BorderRadius.circular(15),
-      elevation: 1,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(15),
-        splashColor: AppColors.green.withValues(alpha: 0.3),
-        highlightColor: AppColors.green.withValues(alpha: 0.3),
-        onTap: onTap,
-        child: Container(
-          height: 85,
-          alignment: Alignment.center,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, color: AppColors.dark1Green, size: 26),
-              const SizedBox(height: 6),
-              Text(
-                label,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontFamily: 'Tajawal',
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.navyBlue,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 
@@ -350,7 +325,11 @@ class HomeScreen extends StatelessWidget {
         color: AppColors.white,
         borderRadius: BorderRadius.circular(16),
         boxShadow: const [
-          BoxShadow(color: Color(0x35000000), blurRadius: 3, offset: Offset(0, 3)),
+          BoxShadow(
+            color: Color(0x35000000),
+            blurRadius: 3,
+            offset: Offset(0, 3),
+          ),
         ],
       ),
       child: Column(
@@ -362,7 +341,11 @@ class HomeScreen extends StatelessWidget {
             child: Stack(
               alignment: Alignment.center,
               children: [
-                Icon(Icons.group_outlined, size: 62, color: Colors.grey.shade300),
+                Icon(
+                  Icons.group_outlined,
+                  size: 62,
+                  color: Colors.grey.shade300,
+                ),
                 Positioned(
                   right: 2,
                   top: 17,
@@ -371,7 +354,11 @@ class HomeScreen extends StatelessWidget {
                     height: 28,
                     color: AppColors.white,
                     alignment: Alignment.center,
-                    child: Icon(Icons.close_rounded, size: 29, color: Colors.grey.shade700),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 29,
+                      color: Colors.grey.shade700,
+                    ),
                   ),
                 ),
               ],
@@ -434,7 +421,9 @@ class HomeScreen extends StatelessWidget {
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppColors.navyBlue,
                 foregroundColor: AppColors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
               ),
               child: const Text(
                 'ابدأ باستقبال المواعيد',
@@ -531,7 +520,11 @@ class HomeScreen extends StatelessWidget {
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: const Color(0xFFD4DDDD)),
         boxShadow: const [
-          BoxShadow(color: Color(0x18000000), blurRadius: 2, offset: Offset(0, 1)),
+          BoxShadow(
+            color: Color(0x18000000),
+            blurRadius: 2,
+            offset: Offset(0, 1),
+          ),
         ],
       ),
       child: Column(
@@ -555,7 +548,11 @@ class HomeScreen extends StatelessWidget {
                   ),
                 ),
               ),
-              const Icon(Icons.person_outline_rounded, color: AppColors.dark1Green, size: 27),
+              const Icon(
+                Icons.person_outline_rounded,
+                color: AppColors.dark1Green,
+                size: 27,
+              ),
             ],
           ),
           const SizedBox(height: 8),
@@ -586,7 +583,9 @@ class HomeScreen extends StatelessWidget {
                     ),
                     child: TextButton(
                       onPressed: controller.finishCurrentExamination,
-                      style: TextButton.styleFrom(foregroundColor: AppColors.white),
+                      style: TextButton.styleFrom(
+                        foregroundColor: AppColors.white,
+                      ),
                       child: const Text(
                         'انتهت المعاينة',
                         style: TextStyle(
@@ -608,7 +607,9 @@ class HomeScreen extends StatelessWidget {
                     style: OutlinedButton.styleFrom(
                       foregroundColor: AppColors.navyBlue,
                       side: const BorderSide(color: Color(0xFFD4DDDD)),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
                     ),
                     child: const Text(
                       'لم يحضر',
@@ -632,7 +633,10 @@ class HomeScreen extends StatelessWidget {
   // قائمة المواعيد القابلة لإعادة الترتيب بالسحب (مشتركة بين الحالتين 2 و3)
   // =========================================================================
 
-  Widget _buildReorderableQueue(BuildContext context, {required int numberOffset}) {
+  Widget _buildReorderableQueue(
+    BuildContext context, {
+    required int numberOffset,
+  }) {
     final items = controller.remainingQueue;
 
     if (items.isEmpty) {
@@ -642,7 +646,11 @@ class HomeScreen extends StatelessWidget {
           'لا يوجد مرضى آخرون في القائمة حاليًا.',
           textDirection: TextDirection.rtl,
           textAlign: TextAlign.center,
-          style: TextStyle(fontFamily: 'Tajawal', fontSize: 13, color: AppColors.darkGray),
+          style: TextStyle(
+            fontFamily: 'Tajawal',
+            fontSize: 13,
+            color: AppColors.darkGray,
+          ),
         ),
       );
     }
@@ -666,6 +674,85 @@ class HomeScreen extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+// =============================================================================
+// زر من الأزرار الثلاثة (جدول المواعيد / تأجيل المواعيد / إضافة مريض) —
+// أبيض دومًا، ويتحوّل للأخضر فقط أثناء لمسه فعليًا (تغذية راجعة لمسّية بدل
+// موجة Material الرمادية الافتراضية)، ويعود أبيض فور رفع الإصبع أو إلغاء
+// اللمس. الثلاثة متطابقة الشكل الآن (لا تمييز "رئيسي/ثانوي" كما كان سابقًا).
+// =============================================================================
+
+class _HomeActionButton extends StatefulWidget {
+  const _HomeActionButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  State<_HomeActionButton> createState() => _HomeActionButtonState();
+}
+
+class _HomeActionButtonState extends State<_HomeActionButton> {
+  bool _pressed = false;
+
+  void _setPressed(bool value) {
+    if (_pressed != value) setState(() => _pressed = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final background = _pressed ? AppColors.dark1Green : AppColors.white;
+    final foreground = _pressed ? AppColors.white : AppColors.navyBlue;
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) => _setPressed(true),
+      onTapCancel: () => _setPressed(false),
+      onTapUp: (_) {
+        _setPressed(false);
+        widget.onTap();
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 120),
+        height: 85,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: background,
+          borderRadius: BorderRadius.circular(15),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x25000000),
+              blurRadius: 3,
+              offset: Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(widget.icon, color: foreground, size: 26),
+            const SizedBox(height: 6),
+            Text(
+              widget.label,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontFamily: 'Tajawal',
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: foreground,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

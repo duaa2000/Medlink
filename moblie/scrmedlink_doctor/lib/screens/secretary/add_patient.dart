@@ -21,15 +21,96 @@ class _AddPatientScreenState extends State<AddPatientScreen> {
   final AddPatientController controller = Get.put(AddPatientController());
 
   @override
+  void initState() {
+    super.initState();
+    controller.load();
+  }
+
+  @override
   void dispose() {
     Get.delete<AddPatientController>();
     super.dispose();
   }
 
-  void _handleAddPressed() {
-    if (controller.submit()) {
-      Navigator.pop(context);
+  Future<void> _handleAddPressed() async {
+    final result = await controller.submit();
+    await _handleSubmitResult(result);
+  }
+
+  Future<void> _handleSubmitResult(AddPatientSubmitResult result) async {
+    switch (result) {
+      case AddPatientSubmitSuccess():
+        if (mounted) Navigator.pop(context);
+      case AddPatientSubmitValidationFailed():
+        break; // رسائل الحقول مملوءة أصلاً عبر controller._validate.
+      case AddPatientSubmitFailure():
+        break; // البانر العام (controller.saveError) يعرضها.
+      case AddPatientSubmitNeedsOverCapacityConfirm(:final capacityDetails):
+        final confirmed = await _showOverCapacityDialog(capacityDetails);
+        if (confirmed == true) {
+          final retryResult = await controller.confirmOverCapacityAndSubmit();
+          if (!mounted) return;
+          await _handleSubmitResult(retryResult);
+        }
     }
+  }
+
+  /// حوار تأكيد تجاوز السعة (STAFF_API_DOCS §7.9) — يعرض الأرقام كما وصلت
+  /// من الخادم بلا أي حساب محلي، ولا يُعيد الإرسال إلا بموافقة صريحة.
+  Future<bool?> _showOverCapacityDialog(Map<String, dynamic> capacity) {
+    final maxPatients = capacity['max_patients'];
+    final current = capacity['current'] as Map<String, dynamic>?;
+    final resulting = capacity['resulting'] as Map<String, dynamic>?;
+
+    return showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: const Text(
+              'تجاوز السعة المخطَّطة',
+              textDirection: TextDirection.rtl,
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  'سيتجاوز هذا الحجز السعة المخططة لهذه الجلسة ($maxPatients مريضًا).',
+                  textDirection: TextDirection.rtl,
+                  textAlign: TextAlign.right,
+                ),
+                const SizedBox(height: 8),
+                if (current != null)
+                  Text(
+                    'الحالي: ${current['active_booked_visits']} محجوز (${current['over_capacity_count']} تجاوز)',
+                    textDirection: TextDirection.rtl,
+                  ),
+                if (resulting != null)
+                  Text(
+                    'بعد هذا الحجز: ${resulting['active_booked_visits']} محجوز (${resulting['over_capacity_count']} تجاوز)',
+                    textDirection: TextDirection.rtl,
+                  ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('تراجع'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text(
+                  'تأكيد المتابعة رغم تجاوز السعة',
+                  style: TextStyle(color: Color(0xFFD32F2F)),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
   }
 
   void _openSettings() {
@@ -51,96 +132,232 @@ class _AddPatientScreenState extends State<AddPatientScreen> {
             children: [
               _buildHeader(),
               Expanded(
-                child: SingleChildScrollView(
-                  physics: const BouncingScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(20, 22, 20, 30),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _buildFieldLabel('اسم المريض'),
-                      const SizedBox(height: 9),
-                      Obx(
-                        () => _buildTextField(
-                          controller: controller.nameController,
-                          keyboardType: TextInputType.name,
-                          rightIcon: Icons.people_alt_rounded,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.deny(
-                              RegExp(r'[0-9٠-٩]'),
-                            ),
-                          ],
-                          onChanged: controller.onNameChanged,
-                          errorText: controller.nameError.value,
-                        ),
-                      ),
-
-                      const SizedBox(height: 22),
-
-                      _buildFieldLabel('رقم الهاتف'),
-                      const SizedBox(height: 9),
-                      Obx(
-                        () => _buildTextField(
-                          controller: controller.phoneController,
-                          keyboardType: TextInputType.phone,
-                          rightIcon: Icons.phone_iphone_rounded,
-                          hintText: '9xx xxx xxx',
-                          inputFormatters: [
-                            FilteringTextInputFormatter.digitsOnly,
-                            LengthLimitingTextInputFormatter(10),
-                          ],
-                          onChanged: controller.onPhoneChanged,
-                          errorText: controller.phoneError.value,
-                        ),
-                      ),
-
-                      const SizedBox(height: 22),
-
-                      Obx(
-                        () => ToggleSectionCard(
-                          title: 'اختر التاريخ',
-                          enabled: controller.isDateSectionEnabled.value,
-                          onToggle: controller.toggleDateSection,
-                          errorText: controller.dateError.value,
-                          child: Obx(
-                            () => DatePillGrid(
-                              options: controller.dateOptions,
-                              selectedIndex: controller.selectedDateIndex.value,
-                              onSelect: controller.selectDate,
-                            ),
-                          ),
-                        ),
-                      ),
-
-                      const SizedBox(height: 22),
-
-                      Obx(
-                        () => ToggleSectionCard(
-                          title: 'اختر الوقت',
-                          enabled: controller.isTimeSectionEnabled.value,
-                          onToggle: controller.toggleTimeSection,
-                          errorText: controller.timeError.value,
-                          child: Obx(
-                            () => TimePillGrid(
-                              options: AddPatientController.timeOptions,
-                              selectedIndex: controller.selectedTimeIndex.value,
-                              onSelect: controller.selectTime,
-                            ),
-                          ),
-                        ),
-                      ),
-
-                      const SizedBox(height: 26),
-
-                      _buildAddButton(),
-                    ],
-                  ),
-                ),
+                child: Obx(() {
+                  if (controller.isLoading.value) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+                  final loadError = controller.loadError.value;
+                  if (loadError != null && loadError.isNotEmpty) {
+                    return _buildLoadErrorState(loadError);
+                  }
+                  return _buildForm();
+                }),
               ),
             ],
           ),
         ),
       ),
     );
+  }
+
+  Widget _buildLoadErrorState(String message) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              message,
+              textDirection: TextDirection.rtl,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontFamily: 'Tajawal',
+                fontSize: 14,
+                color: Color(0xFFD32F2F),
+              ),
+            ),
+            const SizedBox(height: 16),
+            ElevatedButton(
+              onPressed: controller.load,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.navyBlue,
+              ),
+              child: const Text(
+                'إعادة المحاولة',
+                style: TextStyle(color: Colors.white),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildForm() {
+    return SingleChildScrollView(
+      physics: const BouncingScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(20, 22, 20, 30),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildFieldLabel('اسم المريض'),
+          const SizedBox(height: 9),
+          Obx(
+            () => _buildTextField(
+              controller: controller.nameController,
+              keyboardType: TextInputType.name,
+              rightIcon: Icons.people_alt_rounded,
+              inputFormatters: [
+                FilteringTextInputFormatter.deny(RegExp(r'[0-9٠-٩]')),
+              ],
+              onChanged: controller.onNameChanged,
+              errorText: controller.nameError.value,
+            ),
+          ),
+
+          const SizedBox(height: 22),
+
+          _buildFieldLabel('رقم الهاتف'),
+          const SizedBox(height: 9),
+          Obx(
+            () => _buildTextField(
+              controller: controller.phoneController,
+              keyboardType: TextInputType.phone,
+              rightIcon: Icons.phone_iphone_rounded,
+              hintText: '9xx xxx xxx',
+              inputFormatters: [
+                FilteringTextInputFormatter.digitsOnly,
+                LengthLimitingTextInputFormatter(10),
+              ],
+              onChanged: controller.onPhoneChanged,
+              errorText: controller.phoneError.value,
+            ),
+          ),
+
+          const SizedBox(height: 22),
+
+          Obx(
+            () => ToggleSectionCard(
+              title: 'اختر التاريخ',
+              enabled: controller.isDateSectionEnabled.value,
+              onToggle: controller.toggleDateSection,
+              errorText: controller.dateError.value,
+              child: Obx(
+                () => DatePillGrid(
+                  options: controller.dateOptions,
+                  selectedIndex: controller.selectedDateIndex.value,
+                  onSelect: controller.selectDate,
+                ),
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 22),
+
+          Obx(
+            () => ToggleSectionCard(
+              title: 'اختر الوقت',
+              enabled: controller.isTimeSectionEnabled.value,
+              onToggle: controller.toggleTimeSection,
+              errorText: controller.timeError.value,
+              child: Obx(
+                () => TimePillGrid(
+                  options: controller.timeOptions,
+                  selectedIndex: controller.selectedTimeIndex.value,
+                  onSelect: controller.selectTime,
+                ),
+              ),
+            ),
+          ),
+
+          _buildSessionStatus(),
+
+          const SizedBox(height: 26),
+
+          _buildSaveError(),
+          _buildAddButton(),
+        ],
+      ),
+    );
+  }
+
+  /// حالة جلسة اليوم المختار: مؤشر تحميل أثناء جلبها، أو خطأ جلبها، أو
+  /// سعتها المتبقية كما يرسلها الخادم (عرض فقط — لا قرار محلي بالسعة).
+  Widget _buildSessionStatus() {
+    return Obx(() {
+      if (controller.isSessionLoading.value) {
+        return const Padding(
+          padding: EdgeInsets.only(top: 12),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              SizedBox(width: 8),
+              Text(
+                'جارٍ تحميل أوقات هذا اليوم وسعته...',
+                textDirection: TextDirection.rtl,
+                style: TextStyle(
+                  fontFamily: 'Tajawal',
+                  fontSize: 12,
+                  color: AppColors.darkGray,
+                ),
+              ),
+            ],
+          ),
+        );
+      }
+
+      final sessionError = controller.sessionLoadError.value;
+      if (sessionError != null && sessionError.isNotEmpty) {
+        return Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Text(
+            sessionError,
+            textDirection: TextDirection.rtl,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontFamily: 'Tajawal',
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: Color(0xFFD32F2F),
+            ),
+          ),
+        );
+      }
+
+      final capacityLabel = controller.remainingCapacityLabel;
+      if (capacityLabel == null) return const SizedBox.shrink();
+      return Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: Text(
+          capacityLabel,
+          textDirection: TextDirection.rtl,
+          textAlign: TextAlign.right,
+          style: const TextStyle(
+            fontFamily: 'Tajawal',
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: AppColors.navyBlue,
+          ),
+        ),
+      );
+    });
+  }
+
+  Widget _buildSaveError() {
+    return Obx(() {
+      final message = controller.saveError.value;
+      if (message == null || message.isEmpty) return const SizedBox.shrink();
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Text(
+          message,
+          textDirection: TextDirection.rtl,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontFamily: 'Tajawal',
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: Color(0xFFD32F2F),
+          ),
+        ),
+      );
+    });
   }
 
   // =========================================================================
@@ -158,7 +375,11 @@ class _AddPatientScreenState extends State<AddPatientScreen> {
           bottomRight: Radius.circular(38),
         ),
         boxShadow: [
-          BoxShadow(color: Color(0x25000000), blurRadius: 5, offset: Offset(0, 2)),
+          BoxShadow(
+            color: Color(0x25000000),
+            blurRadius: 5,
+            offset: Offset(0, 2),
+          ),
         ],
       ),
       child: Padding(
@@ -252,7 +473,11 @@ class _AddPatientScreenState extends State<AddPatientScreen> {
             color: AppColors.white,
             borderRadius: BorderRadius.circular(19),
             boxShadow: const [
-              BoxShadow(color: Color(0x22000000), blurRadius: 6, offset: Offset(0, 2)),
+              BoxShadow(
+                color: Color(0x22000000),
+                blurRadius: 6,
+                offset: Offset(0, 2),
+              ),
             ],
           ),
           child: TextField(
@@ -271,10 +496,19 @@ class _AddPatientScreenState extends State<AddPatientScreen> {
               border: InputBorder.none,
               hintText: hintText,
               hintTextDirection: TextDirection.rtl,
-              hintStyle: const TextStyle(color: AppColors.darkGray, fontSize: 15),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+              hintStyle: const TextStyle(
+                color: AppColors.darkGray,
+                fontSize: 15,
+              ),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 16,
+              ),
               prefixIcon: Icon(rightIcon, color: AppColors.navyBlue, size: 22),
-              prefixIconConstraints: const BoxConstraints(minWidth: 46, minHeight: 46),
+              prefixIconConstraints: const BoxConstraints(
+                minWidth: 46,
+                minHeight: 46,
+              ),
             ),
           ),
         ),
@@ -301,27 +535,42 @@ class _AddPatientScreenState extends State<AddPatientScreen> {
   // =========================================================================
 
   Widget _buildAddButton() {
-    return SizedBox(
-      width: double.infinity,
-      height: 57,
-      child: ElevatedButton(
-        onPressed: _handleAddPressed,
-        style: ElevatedButton.styleFrom(
-          backgroundColor: AppColors.navyBlue,
-          foregroundColor: AppColors.white,
-          elevation: 2,
-          shadowColor: Colors.black26,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        ),
-        child: const Text(
-          'إضافة',
-          style: TextStyle(
-            fontFamily: 'Tajawal',
-            fontSize: 17,
-            fontWeight: FontWeight.w700,
+    return Obx(() {
+      final saving = controller.isSaving.value;
+      return SizedBox(
+        width: double.infinity,
+        height: 57,
+        child: ElevatedButton(
+          onPressed: saving ? null : _handleAddPressed,
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppColors.navyBlue,
+            foregroundColor: AppColors.white,
+            disabledBackgroundColor: AppColors.navyBlue,
+            elevation: 2,
+            shadowColor: Colors.black26,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+            ),
           ),
+          child: saving
+              ? const SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.4,
+                    valueColor: AlwaysStoppedAnimation<Color>(AppColors.white),
+                  ),
+                )
+              : const Text(
+                  'إضافة',
+                  style: TextStyle(
+                    fontFamily: 'Tajawal',
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
         ),
-      ),
-    );
+      );
+    });
   }
 }

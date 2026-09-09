@@ -27,6 +27,12 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
   );
 
   @override
+  void initState() {
+    super.initState();
+    controller.load();
+  }
+
+  @override
   void dispose() {
     Get.delete<GeneralSettingsController>();
     super.dispose();
@@ -50,8 +56,9 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
     }
   }
 
-  void _handleContinuePressed() {
-    if (!controller.validate()) return;
+  Future<void> _handleContinuePressed() async {
+    final saved = await controller.save();
+    if (!saved || !mounted) return;
 
     // تمرير حالة مفتاح "الإعدادات اليومية" لشاشة الجدول الأسبوعي — تتحكم
     // بإمكانية تعديل "عدد المرضى الكلي" هناك يدويًا (راجع
@@ -78,21 +85,33 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
             children: [
               _buildHeader(),
               Expanded(
-                child: SingleChildScrollView(
-                  physics: const BouncingScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(23, 26, 23, 30),
-                  child: Column(
-                    children: [
-                      _buildSteps(),
-                      const SizedBox(height: 28),
-                      _buildDailySettings(),
-                      const SizedBox(height: 20),
-                      _buildDefaultsCard(),
-                      const SizedBox(height: 20),
-                      _buildContinueButton(),
-                    ],
-                  ),
-                ),
+                child: Obx(() {
+                  if (controller.isLoading.value) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+
+                  final loadError = controller.loadError.value;
+                  if (loadError != null && loadError.isNotEmpty) {
+                    return _buildLoadErrorState(loadError);
+                  }
+
+                  return SingleChildScrollView(
+                    physics: const BouncingScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(23, 26, 23, 30),
+                    child: Column(
+                      children: [
+                        _buildSteps(),
+                        const SizedBox(height: 28),
+                        _buildDailySettings(),
+                        const SizedBox(height: 20),
+                        _buildDefaultsCard(),
+                        const SizedBox(height: 20),
+                        _buildSaveError(),
+                        _buildContinueButton(),
+                      ],
+                    ),
+                  );
+                }),
               ),
             ],
           ),
@@ -585,30 +604,96 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
     });
   }
 
-  Widget _buildContinueButton() {
-    return SizedBox(
-      width: double.infinity,
-      height: 57,
-      child: ElevatedButton(
-        onPressed: _handleContinuePressed,
-        style: ElevatedButton.styleFrom(
-          backgroundColor: primary,
-          foregroundColor: Colors.white,
-          elevation: 2,
-          shadowColor: Colors.black26,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
-        ),
-        child: const Text(
-          'المتابعة للجدول الأسبوعي',
-          style: TextStyle(
-            fontFamily: 'Tajawal',
-            fontSize: 17,
-            fontWeight: FontWeight.w700,
-          ),
+  Widget _buildLoadErrorState(String message) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              message,
+              textDirection: TextDirection.rtl,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontFamily: 'Tajawal',
+                fontSize: 14,
+                color: errorColor,
+              ),
+            ),
+            const SizedBox(height: 16),
+            ElevatedButton(
+              onPressed: controller.load,
+              style: ElevatedButton.styleFrom(backgroundColor: primary),
+              child: const Text(
+                'إعادة المحاولة',
+                style: TextStyle(color: Colors.white),
+              ),
+            ),
+          ],
         ),
       ),
     );
+  }
+
+  Widget _buildSaveError() {
+    return Obx(() {
+      final message = controller.saveError.value;
+      if (message == null || message.isEmpty) return const SizedBox.shrink();
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Text(
+          message,
+          textDirection: TextDirection.rtl,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontFamily: 'Tajawal',
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: errorColor,
+          ),
+        ),
+      );
+    });
+  }
+
+  Widget _buildContinueButton() {
+    return Obx(() {
+      final saving = controller.isSaving.value;
+      return SizedBox(
+        width: double.infinity,
+        height: 57,
+        child: ElevatedButton(
+          onPressed: saving ? null : _handleContinuePressed,
+          style: ElevatedButton.styleFrom(
+            backgroundColor: primary,
+            foregroundColor: Colors.white,
+            disabledBackgroundColor: primary,
+            elevation: 2,
+            shadowColor: Colors.black26,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+            ),
+          ),
+          child: saving
+              ? const SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.4,
+                    valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                  ),
+                )
+              : const Text(
+                  'المتابعة للجدول الأسبوعي',
+                  style: TextStyle(
+                    fontFamily: 'Tajawal',
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+        ),
+      );
+    });
   }
 }

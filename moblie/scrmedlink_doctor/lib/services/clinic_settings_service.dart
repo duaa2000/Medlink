@@ -1,0 +1,122 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:http/http.dart' as http;
+
+import '../core/constants/api_constants.dart';
+import '../core/network/api_exception.dart';
+import '../models/clinic_settings.dart';
+import 'auth_service.dart';
+
+/// إعدادات العيادة (`GET|PATCH /api/v1/staff/clinics/{clinic}/settings`).
+///
+/// أول نداء يُبنى على واجهة v1 المغلَّفة في هذا المشروع؛ الشكل بسيط عمدًا
+/// (بلا طبقة عميل HTTP مشتركة بعد) ليطابق أسلوب [AuthService] الحالي، وليس
+/// لأن هذا نمط نهائي — إن تكرّرت نفس الحاجة (فكّ المغلّف، إرفاق التوكن) في
+/// واجهة v1 قادمة (كالجدول الأسبوعي) يستحق استخراجها إلى عميل مشترك حينها.
+class ClinicSettingsService {
+  ClinicSettingsService({AuthService? authService})
+    : _auth = authService ?? AuthService();
+
+  final AuthService _auth;
+
+  Future<Map<String, String>> _headers({bool hasBody = false}) async {
+    final token = await _auth.readAccessToken();
+    if (token == null || token.isEmpty) {
+      throw const ApiException('انتهت الجلسة، يرجى تسجيل الدخول من جديد.');
+    }
+    return {
+      'Accept': 'application/json',
+      if (hasBody) 'Content-Type': 'application/json',
+      'Authorization': 'Bearer $token',
+    };
+  }
+
+  Future<ClinicSettings> fetch(int clinicId) async {
+    final response = await _send(
+      () async => http.get(
+        Uri.parse(ApiConstants.clinicSettingsEndpoint(clinicId)),
+        headers: await _headers(),
+      ),
+    );
+    return ClinicSettings.fromJson(_unwrap(response));
+  }
+
+  /// تحديث جزئي: تُرسَل الحقول المتغيّرة فقط — الخادم لا يشترط إرسال كل
+  /// الحقول معًا (كل حقل `sometimes` في قواعد التحقق).
+  ///
+  /// `doctor_id`/`governorate_id`/`status`/`clinic_id` ممنوعة (`prohibited`)
+  /// ولا تُمرَّر من هنا إطلاقًا.
+  Future<ClinicSettings> update(
+    int clinicId, {
+    String? patientNotes,
+    num? examinationFee,
+    int? standardAppointmentDurationMinutes,
+    bool? dailyBookingEnabled,
+  }) async {
+    final body = <String, dynamic>{
+      if (patientNotes != null) 'patient_notes': patientNotes,
+      if (examinationFee != null) 'examination_fee': examinationFee,
+      if (standardAppointmentDurationMinutes != null)
+        'standard_appointment_duration_minutes':
+            standardAppointmentDurationMinutes,
+      if (dailyBookingEnabled != null)
+        'daily_booking_enabled': dailyBookingEnabled,
+    };
+
+    final response = await _send(
+      () async => http.patch(
+        Uri.parse(ApiConstants.clinicSettingsEndpoint(clinicId)),
+        headers: await _headers(hasBody: true),
+        body: jsonEncode(body),
+      ),
+    );
+    return ClinicSettings.fromJson(_unwrap(response));
+  }
+
+  Future<http.Response> _send(Future<http.Response> Function() request) async {
+    try {
+      // بلا مهلة (timeout) بالاتفاق نفسه المعتمَد في auth_service.dart:
+      // الباكند المحلي قد يستغرق 30-60+ ثانية لأول طلب.
+      return await request();
+    } on SocketException {
+      throw const ApiException('لا يمكن الاتصال بالخادم، تحقق من الشبكة.');
+    } on http.ClientException {
+      throw const ApiException('لا يمكن الاتصال بالخادم، تحقق من الشبكة.');
+    }
+  }
+
+  /// يفكّ المغلّف الموحّد {success, message, data, errors} ويُرجع `data`،
+  /// أو يرمي [ApiException] حاملة رسالة كل حقل عند فشل التحقق.
+  Map<String, dynamic> _unwrap(http.Response response) {
+    final Map<String, dynamic> envelope = response.body.isNotEmpty
+        ? jsonDecode(response.body) as Map<String, dynamic>
+        : <String, dynamic>{};
+
+    if (response.statusCode == 200 && envelope['success'] == true) {
+      return envelope['data'] as Map<String, dynamic>;
+    }
+
+    if (response.statusCode == 401) {
+      throw const ApiException('انتهت الجلسة، يرجى تسجيل الدخول من جديد.');
+    }
+
+    final errors = envelope['errors'] as Map<String, dynamic>?;
+    final rawDetails = errors?['details'] as Map<String, dynamic>?;
+    final fieldErrors = <String, String>{};
+    rawDetails?.forEach((field, value) {
+      if (value is List && value.isNotEmpty) {
+        fieldErrors[field] = value.first.toString();
+      } else if (value is String) {
+        fieldErrors[field] = value;
+      }
+    });
+
+    throw ApiException(
+      (envelope['message'] as String?) ?? 'حدث خطأ غير متوقع، حاول مجددًا.',
+      code: errors?['code'] as String?,
+      fieldErrors: fieldErrors.isEmpty ? null : fieldErrors,
+    );
+  }
+}

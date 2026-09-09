@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -81,59 +82,78 @@ class AuthService {
 
   static const _accessTokenKey = 'staff_access_token';
   static const _refreshTokenKey = 'staff_refresh_token';
+  static const _clinicIdKey = 'staff_clinic_id';
 
   Future<StaffLoginResult> loginStaff({
     required String phone,
     required String password,
   }) async {
-    final response = await http.post(
-      Uri.parse(ApiConstants.staffLoginEndpoint),
-      headers: const {'Content-Type': 'application/json'},
-      body: jsonEncode({'phone': phone, 'password': password}),
-    );
+    try {
+      // بلا أي مهلة (timeout): الباكند المحلي عبر Docker على Windows قد
+      // يستغرق 30-60+ ثانية لأول طلب، وأي مهلة قصيرة تقطع الاتصال قبل وصول
+      // الاستجابة فيظهر خطأ زائف حتى إن كان الباكند يعمل فعليًا. الطلب
+      // ينتظر الاستجابة الحقيقية مهما طال وقتها.
+      final response = await http.post(
+        Uri.parse(ApiConstants.staffLoginEndpoint),
+        headers: const {'Content-Type': 'application/json'},
+        body: jsonEncode({'phone': phone, 'password': password}),
+      );
 
-    final Map<String, dynamic> body = response.body.isNotEmpty
-        ? jsonDecode(response.body) as Map<String, dynamic>
-        : <String, dynamic>{};
+      final Map<String, dynamic> body = response.body.isNotEmpty
+          ? jsonDecode(response.body) as Map<String, dynamic>
+          : <String, dynamic>{};
 
-    switch (response.statusCode) {
-      case 200:
-        final accessToken = body['access_token'] as String;
-        final refreshToken = body['refresh_token'] as String;
-        final staff = StaffInfo.fromJson(
-          body['staff'] as Map<String, dynamic>,
-        );
+      switch (response.statusCode) {
+        case 200:
+          final accessToken = body['access_token'] as String;
+          final refreshToken = body['refresh_token'] as String;
+          final staff = StaffInfo.fromJson(
+            body['staff'] as Map<String, dynamic>,
+          );
 
-        await _secureStorage.write(key: _accessTokenKey, value: accessToken);
-        await _secureStorage.write(
-          key: _refreshTokenKey,
-          value: refreshToken,
-        );
+          await _secureStorage.write(key: _accessTokenKey, value: accessToken);
+          await _secureStorage.write(
+            key: _refreshTokenKey,
+            value: refreshToken,
+          );
+          // يُحفَظ فور تسجيل الدخول حتى لا تحتاج كل شاشة تستعمل عيادتها
+          // (كالإعدادات) نداء GET /me إضافيًا لمجرّد معرفة المعرّف.
+          await _secureStorage.write(
+            key: _clinicIdKey,
+            value: staff.clinicId.toString(),
+          );
 
-        return StaffLoginResult(
-          accessToken: accessToken,
-          refreshToken: refreshToken,
-          staff: staff,
-        );
+          return StaffLoginResult(
+            accessToken: accessToken,
+            refreshToken: refreshToken,
+            staff: staff,
+          );
 
-      case 422:
-        throw AuthException(
-          (body['message'] as String?) ?? 'بيانات الدخول غير صحيحة.',
-        );
+        case 422:
+          throw AuthException(
+            (body['message'] as String?) ?? 'بيانات الدخول غير صحيحة.',
+          );
 
-      case 429:
-        throw const AuthException(
-          'تم تجاوز عدد المحاولات المسموح، حاول لاحقًا.',
-        );
+        case 429:
+          throw const AuthException(
+            'تم تجاوز عدد المحاولات المسموح، حاول لاحقًا.',
+          );
 
-      default:
-        throw const AuthException('حدث خطأ غير متوقع، حاول مجددًا.');
+        default:
+          throw const AuthException('حدث خطأ غير متوقع، حاول مجددًا.');
+      }
+    } on TimeoutException {
+      throw const AuthException('انتهت مهلة الاتصال بالخادم، تحقق من شبكتك.');
+    } catch (e) {
+      if (e is AuthException) rethrow;
+      throw const AuthException('فشل الاتصال بالخادم، تأكد من تشغيل الباكند.');
     }
   }
 
   Future<void> clearStoredTokens() async {
     await _secureStorage.delete(key: _accessTokenKey);
     await _secureStorage.delete(key: _refreshTokenKey);
+    await _secureStorage.delete(key: _clinicIdKey);
   }
 
   /// هل يوجد تسجيل دخول محفوظ من مرة سابقة؟ تُستخدم عند بدء تشغيل التطبيق
@@ -141,5 +161,55 @@ class AuthService {
   Future<bool> hasStoredSession() async {
     final token = await _secureStorage.read(key: _accessTokenKey);
     return token != null && token.isNotEmpty;
+  }
+
+  /// تُستخدَم من أي خدمة أخرى (كإعدادات العيادة) لإرفاق `Authorization`.
+  Future<String?> readAccessToken() => _secureStorage.read(key: _accessTokenKey);
+
+  /// معرّف عيادة الموظف الحالي، محفوظ منذ تسجيل الدخول. `null` فقط لجلسة
+  /// قديمة سُجِّلت قبل إضافة هذا الحفظ — عندها استخدم [fetchAndCacheClinicId].
+  Future<int?> readClinicId() async {
+    final value = await _secureStorage.read(key: _clinicIdKey);
+    return value == null ? null : int.tryParse(value);
+  }
+
+  /// يجلب معرّف العيادة من `GET /api/v1/staff/me` ويخزّنه للاستخدام القادم.
+  /// حالة احتياطية فقط لجلسة سابقة على إضافة هذا الحفظ في [loginStaff].
+  Future<int> fetchAndCacheClinicId() async {
+    final token = await readAccessToken();
+    if (token == null || token.isEmpty) {
+      throw const AuthException('انتهت الجلسة، يرجى تسجيل الدخول من جديد.');
+    }
+
+    final http.Response response;
+    try {
+      response = await http.get(
+        Uri.parse(ApiConstants.meEndpoint),
+        headers: {
+          'Accept': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+      );
+    } on SocketException {
+      throw const AuthException('لا يمكن الاتصال بالخادم، تحقق من الشبكة.');
+    } on http.ClientException {
+      throw const AuthException('لا يمكن الاتصال بالخادم، تحقق من الشبكة.');
+    }
+
+    if (response.statusCode == 401) {
+      throw const AuthException('انتهت الجلسة، يرجى تسجيل الدخول من جديد.');
+    }
+
+    final envelope = jsonDecode(response.body) as Map<String, dynamic>;
+    if (response.statusCode != 200 || envelope['success'] != true) {
+      throw const AuthException('تعذّر التحقق من بيانات الجلسة.');
+    }
+
+    final data = envelope['data'] as Map<String, dynamic>;
+    final clinic = data['clinic'] as Map<String, dynamic>;
+    final clinicId = clinic['clinic_id'] as int;
+
+    await _secureStorage.write(key: _clinicIdKey, value: clinicId.toString());
+    return clinicId;
   }
 }
