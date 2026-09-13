@@ -131,14 +131,25 @@ class PolicyRegistrationTest extends TestCase
         $this->assertTrue($patient->can('create', Visit::class));
     }
 
-    public function test_session_adjustment_is_denied_to_staff(): void
+    /**
+     * Postponement is authorized by clinic scope since §7.7 contracted it.
+     * Whether a *particular* postponement is legal is a domain rule the
+     * service enforces, not an authorization question.
+     */
+    public function test_session_adjustment_is_allowed_within_the_staff_members_clinic(): void
     {
-        // Postponement needs delay propagation (§12) and the internal ordering
-        // key (§8.2, UNRESOLVED).
         $staff = ClinicStaff::factory()->create(['status' => 'active']);
         $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
 
-        $this->assertFalse($staff->can('adjust', $session));
+        $this->assertTrue($staff->can('adjust', $session));
+    }
+
+    public function test_session_adjustment_is_denied_across_clinics(): void
+    {
+        $staff = ClinicStaff::factory()->create(['status' => 'active']);
+        $foreign = SessionVisit::factory()->create();
+
+        $this->assertFalse($staff->can('adjust', $foreign));
     }
 
     public function test_a_patient_may_view_only_their_own_appointment(): void

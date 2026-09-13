@@ -81,6 +81,14 @@ Route::middleware('throttle:api-write')->group(function (): void {
     Route::post('/sessions/{sessionVisit}/resume', [SessionController::class, 'resume'])
         ->whereNumber('sessionVisit')->name('sessions.resume');
 
+    // 7.7. Idempotent because the different-day path creates bookings in the
+    // target session: a retry after a timeout must not move the same patient
+    // twice. The same-day path is refused at the service layer pending a
+    // specification decision (11a.1 versus 12.4).
+    Route::post('/sessions/{sessionVisit}/postpone', [SessionController::class, 'postpone'])
+        ->middleware('idempotent')
+        ->whereNumber('sessionVisit')->name('sessions.postpone');
+
     Route::post('/sessions/{sessionVisit}/cancel-day', [SessionController::class, 'cancelDay'])
         ->whereNumber('sessionVisit')->name('sessions.cancel-day');
 
@@ -119,14 +127,6 @@ Route::post('/events/ticket', [RealtimeTicketController::class, 'store'])
 | derivation, once none of its appointments is waiting or active — see
 | SessionLifecycleService::completeIfFinished(). The planned end_time is never
 | a deadline (Spec §15). SessionVisitPolicy::complete() denies unconditionally.
-|
-| No postponement route. Unlike everything else here, this one is absent for
-| want of a contract rather than a rule: Spec §11a approves postponement in
-| full, but its route, request schema and error codes are unwritten
-| (STAFF_API_DOCS §7.7), and guessing them would create exactly the
-| unapproved surface CLAUDE.md §7 exists to prevent.
-| SessionVisitPolicy::adjust() denies unconditionally, so the endpoint cannot
-| be enabled by adding a route alone.
 |
 | No timed-interruption route: unnecessary rather than deferred. pause and
 | resume already bound an interruption and their elapsed time is its duration

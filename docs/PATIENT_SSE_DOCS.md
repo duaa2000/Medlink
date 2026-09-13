@@ -186,11 +186,17 @@ cancelled — by the patient themselves or by clinic staff.
 
 | Field | Notes |
 |---|---|
-| `change_type` | `booked`, `status_changed`, or `cancelled` |
+| `change_type` | `booked`, `status_changed`, `cancelled`, or `postponed` |
 | `status` | Uses the **same patient-facing status set as `PATIENT_API_DOCS.md` §7.5/§9** — the internal `deferred` status is always shown as `late`, exactly as on the REST contract. Never `deferred`. |
 | `queue_number` | May be absent/`null` if not yet assigned — same unassigned case as the REST contract (`PATIENT_API_DOCS.md` §7.5) |
 | `expected_time` | Same derivation as the REST contract; only ever moves later, never earlier |
 | `actor` | Who made the change — `patient` (the patient's own action) or `staff` |
+
+**`postponed`** means the clinic moved this appointment later (`STAFF_API_DOCS.md` §7.7). It always
+arrives as a pair: `postponed` for the appointment being replaced, then `booked` for the new one — which
+carries a **new** `queue_number` and a later `expected_time`, whether the move is to a later hour the same
+day or to another day. Show the new appointment; the postponed one is finished.
+**A patient never postpones**; their own action remains cancellation.
 
 ### 7.2 `session.queue_recalculated`
 
@@ -300,9 +306,6 @@ the browser's built-in retry.
 - **No mobile push notifications.** This stream only delivers while the app has an open
   connection in the foreground; background/offline delivery (APNs/FCM) is a separate,
   unimplemented feature.
-- **No postponement events yet.** Postponement (Spec §11a) is an approved domain rule, but its
-  endpoint is not yet built (`PATIENT_API_DOCS.md` §11), so no `visit.changed` with
-  `change_type: "postponed"` exists yet.
 
 ---
 
@@ -310,4 +313,5 @@ the browser's built-in retry.
 
 | Version | Date | Change |
 |---|---|---|
+| v2 draft | 2026-09-09 | **`postponed` added to `visit.changed`.** Postponement is now contracted in `STAFF_API_DOCS.md` §7.7, so the "No postponement events yet" non-goal is removed. A `postponed` event means the clinic moved the appointment later; `queue_number` is unchanged for a same-day move, while a move to another day arrives as `cancelled` for the old appointment and `booked` for the new one. Patients still cannot postpone — their own action remains cancellation. No other event, field, or connection behaviour changed. |
 | v1 draft | 2026-08-26 | Initial contract: ticket-based authentication, `visit.changed` and `session.queue_recalculated` events, connection lifecycle, and client notes for Flutter and Blade/JS. |

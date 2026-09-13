@@ -139,20 +139,22 @@ class RouteGuardArchitectureTest extends TestCase
     }
 
     /**
-     * Narrowed rather than removed. Booking creation is now built (Spec §4), so
-     * only postponement remains absent: its rule is approved (§11a) but its
-     * route, request schema and error codes are not written, and building it by
-     * guessing them is exactly what this guard exists to prevent.
+     * Retired as a guard, kept as a record. Postponement was absent while its
+     * contract was unwritten; STAFF_API_DOCS.md §7.7 now specifies it, so the
+     * route exists and the guard would be asserting the opposite of the truth.
+     *
+     * What replaced the guard is narrower and still real: the same-day half is
+     * refused at the domain layer because Spec §11a.1 and §12.4 contradict each
+     * other — see PostponementTest::test_same_day_postponement_is_refused_as_unspecified().
      */
-    public function test_no_postpone_route_exists_yet(): void
+    public function test_the_postpone_route_is_contracted_and_present(): void
     {
-        foreach ($this->apiRoutes() as $route) {
-            $this->assertStringNotContainsString(
-                'postpone',
-                $route->uri(),
-                'Postponement has an approved rule but no approved contract yet.'
-            );
-        }
+        $uris = array_map(fn ($route) => $route->uri(), $this->apiRoutes());
+
+        $this->assertNotEmpty(
+            array_filter($uris, fn (string $uri) => str_contains($uri, 'postpone')),
+            'Postponement is contracted in STAFF_API_DOCS.md §7.7 and should be routed.'
+        );
     }
 
     /**

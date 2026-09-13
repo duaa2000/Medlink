@@ -266,12 +266,26 @@ class StaffEndpointsTest extends TestCase
             ->assertJsonPath('data.session_date', $today->toDateString());
     }
 
+    /**
+     * 404 means the weekday carries no template — never merely that nobody has
+     * opened the day yet, since §7.1 materializes a templated future date on
+     * demand.
+     *
+     * Both the template's weekday and the requested one are pinned. This test
+     * previously created the factory's default template and asked for
+     * `today + 1 year`, which is a Sunday whenever today is a Saturday — and
+     * the factory's default weekday is Sunday, so the session materialized and
+     * the endpoint correctly answered 200. The assertion was date-dependent,
+     * not the endpoint.
+     */
     public function test_by_date_returns_404_when_the_clinic_has_no_session_that_day(): void
     {
         $staff = $this->actingAsStaff();
-        ScheduleTemplate::factory()->forClinic($staff->clinic)->create();
+        ScheduleTemplate::factory()->forClinic($staff->clinic)->onDay('sunday')->create();
 
-        $this->getJson('/api/v1/staff/sessions/by-date/'.Carbon::today()->addYear()->toDateString())
+        $mondayNextYear = Carbon::today()->addYear()->next(Carbon::MONDAY);
+
+        $this->getJson('/api/v1/staff/sessions/by-date/'.$mondayNextYear->toDateString())
             ->assertNotFound()
             ->assertJsonPath('errors.code', 'NOT_FOUND');
     }
@@ -630,17 +644,29 @@ class StaffEndpointsTest extends TestCase
         $this->assertSame('open', $foreign->fresh()->status);
     }
 
-    public function test_no_postpone_or_interruption_route_exists(): void
+    /**
+     * Postponement is built (§7.7) and staff may reach it; a timed-interruption
+     * route remains absent because it is unnecessary rather than deferred —
+     * pause/resume already bound an interruption (Spec §14.2).
+     */
+    public function test_postponement_is_permitted_and_no_interruption_route_exists(): void
     {
         $staff = $this->actingAsStaff();
         $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
 
-        // Deferred: Spec §12 delay propagation and the §8.2 internal ordering key
-        // are not implementable, and §14.2's interruption duration has nowhere to
-        // be recorded.
-        $this->postJson("/api/v1/staff/sessions/{$session->id}/postpone")->assertNotFound();
+        $this->assertTrue($staff->can('adjust', $session));
         $this->postJson("/api/v1/staff/sessions/{$session->id}/interrupt")->assertNotFound();
-        $this->assertFalse($staff->can('adjust', $session));
+    }
+
+    public function test_staff_cannot_postpone_in_another_clinic(): void
+    {
+        $this->actingAsStaff();
+        $foreign = SessionVisit::factory()->create();
+
+        $this->postJson("/api/v1/staff/sessions/{$foreign->id}/postpone", [
+            'mode' => 'single',
+            'visit_id' => 1,
+        ])->assertForbidden();
     }
 
     public function test_an_illegal_transition_reports_the_current_status(): void
@@ -700,7 +726,14 @@ class StaffEndpointsTest extends TestCase
         $this->assertSame($number, $visit->fresh()->queue_number);
     }
 
-    public function test_postponing_is_rejected(): void
+    /**
+     * Cancelling the day and postponing are different operations with different
+     * endpoints — §7.6 versus §7.7 — and cancel-day moves nobody. Sending a
+     * postponement action here is a validation error, not a silently ignored
+     * value. (Renamed from `test_postponing_is_rejected`, which read as though
+     * postponement were refused everywhere; it is implemented, at its own route.)
+     */
+    public function test_the_cancel_day_endpoint_does_not_accept_a_postponement_action(): void
     {
         $staff = $this->actingAsStaff();
         $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
@@ -845,19 +878,17 @@ class StaffEndpointsTest extends TestCase
     // -------------------------------------------------------------- deferrals
 
     /**
-     * Booking creation is built (Spec §4); postponement is not. Its rule is
-     * approved (§11a) but its route and error codes are unwritten, and
-     * SessionVisitPolicy::adjust() still denies unconditionally.
+     * Postponement creates appointments on its different-day path, so it must
+     * carry the idempotency middleware for the same reason booking does: a
+     * client that times out cannot tell whether the move landed.
      */
-    public function test_no_postpone_route_exists(): void
+    public function test_the_postpone_route_exists_and_is_idempotent(): void
     {
-        foreach (Route::getRoutes()->getRoutes() as $route) {
-            if (! str_starts_with($route->uri(), 'api/v1/')) {
-                continue;
-            }
+        $route = collect(Route::getRoutes()->getRoutes())
+            ->first(fn ($candidate) => str_contains($candidate->uri(), 'postpone'));
 
-            $this->assertStringNotContainsString('postpone', $route->uri());
-        }
+        $this->assertNotNull($route, 'The postponement route should exist (§7.7).');
+        $this->assertContains('idempotent', $route->gatherMiddleware());
     }
 
     public function test_a_patient_token_cannot_reach_any_staff_route(): void

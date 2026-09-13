@@ -1002,7 +1002,7 @@ The scheduling rules are now approved in [`SCHEDULING_ALGORITHM_SPECIFICATION.md
 
 ### Endpoint status
 
-**Booking creation is documented and unblocked** (§7.8). Rescheduling remains unwritten. The persistence supporting the nullable `queue_number` state, the internal ordering key, and idempotency-key storage is specified in Spec §20 and is no longer deferred.
+**Booking creation is documented and unblocked** (§7.8). **Rescheduling is not a patient capability at all** — postponement is staff-only and fully contracted on the staff side (`STAFF_API_DOCS.md` §7.7); a patient's own action remains cancellation. The persistence supporting the nullable `queue_number` state, the internal ordering key, and idempotency-key storage is specified in Spec §20 and is no longer deferred.
 
 **For client developers:** the rules above are stable and safe to design against — in particular, build on the guarantee that `expected_time` never moves earlier, that an assigned `queue_number` never changes, and that `doctor_started` — never the clock — is the only signal that examinations have begun.
 

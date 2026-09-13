@@ -14,11 +14,11 @@ class CancelSessionDayRequest extends FormRequest
     public function rules(): array
     {
         return [
-            // Only cancel_day is accepted. postpone_selected and postpone_day
-            // move patients to another date, which needs the delay-propagation
-            // rules (Scheduling Spec §12) and the internal ordering key (§8.2,
-            // still UNRESOLVED). Sending either is a validation error, not a
-            // silently ignored value.
+            // Only cancel_day is accepted. Postponement is a different
+            // operation with its own endpoint (STAFF_API_DOCS.md §7.7):
+            // cancelling the day moves nobody. Sending postpone_selected or
+            // postpone_day here is a validation error, not a silently
+            // ignored value.
             'action' => ['required', 'in:cancel_day'],
             'reason' => ['required', 'string', 'max:255'],
         ];

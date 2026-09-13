@@ -65,16 +65,19 @@ class SessionVisitPolicy
     }
 
     /**
-     * Postponement — moving patients to another date.
+     * Postponement — moving appointments later (STAFF_API_DOCS.md §7.7).
      *
-     * Denied unconditionally, and present rather than omitted so the refusal is
-     * explicit and testable. Postponement needs the delay-propagation rules
-     * (Scheduling Spec §12) and the internal ordering key (§8.2), whose gap width
-     * and rebalance trigger are still UNRESOLVED (§20 item 4). No route exposes
-     * this today; the ability exists so that adding one cannot silently allow it.
+     * An ordinary clinic-scope check since Spec v6 §11a approved the rule and
+     * §7.7 contracted the endpoint. Both staff roles may postpone: `doctor` and
+     * `secretary` have identical privileges throughout.
+     *
+     * Authorization covers the **source** session, which is the route's model.
+     * A different-day postponement also touches a target session, and its
+     * clinic is verified in the service — a policy that sees only the route
+     * model cannot speak for a session named in the request body.
      */
     public function adjust(Authenticatable $user, SessionVisit $session): bool
     {
-        return false;
+        return $this->staffBelongsToClinic($user, $session->clinic_id);
     }
 }

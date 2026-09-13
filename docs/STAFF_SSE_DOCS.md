@@ -192,11 +192,24 @@ different staff member than the one connected).
 
 | Field | Notes |
 |---|---|
-| `change_type` | `booked`, `status_changed`, or `cancelled` |
+| `change_type` | `booked`, `status_changed`, `cancelled`, or `postponed` |
 | `status` | Uses the **raw internal status set**, matching `StaffVisitResource` (`STAFF_API_DOCS.md`) — includes `deferred` as-is; unlike the patient stream, this is never remapped |
 | `queue_number` | May be absent/`null` if not yet assigned — same unassigned case as the REST contract |
 | `expected_time` | Same derivation as the REST contract; only ever moves later, never earlier |
 | `actor` | Who made the change — `patient` or `staff` (with the acting staff member's id) |
+
+**`postponed`** is emitted once per affected appointment when staff postpone (`STAFF_API_DOCS.md` §7.7),
+followed by a single `session.queue_recalculated` for any patient who was *not* postponed but whose
+`expected_time` shifted.
+
+A postponement never moves an appointment: the original is cancelled in place and a new one is created.
+So **every** postponement surfaces as a pair — `postponed` on the original, then `booked` on the new
+appointment. Same-day, both arrive on this session's stream; different-day, the `booked` event arrives on
+the target session's. Do not expect one appointment to change its position or its session: follow the new
+`visit_id`.
+
+`actor` is present on this event as it is on every other. That is transport metadata for the client and
+does not contradict Spec §19: **nothing about who postponed is persisted.**
 
 ### 7.2 `session.lifecycle_changed`
 
@@ -323,9 +336,6 @@ the browser's built-in retry.
 - **No mobile push notifications.** This stream only delivers while the app has an open
   connection in the foreground; background/offline delivery (APNs/FCM) is a separate,
   unimplemented feature.
-- **No postponement events yet.** Postponement (Spec §11a) is an approved domain rule, but its
-  endpoint is not yet built (`STAFF_API_DOCS.md` §11), so no `visit.changed` with
-  `change_type: "postponed"` exists yet.
 
 ---
 
@@ -333,4 +343,5 @@ the browser's built-in retry.
 
 | Version | Date | Change |
 |---|---|---|
+| v2 draft | 2026-09-09 | **`postponed` added to `visit.changed`.** Postponement is now contracted in `STAFF_API_DOCS.md` §7.7, so the "No postponement events yet" non-goal is removed. A postponement emits one `postponed` event per affected appointment plus a single `session.queue_recalculated` for the patients who were not postponed but whose `expected_time` shifted behind them. A different-day postponement cancels the source and creates a new appointment, so it surfaces as `postponed` on the source and `booked` in the target session's stream rather than as one appointment changing session. No other event, field, or connection behaviour changed. |
 | v1 draft | 2026-08-26 | Initial contract: ticket-based authentication, `visit.changed`, `session.lifecycle_changed`, and `session.queue_recalculated` events, clinic-scoped channel, connection lifecycle, and client notes for Flutter and Blade/JS. |

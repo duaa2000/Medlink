@@ -302,9 +302,9 @@ class SessionLifecycleService
      * The doctor cannot work today: record the adjustment and cancel the day's
      * appointments.
      *
-     * Patients are not moved anywhere. Moving them is postponement, which needs
-     * the delay-propagation rules (Spec §12) and the internal ordering key
-     * (§8.2, UNRESOLVED) and is therefore deferred.
+     * Patients are not moved anywhere. Moving them is postponement — a
+     * separate operation with its own service and endpoint
+     * (PostponementService, STAFF_API_DOCS.md §7.7).
      *
      * @return array{session: SessionVisit, adjustment: SessionAdjustment, cancelled_visits_count: int}
      */

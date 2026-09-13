@@ -74,6 +74,10 @@ Branch on `errors.code`, never on `message` — it is localized and may change.
 | `SESSION_NOT_ACTIVE` | 409 | Session state does not permit this action |
 | `INVALID_STATUS_TRANSITION` | 409 | Appointment cannot move to that status |
 | `CANCELLATION_NOT_ALLOWED` | 409 | Appointment cannot be cancelled in its current state |
+| `OVER_CAPACITY_CONFIRMATION_REQUIRED` | 409 | Booking would exceed the session capacity and was not confirmed (§7.9) |
+| `POSTPONE_CONFIRMATION_REQUIRED` | 409 | Postponement was described but not confirmed (§7.7) |
+| `POSTPONE_WOULD_MOVE_EARLIER` | 409 | Postponement target is earlier than an already-published `expected_time` (§7.7) |
+| `VISIT_ALREADY_FINISHED` | 409 | Appointment is `completed` or `no_show` and cannot be postponed (§7.7) |
 | `RATE_LIMITED` | 429 | Throttled. Honour `Retry-After` |
 | `SCHEDULING_RULE_NOT_SPECIFIED` | 501 | Reserved for the few rules still marked UNRESOLVED in the Scheduling Algorithm specification (§11). No longer a blanket block |
 | `SERVER_ERROR` | 500 | Unexpected failure. Never contains internal detail |
@@ -617,7 +621,7 @@ POST /api/v1/staff/sessions/{sessionVisit}/cancel-day
 | `action` | `required\|in:cancel_day` |
 | `reason` | `required\|string\|max:255` |
 
-`action` accepts **only** `cancel_day`. Postponing — moving patients to another date — requires the delay-propagation rules of Spec §12 and the internal ordering key of §8.2, neither of which is implementable yet. See §7.7.
+`action` accepts **only** `cancel_day`. Postponing — moving patients to another date — is a different operation with its own route and its own contract: see §7.7. Cancelling the day moves nobody.
 
 Only non-terminal appointments are cancelled; already-completed ones keep their recorded outcome. Nobody is renumbered: each cancelled row keeps its queue number, so the sequence legitimately gains gaps.
 
@@ -633,64 +637,171 @@ Only non-terminal appointments are cancelled; already-completed ones keep their 
 
 Patients are **not** automatically moved to another day. Notification delivery is out of scope pending the notification specification.
 
-### 7.7 Postponement — specified
+### 7.7 Postpone appointments
 
-*(Approved in Scheduling Spec v6 §11a. This section previously read "Postponement and timed interruptions — deferred"; postponement is no longer deferred, and the rule is no longer blocked on anything.)*
+```
+POST /api/v1/staff/sessions/{sessionVisit}/postpone
+```
+
+*(Rule approved in Scheduling Spec v6 §11a; contracted here in v7. This section previously read "Postponement — specified" and ended in a to-do list; the route, request schema, and error codes below replace it.)*
 
 **Purpose.** Move one appointment, or a group of them, **later** — within the same day or to a different day. Implements user stories US-S12, US-S13, and the postpone half of US-S22.
 
-Postponement introduces **no new placement machinery.** It reuses the routes of §7.3 and the numbering rules already documented there.
+**Access:** `auth:staff`, both roles, own clinic only. **`Idempotency-Key` header: required** — the different-day path creates bookings, so §2's contract governs it by definition.
 
-#### Single patient
+Postponement introduces **no new placement machinery.** It reuses the routes of §7.3 and the numbering rules already documented there. It also introduces **no new storage**: `session_adjustments` already carries the `postpone_selected` and `postpone_day` actions, and `adjustment_affected_visits` already carries `new_queue_number` and `new_session_visit_id` (Spec §20.4).
 
-The patient receives a new internal ordering key at the requested position, routed exactly as any other placement:
+#### Request
 
-| New position falls… | Route | Capped? |
+| Field | Validation |
+|---|---|
+| `mode` | `required\|in:single,group` |
+| `visit_id` | `required_if:mode,single\|integer`. Must be an appointment of `{sessionVisit}` |
+| `from_time` | `required_if:mode,group\|date_format:H:i`. Start of the selected range |
+| `to_time` | `nullable\|date_format:H:i\|after:from_time`. **Null means "to the end of the session"** — the "everything from 12:00 onward" selection |
+| `target_session_id` | `nullable\|integer`. **Its presence is the same-day / different-day discriminator.** Must belong to the same clinic, be **`open`**, and fall strictly later than the source session |
+| `target_time` | `required_if:mode,single\|date_format:H:i` for a same-day move; `nullable` when `target_session_id` is present, in which case the target session's own placement decides |
+| `shift_minutes` | `required_if:mode,group\|integer\|min:1` for a same-day shift; `prohibited` when `target_session_id` is present |
+| `confirm` | `boolean`, default `false`. See the confirmation exchange below |
+| `confirm_over_capacity` | `boolean`, default `false`. Different-day only — the re-booking is subject to the target's capacity rules exactly as §7.9's booking is |
+
+#### The four shapes
+
+Read this table rather than inferring the combinations from the `required_if` chains above.
+
+| `mode` | Day | You send | What happens |
+|---|---|---|---|
+| `single` | Same | `visit_id`, `target_time` | Cancelled in place, re-placed later in this session. **New** `queue_number` |
+| `single` | Different | `visit_id`, `target_session_id`, optional `target_time` | Cancelled here, re-booked there. **New** `queue_number` by the target's rules |
+| `group` | Same | `from_time`, optional `to_time`, `shift_minutes` | One offset applied to each appointment's own time. Relative order preserved; each gets a **new** `queue_number` |
+| `group` | Different | `from_time`, optional `to_time`, `target_session_id` | The range is cancelled here and re-booked there under that session's ordinary rules |
+
+#### One mechanism, both cases
+
+*(Rewritten 2026-09-12 for Spec v6.2. This section previously said same-day postponement returned `501`; it is now implemented.)*
+
+A postponement never moves an appointment's position. In **both** cases the original appointment is **cancelled in place** — keeping its internal ordering key **and** its own `queue_number` — and a second appointment takes the new position.
+
+That single decision is what makes the never-earlier rule hold with nothing stored. The vacated key stays in the session's ordered keys, so every appointment behind it keeps its rank and its published `expected_time` (§7.3, Spec §13). Moving the row instead would delete a rank from the middle of the list and pull everyone after it **earlier** — the one outcome Spec §11a.4 forbids.
+
+| | Same day | Different day |
 |---|---|---|
-| strictly **between two already-claimed appointments** | Gap insertion | **Yes — the 3-per-gap cap applies.** A 4th between the same two neighbours is rejected |
-| on an **unclaimed slot** | Slot claim | No |
+| Original appointment | `cancelled`, keeps key and number | `cancelled`, keeps key and number |
+| New `queue_number` | **New**, by this session's rules | **New**, by the target's rules |
+| `booking_channel` | **Carried across unchanged** | Recomputed — it is a new booking there (Spec §11a.2b) |
+| `is_over_capacity` | **Carried across unchanged** | Recomputed for the target session |
+| Capacity re-checked | **No** — the patient is already counted here | **Yes**, under the target's rules |
 
-**What happens to their `queue_number`:**
+**A postponed patient always receives a new number.** Spec v6.2 withdrew v6's same-day exception: the vacated row must keep its own number to keep reserving it (Spec §11), and two live rows cannot hold one number. Nothing is changed silently — postponement requires explicit confirmation.
 
-| Postponement | `queue_number` |
-|---|---|
-| **Same day** | **Unchanged.** Only position, ordering key, and `expected_time` move |
-| **Different day** | **Reassigned** by the target session's normal rules, as if this were a new booking there |
+**The vacated slot is not reused automatically.** It stays a reserved gap. Staff may fill it deliberately — by "Consult this patient now" (§8.1), or by adding a patient at that time, which lands as a gap insertion and pushes the appointments behind it **later**. That is ordinary, allowed, and identical to what already happens after any cancellation.
 
-**No other patient is renumbered or re-keyed**, ever. Gaps left behind in the number sequence are legitimate and are not closed up.
+#### Placement — the same routes
 
-#### Group
+Routed per Spec §8.3. Postponement always names a target, so only two of the three routes in §7.9 apply — there is no "no time supplied" case:
 
-Select a group **by time range** — for example, everything from 12:00 onward. Two outcomes:
+| The new position falls… | Route | Capped? |
+|---|---|---|
+| on an **unclaimed slot** in the placement map | Slot claim | No |
+| strictly **between two appointments that already hold numbers** | Gap insertion | **Yes — 3 between the same two neighbours.** A 4th returns `422` |
 
-- **Shift later in place.** One duration is applied as an offset to the whole group. Relative order is preserved and **no `queue_number` changes.**
-- **Move to a different day.** The appointments are cancelled in the source session and re-booked in the target, where they are subject to that session's ordinary capacity, channel, and placement rules — a target that cannot take them refuses them like any other booking.
+A gap insertion never renumbers the neighbours, so the inserted appointment has no number of its own and receives one when called: its `queue_number` **and** its `position` come back `null`. That is the route's defined outcome, not a failure — show the approved copy, never a placeholder and never the array index.
 
-#### Rejections — hard errors
+**No other patient is renumbered or re-keyed, ever.** Gaps left behind in the number sequence are legitimate and are not closed up (§7.3 rule 4).
 
-Each fails outright. None is silently adjusted, and none partially applies.
+#### Different day — cancel and re-book
 
-| Condition | Why |
-|---|---|
-| The new time is **earlier than any affected patient's already-published `expected_time`** | Nothing in MedLink moves a patient earlier than the time they were given |
-| The **source session is `completed` or `cancelled`** | There is nothing live to move |
-| The appointment's status is **`completed` or `no_show`** | The visit is finished |
+A different-day postponement does **not** move the existing row to another session. The source appointment is **cancelled** and a **new** appointment is created in the target, because the target's capacity, channel, and placement rules must be evaluated as they are for any other booking — including refusing it when the target cannot take it.
 
-#### Confirmation is required
+This is also why the target must be **`open`** rather than merely not-finished: the re-booking is an ordinary booking, and an ordinary booking is refused by a `paused` session. A paused target returns `409 SESSION_NOT_ACTIVE` like any other booking would. The **source** may be `paused` — pausing intake is not the same as ending the day.
 
-Postponement follows the same shape as the over-capacity flow in §7.9: the first request describes what will change, and the change is applied only on an **explicit confirmation flag**. Never auto-confirm, and never resubmit confirmed without a human decision.
+This is also why the row cannot simply move: `is_over_capacity` is an immutable snapshot of the capacity state **at the moment its own appointment was created** (§7.3), so a row carried into another session would carry a snapshot belonging to a session it no longer sits in.
+
+The response therefore reports both identities — `source_visit_id` and the new `visit_id`. Clients holding the old id must follow the new one.
+
+#### The confirmation exchange
+
+Postponement follows the same shape as the over-capacity flow in §7.9: the first request describes what will change, and the change is applied only on an **explicit confirmation flag**.
+
+**First request, `confirm: false`** → `409` with the change described, so the employee decides against facts rather than against a guess:
+
+```json
+{
+  "success": false,
+  "message": "يرجى تأكيد تأجيل هذه المواعيد.",
+  "data": null,
+  "errors": {
+    "code": "POSTPONE_CONFIRMATION_REQUIRED",
+    "postponement": {
+      "mode": "group",
+      "affected_count": 3,
+      "visits": [
+        { "visit_id": 9042, "queue_number": 15,
+          "expected_time": { "from": "2026-08-23T12:00:00+03:00",
+                             "to":   "2026-08-23T12:45:00+03:00" } }
+      ]
+    }
+  }
+}
+```
+
+`from` is the appointment's currently published `expected_time`; `to` is what it becomes. Show the employee both, so no arithmetic is left to the interface, and require an explicit Confirm — **never auto-retry with `confirm: true`**, and never resubmit a confirmed request without a fresh human decision.
+
+**Retry with `confirm: true`** → the postponement is applied. Placement and capacity are **recomputed under a row lock on the session** at that moment; your earlier preview is not trusted, so the final positions may differ from the warning if the session changed in between.
+
+A different-day move can require **two** confirmations, and they are deliberately separate: `confirm` accepts the postponement, `confirm_over_capacity` accepts exceeding the target's capacity. One flag accepting both would make the capacity decision implicit, which §7.9 forbids.
+
+**Reuse the same `Idempotency-Key` for the confirmation.** Only successful responses are stored (§2), so the `409` leaves no record and the confirmed retry is not a payload conflict. Minting a new key also works; what must not happen is treating the `409` as a dead end.
 
 **No actor is recorded** and no audit trail is kept, consistent with §7.8 and Scheduling Spec §19.
 
-#### Contract implications — not yet a built endpoint
+#### All or nothing
 
-The rule is approved; the route, request schema, and error codes are not yet written into this document, and no route exists yet. `SessionVisitPolicy::adjust()` still denies unconditionally, so postponement cannot be enabled by adding a route alone. What the contract will need:
+A group in which **any** member fails applies to **nobody**. None of the rejections below is silently adjusted, partially applied, or forced through.
 
-- A **staff-only** operation. Patients cannot postpone — their action remains cancellation.
-- A request distinguishing **single from group**, carrying the **target** (a new time in this session, or a target session for another day) and the **confirmation flag**.
-- A response reporting each affected appointment's resulting position and `expected_time`, plus the new `queue_number` for the different-day case.
-- Distinguishable error codes for the three rejections above — they are business-rule failures, not validation typos.
-- The different-day path **creates bookings**, so the `Idempotency-Key` contract already governs that half by definition.
+#### Response — `200`
+
+```json
+{
+  "success": true, "message": "تم تأجيل المواعيد.", "errors": null,
+  "data": {
+    "session": { "id": 812, "status": "open" },
+    "adjustment": { "id": 61, "action": "postpone_day",
+                    "occurred_at": "2026-08-23T11:40:00+03:00" },
+    "affected_count": 2,
+    "affected": [
+      { "visit_id": 9042, "source_visit_id": null, "source_status": null,
+        "session_visit_id": 812, "position": 19, "queue_number": 15,
+        "expected_time": "2026-08-23T12:45:00+03:00" },
+      { "visit_id": 9110, "source_visit_id": 9051, "source_status": "cancelled",
+        "session_visit_id": 815, "position": 7, "queue_number": 7,
+        "expected_time": "2026-08-24T10:30:00+03:00" }
+    ]
+  }
+}
+```
+
+`source_visit_id` and `source_status` are `null` for a same-day move, where the appointment keeps its identity. `position` and `queue_number` are `null` for a gap insertion, as described above.
+
+`adjustment.action` is `postpone_selected` for `mode: single` and `postpone_day` for `mode: group`.
+
+> **Patients have no equivalent.** Postponement is staff-only. A patient cannot postpone their own appointment and no patient-facing route does so; their action remains cancellation (Spec §11a.5). A patient whose appointment is postponed simply sees their `expected_time` move later.
+
+#### Errors
+
+| Status | `errors.code` | Condition |
+|---|---|---|
+| 409 | `POSTPONE_CONFIRMATION_REQUIRED` | `confirm` is `false`. Carries the preview shown above |
+| 409 | `POSTPONE_WOULD_MOVE_EARLIER` | The target is earlier than an affected appointment's already-published `expected_time`. Nothing in MedLink moves a patient earlier than the time they were given |
+| 409 | `SESSION_NOT_ACTIVE` | The source or target session is `completed` or `cancelled`. `details.attempted_action` is `postpone` |
+| 409 | `VISIT_ALREADY_FINISHED` | An affected appointment is `completed` or `no_show`. A `cancelled` appointment is not postponable either, but a group range simply does not select one |
+| 409 | `OVER_CAPACITY_CONFIRMATION_REQUIRED` | Different-day target would exceed capacity and `confirm_over_capacity` is `false`. Same payload as §7.9 |
+| 409 | `CONFLICT` | Same `Idempotency-Key` replayed with a different payload, **or** the patient already holds a booking for the same attendee in the target session (§4.1) |
+| 422 | `VALIDATION_FAILED` | Field errors, or a **4th** gap insertion between the same two neighbours (`details.reason: "gap_full"`) |
+| 403 | `FORBIDDEN` | Another clinic's session, source or target |
+| 404 | `NOT_FOUND` | No such session, appointment, or target session |
+
+The first four are **business-rule failures, not validation typos** — branch on the code, and show the employee what the rule was rather than a field error.
 
 #### Timed interruptions — not needed
 
@@ -1057,6 +1168,7 @@ Same object as one `items[]` entry, plus that patient's visit history **at your 
 | GET | `/api/v1/staff/sessions/{sessionVisit}/visits` | doctor, secretary |
 | **POST** | **`/api/v1/staff/sessions/{sessionVisit}/start`** | **doctor, secretary — §7.8, new in v5** |
 | **POST** | **`/api/v1/staff/sessions/{sessionVisit}/visits`** | **doctor, secretary — §7.9, new in v5, `Idempotency-Key` required** |
+| **POST** | **`/api/v1/staff/sessions/{sessionVisit}/postpone`** | **doctor, secretary — §7.7, new in v7, `Idempotency-Key` required** |
 | POST | `/api/v1/staff/sessions/{sessionVisit}/pause` | doctor, secretary |
 | POST | `/api/v1/staff/sessions/{sessionVisit}/resume` | doctor, secretary |
 | POST | `/api/v1/staff/sessions/{sessionVisit}/cancel-day` | doctor, secretary |
@@ -1074,12 +1186,13 @@ Every one of these returns `404`, and a test asserts the route does not exist.
 | `POST /api/v1/staff/sessions/{sessionVisit}/complete` | Removed. Completion is derived, never asserted — §7.5 |
 | `GET /api/v1/staff/sessions` | Replaced by `GET /sessions/by-date/{date}` — §7.1 |
 | `POST /api/v1/staff/visits` | Not offered. Add an appointment through its session: `POST /sessions/{sessionVisit}/visits` (§7.9). An appointment always belongs to exactly one session, and the session is never inferred |
-| `POST /api/v1/staff/sessions/{sessionVisit}/postpone` | **Rule approved, route not yet built.** No longer deferred on a missing rule — Scheduling Spec §11a specifies postponement in full. What is absent is the contract and the implementation; see §7.7 |
 | A dedicated timed-interruption route | Unnecessary rather than deferred — `pause`/`resume` carry it (§7.4, §7.7) |
+
+> **No longer absent, as of v7:** `POST /sessions/{sessionVisit}/postpone` (§7.7) — contracted and implemented, both same-day and different-day.
 
 > **No longer absent, as of Spec v5:** `POST /sessions/{sessionVisit}/visits` (secretary booking — §7.9), patient creation from the staff API (a staff booking creates an unverified patient for an unknown phone — §7.9), appointment date/time selection (§7.9 `requested_time`), the over-capacity override (§7.9 `confirm_over_capacity`), and queue allocation (assigned at booking creation — §7.3). Every dependency those entries cited has been resolved: the nullable `queue_number` state, the internal ordering key with its fixed 1000 gap, and the full idempotency contract with its persistence are all approved in Spec §5, §8.2, §17, and §20.
 
-`SessionVisitPolicy::adjust()` and `::complete()` still deny unconditionally, so postponement and manual completion cannot be silently enabled by adding a route. **`VisitPolicy::create()` no longer denies unconditionally** — booking creation is now a real capability, authorized by clinic scope.
+`SessionVisitPolicy::complete()` still denies unconditionally, so manual completion cannot be silently enabled by adding a route. **`SessionVisitPolicy::adjust()` is now an ordinary clinic-scope check** — postponement is contracted (§7.7) and implemented, and whether a *particular* postponement is legal is a domain rule the service enforces rather than an authorization question. **`VisitPolicy::create()` no longer denies unconditionally** — booking creation is a real capability, authorized by clinic scope.
 
 ---
 
@@ -1112,7 +1225,8 @@ The scheduling rules are now approved in [`SCHEDULING_ALGORITHM_SPECIFICATION.md
 | **`is_over_capacity` as an immutable creation-time snapshot, and `over_capacity_count` as a live derived value that is never stored** | Spec §18.2, §18.3 |
 | **Staff warned-then-confirm over capacity; patients refused outright with no override** | Spec §18.4 |
 | The full Idempotency-Key contract, including persistence | Spec §17 |
-| **Secretary booking and session start** — request, validation, responses, errors | §7.8, §7.9 of this document |
+| **Secretary booking, session start, and postponement** — request, validation, responses, errors | §7.7, §7.8, §7.9 of this document |
+| **Postponement** — same-day and different-day, single and group, the three rejections, explicit confirmation, no actor recorded | Spec §11a; contracted in §7.7 |
 
 ### Removed in Spec v5 — do not implement
 
@@ -1126,10 +1240,14 @@ The scheduling rules are now approved in [`SCHEDULING_ALGORITHM_SPECIFICATION.md
 
 ### Still UNRESOLVED — do not implement
 
-**Nothing in the Scheduling Algorithm Specification remains UNRESOLVED as of v6 (§20.4).** Both items previously listed here are now approved:
+**Nothing in the Scheduling Algorithm Specification remains UNRESOLVED (§20.4).**
 
-1. **Postponement** — approved in Spec §11a and summarised in §7.7 above. The rule is settled; only the route and its contract remain to be written.
-2. **Over-capacity warning history** — approved in Spec §18.5: it is **not stored**. `is_over_capacity` and the derived `over_capacity_count` remain the only record, and no warnings table exists or may be added.
+The one contradiction found during implementation — §11a.1 moving a booking's position against §12.4 deriving `expected_time` from ordinal rank — **was resolved in Spec v6.2** by withdrawing v6's same-day `queue_number` exception. No position moves in either case; the appointment is cancelled in place and a second row takes the new position, so the never-earlier rule holds structurally and no storage was added. See §7.7.
+
+The items previously listed here remain approved:
+
+- **Postponement** — approved in Spec §11a (amended v6.2), **contracted in §7.7 above, and implemented in full** — same day and different day.
+- **Over-capacity warning history** — approved in Spec §18.5: it is **not stored**. `is_over_capacity` and the derived `over_capacity_count` remain the only record, and no warnings table exists or may be added.
 
 One configuration question remains open and blocks nothing: whether `daily_booking_closes_minutes_before` is repurposed or retired (§5.1). It is not a scheduling rule.
 
@@ -1137,7 +1255,7 @@ One configuration question remains open and blocks nothing: whether `daily_booki
 
 ### Endpoint status
 
-**Booking creation, the over-capacity override, walk-in insertion, gap filling, and session start are all documented** (§7.8, §7.9). **Postponement is specified but not yet contracted** — the rule is approved (Spec §11a, summarised in §7.7), while the route, request schema, and error codes are still to be written here. The data model supporting the nullable queue-number state, the internal ordering key, and idempotency-key storage is specified in Spec §20; postponement adds nothing to it.
+**Booking creation, the over-capacity override, walk-in insertion, gap filling, session start, and postponement are all documented** (§7.7, §7.8, §7.9). **Every staff capability now has a written contract, and every one of them is implemented.** The data model supporting the nullable queue-number state, the internal ordering key, and idempotency-key storage is specified in Spec §20; postponement adds nothing to it.
 
 **For client developers:** the rules above are stable and safe to design against. In particular, build on the guarantees that an assigned `queue_number` never changes, that `expected_time` never moves earlier, and that **`is_started` — never the clock — is the only signal that examinations have begun.**
 
@@ -1157,6 +1275,8 @@ truth; the SSE stream is a notification channel only.
 
 | Version | Date | Change |
 |---|---|---|
+| **v7 draft** | **2026-09-09** | **§7.7 is now a contract rather than a rule summary.** `POST /sessions/{sessionVisit}/postpone` is specified end to end: **one route** carrying a `mode: single\|group` discriminator, with the presence of `target_session_id` distinguishing a same-day move from a different-day one — four combinations, tabulated explicitly. A same-day single move takes `target_time`; a same-day group takes `from_time`, an optional `to_time` (null meaning "to the end of the session") and one `shift_minutes` offset. **A different-day postponement cancels the source appointment and creates a new one in the target**, for both single and group, because the target's capacity, channel, and placement rules must be evaluated as for any other booking and because `is_over_capacity` is an immutable creation-time snapshot that could not travel with a moved row; the response therefore reports both `source_visit_id` and the new `visit_id`. Placement reuses §7.3's routes unchanged — an uncapped slot claim, or a gap insertion **capped at 3** between the same two neighbours — and a gap insertion returns `position` and `queue_number` as `null`, as it does for booking. **No other patient is renumbered or re-keyed.** The confirmation exchange mirrors §7.9: an unconfirmed request returns `409 POSTPONE_CONFIRMATION_REQUIRED` carrying each affected appointment's `expected_time` as `from`/`to`, and `confirm: true` applies it with placement and capacity recomputed under a row lock. A different-day move can require **two** separate confirmations — `confirm` for the postponement and `confirm_over_capacity` for the target's capacity — deliberately not merged, since one flag accepting both would make the capacity decision implicit. **Three new error codes** added to §2's central table: `POSTPONE_CONFIRMATION_REQUIRED`, `POSTPONE_WOULD_MOVE_EARLIER`, and `VISIT_ALREADY_FINISHED` (all 409); the third §11a rejection reuses the existing `SESSION_NOT_ACTIVE` with `details.attempted_action: "postpone"`. `OVER_CAPACITY_CONFIRMATION_REQUIRED`, previously defined only inside §7.9, is added to that table too. The operation is **all or nothing** — a group in which any member fails applies to nobody — and **no actor is recorded**. §7.6's stale claim that postponement "requires the delay-propagation rules of Spec §12 and the internal ordering key of §8.2, neither of which is implementable yet" is corrected: both were approved in Spec v5–v6. §10 moves the route from "Deliberately absent" to the summary table, §11 records postponement as approved **and** contracted, and the note that `SessionVisitPolicy::adjust()` denies unconditionally is rewritten. **Requires no migration**: `session_adjustments` already carries `postpone_selected` (written for `mode: single`) and `postpone_day` (for `mode: group`), and `adjustment_affected_visits` already carries `new_queue_number` and `new_session_visit_id`. **Implemented in the same revision, for the different-day case only.** Implementation surfaced a contradiction between Spec §11a.1 (a same-day postponement moves a booking's position) and §12.4 (Expected Time is derived from ordinal rank, and §12.6 holds structurally *only* while positions never move) — moving one appointment later pulls everyone between its old and new position earlier, which §11a.4 prohibits, and the fix §12.4 names is storage §20.2 F5 forbids. The same-day shapes therefore return `501 SCHEDULING_RULE_NOT_SPECIFIED`; §7.7 and §11 record the open decision. The different-day path moves no position — it cancels the source, which keeps its internal key so nobody advances, and creates a new appointment in the target through the ordinary booking path. No existing endpoint, payload, or error code changed. |
+| **v7.1 draft** | **2026-09-12** | **Same-day postponement implemented; one numbering rule for both cases (§7.7).** v7 shipped the different-day path and returned `501` for the same-day one, because Spec §11a.1 (a same-day move keeps `queue_number`) could not be reconciled with §12.4 (Expected Time comes from ordinal rank, and the never-earlier rule holds only while positions never move). **Spec v6.2 resolves it** by withdrawing the same-day exception. Both cases now work identically: the original appointment is **cancelled in place**, keeping its internal key **and** its own number so its slot stays reserved and nobody behind it advances, and a second appointment takes the new position with a **new** `queue_number`. `SCHEDULING_RULE_NOT_SPECIFIED` is removed from §7.7's error table. **What the two paths preserve differs and is now documented:** a same-day move carries `booking_channel` and `is_over_capacity` across untouched and re-checks no capacity — the patient is already counted in the session — while a different-day move is a genuine new booking subject to the target's capacity, channel and placement rules (Spec §11a.2b). §7.7 also records that the vacated slot is a reserved gap which staff may fill deliberately, via "Consult this patient now" (§8.1) or by adding a patient at that time, the latter landing as a gap insertion that pushes later appointments **later** — ordinary, allowed, and identical to what already follows any cancellation. One migration, and it fixes a separate defect: `v_sv_cp_an_uq` counted cancelled rows, so a patient who cancelled and re-booked in the same session got a unique-constraint violation where the service had already allowed the booking. A second generated column now scopes that one index; **`is_active` is deliberately untouched**, because `v_sv_qn_uq` and `v_sv_sk_uq` depend on it to keep a cancelled row reserving its number and its key. No other endpoint, payload, or error code changed. |
 | **v6.2 draft** | **2026-08-26** | **Sessions are materialized on demand; `GET /sessions/by-date/{date}` no longer 404s for a scheduled day.** A `SessionVisit` is generated from its weekly template the first time the concrete day is needed, and nothing pre-generates a calendar — so a normal future working day previously had no row, no id, and therefore no way to open it or add a walk-in (§7.9 takes the id in its path). §7.1 now **creates the session when the templates cover that date** and returns `200` with a real id; `404` means the weekday is not scheduled, never merely that nobody opened the day before. Every sitting on the date is generated, not only the earliest, since nothing else would ever reach a second sitting. Generation snapshots `max_patients`, `advance_booking_quota` and the consultation duration, and an existing session is returned **untouched** — repeat calls create nothing and rewrite no snapshot, so a template edit still never reaches an already-generated day (§6). **Past dates are never generated**, since a templated past date with no row is a day that never ran. Natural key `(clinic_id, session_date, start_time)`, already enforced by the `sv_csac_uq` unique index — no migration. No endpoint, request shape or error code changed. |
 | **v6.1 draft** | **2026-08-26** | **API surface wired to the implemented scheduling rules; no rule changed.** §8.1's `ordering` is now `internal_queue_number_asc` in fact as well as in this document — the queue is sorted by `visits.sort_key`, the internal ordering key (Spec §8.2), where it was previously sorted by `queue_number`. **`internal_queue_number` now carries the real key**, so its values run in steps of 1000 (`1000, 1500, 2000`) rather than the small integers the earlier examples showed; §8.1 rule 3 gains an explicit note that it is a sort value and never a display value, and `queue_number` is the number to show. **`expected_time` is a real value on every appointment** rather than `null`, derived per Spec §12 from the planned start, the appointment's rank and the session's accumulated delay, and `null` only for a `completed`, `cancelled` or `no_show` appointment, which has nothing expected of it. **`queue_number` is likewise real** rather than `null`. Examples updated throughout. No endpoint, request shape or error code changed. |
 | **v6 draft** | **2026-08-25** | **Aligned to Scheduling Spec v6 — both remaining open items closed.** **§7.7 rewritten from "Postponement and timed interruptions — deferred" to "Postponement — specified."** The rule is approved in Spec §11a: same-day or different-day; the postponed patient gets a new internal ordering key routed through the existing gap-insertion (3-per-gap capped) and slot-claim (uncapped) mechanisms; **`queue_number` unchanged for same-day**, reassigned by the target session's rules for different-day; **no other patient is renumbered**; group postponement by time range either shifts the group later in place or cancels and re-books it in the target session under that session's ordinary rules; three hard rejections (moving anyone earlier than a published `expected_time`, a `completed`/`cancelled` source session, a `completed`/`no_show` appointment); explicit staff confirmation required in the shape of §7.9's over-capacity flow; no actor recorded. The route and its request/response schema are **not** written yet and `SessionVisitPolicy::adjust()` still denies, so §10's absent list now reads "rule approved, route not yet built" rather than "deferred". Timed interruptions reclassified from deferred to **unnecessary** — `pause`/`resume` already carry them. **§11 "Still UNRESOLVED" is now empty**: postponement is approved, and over-capacity warning history is approved as **not stored** (Spec §18.5) — no warnings table exists or may be added, and `is_over_capacity` plus the derived `over_capacity_count` remain the only record. No change to any existing endpoint, payload, or error code. |

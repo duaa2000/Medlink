@@ -30,6 +30,28 @@ enum ApiErrorCode: string
      * figures rather than treat it as a dead end.
      */
     case OVER_CAPACITY_CONFIRMATION_REQUIRED = 'OVER_CAPACITY_CONFIRMATION_REQUIRED';
+
+    /**
+     * STAFF_API_DOCS.md §7.7 — a postponement described but not yet accepted.
+     * Like OVER_CAPACITY_CONFIRMATION_REQUIRED and unlike CONFLICT, it is not
+     * a refusal: the response carries what would change, and the same request
+     * with `confirm` succeeds.
+     */
+    case POSTPONE_CONFIRMATION_REQUIRED = 'POSTPONE_CONFIRMATION_REQUIRED';
+
+    /**
+     * Scheduling Spec §11a.3 rejection 1 — the requested target is earlier
+     * than an affected appointment's already-published Expected Time. Nothing
+     * in MedLink moves a patient earlier than the time they were given
+     * (§12.6), so this is refused outright rather than clamped.
+     */
+    case POSTPONE_WOULD_MOVE_EARLIER = 'POSTPONE_WOULD_MOVE_EARLIER';
+
+    /**
+     * Scheduling Spec §11a.3 rejection 3 — the appointment has reached a
+     * final outcome and there is nothing left to move.
+     */
+    case VISIT_ALREADY_FINISHED = 'VISIT_ALREADY_FINISHED';
     case RATE_LIMITED = 'RATE_LIMITED';
     case SCHEDULING_RULE_NOT_SPECIFIED = 'SCHEDULING_RULE_NOT_SPECIFIED';
     case SERVER_ERROR = 'SERVER_ERROR';
@@ -57,7 +79,10 @@ enum ApiErrorCode: string
             self::INVALID_STATUS_TRANSITION,
             self::CANCELLATION_NOT_ALLOWED,
             self::PATIENT_BANNED,
-            self::OVER_CAPACITY_CONFIRMATION_REQUIRED => 409,
+            self::OVER_CAPACITY_CONFIRMATION_REQUIRED,
+            self::POSTPONE_CONFIRMATION_REQUIRED,
+            self::POSTPONE_WOULD_MOVE_EARLIER,
+            self::VISIT_ALREADY_FINISHED => 409,
             self::RATE_LIMITED => 429,
             self::SCHEDULING_RULE_NOT_SPECIFIED => 501,
             self::SERVER_ERROR => 500,
