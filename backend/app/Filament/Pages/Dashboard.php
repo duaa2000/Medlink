@@ -11,6 +11,7 @@ use App\Filament\Widgets\QuickActionsWidget;
 use App\Filament\Widgets\RecentBookingsTableWidget;
 use App\Filament\Widgets\TodayOverviewWidget;
 use App\Filament\Widgets\TodaySessionsTableWidget;
+use App\Filament\Widgets\WeeklyWorkingHoursTableWidget;
 use Filament\Pages\Dashboard as BaseDashboard;
 use Illuminate\Contracts\Support\Htmlable;
 
@@ -35,6 +36,7 @@ class Dashboard extends BaseDashboard
             BookingChannelChart::class,
             BookingOriginChart::class,
             TodaySessionsTableWidget::class,
+            WeeklyWorkingHoursTableWidget::class,
             RecentBookingsTableWidget::class,
             NeedsAttentionWidget::class,
         ];

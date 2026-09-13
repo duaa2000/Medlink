@@ -117,6 +117,7 @@ class ClinicResource extends Resource
     public static function getRelations(): array
     {
         return [
+            RelationManagers\ScheduleTemplatesRelationManager::class,
             RelationManagers\ClinicStaffRelationManager::class,
         ];
     }
