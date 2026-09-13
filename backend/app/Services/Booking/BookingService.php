@@ -14,10 +14,8 @@ use App\Models\SessionVisit;
 use App\Models\Visit;
 use App\Services\Availability\DailyBookingWindow;
 use App\Services\Realtime\RealtimeNotifier;
-use App\Services\Scheduling\PlacementMapBuilder;
 use App\Services\Scheduling\PositionClaimService;
-use App\Services\Scheduling\SessionPlacement;
-use App\Services\Sessions\SessionSchedule;
+use App\Services\Scheduling\SessionPlacementBuilder;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -43,9 +41,8 @@ use Illuminate\Support\Facades\DB;
 class BookingService
 {
     public function __construct(
-        private readonly PlacementMapBuilder $map,
+        private readonly SessionPlacementBuilder $placements,
         private readonly PositionClaimService $claim,
-        private readonly SessionSchedule $schedule,
         private readonly DailyBookingWindow $window,
         private readonly BookingChannelResolver $channels,
         private readonly CapacityGuard $capacity,
@@ -85,7 +82,7 @@ class BookingService
             $this->assertCapacityPermits($request, $assessment);
 
             $placement = $this->claim->claim(
-                $this->placementFor($session, $clinic),
+                $this->placements->forSession($session),
                 $now,
                 $request->requestedTime,
                 // §9: "A clinic employee may add a patient manually at any
@@ -97,6 +94,10 @@ class BookingService
                 // to add in both. A patient has no such guarantee and is
                 // refused, which is why this turns on the actor.
                 mayExtendBeyondMap: $request->isStaffBooking(),
+                // §8.4 route (c): the forward search may only take a position
+                // this channel is allowed to hold, which is what spreads
+                // Advance across the session instead of clustering it (§6.3.2).
+                channel: $channel,
             );
 
             if (! $placement->isPlaced()) {
@@ -261,33 +262,5 @@ class BookingService
         if ($exists) {
             throw DuplicateAttendeeException::forAttendee($attendeeName);
         }
-    }
-
-    /**
-     * The session's placement state as the claim logic needs to see it.
-     *
-     * Cancelled bookings keep their keys in `claimedKeys` deliberately: §11 says
-     * a cancelled visit's internal key is not reclaimed, so its position is not
-     * handed to someone else and the queue does not shuffle up behind it.
-     */
-    private function placementFor(SessionVisit $session, ?Clinic $clinic): SessionPlacement
-    {
-        $claimedKeys = Visit::query()
-            ->where('session_visit_id', $session->id)
-            ->whereNotNull('sort_key')
-            ->pluck('sort_key')
-            ->map(static fn ($key): int => (int) $key)
-            ->all();
-
-        return new SessionPlacement(
-            plannedStart: $this->schedule->plannedStartAt(
-                (string) $session->session_date,
-                (string) $session->start_time,
-                $clinic?->timezone,
-            ),
-            durationMinutes: $session->consultationDurationMinutes(),
-            map: $this->map->forSession($session),
-            claimedKeys: $claimedKeys,
-        );
     }
 }

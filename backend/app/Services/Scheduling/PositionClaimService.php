@@ -2,6 +2,8 @@
 
 namespace App\Services\Scheduling;
 
+use App\Enums\BookingChannel;
+use App\Enums\DistributionLabel;
 use App\Enums\PlacementRefusal;
 use App\Enums\PlacementRoute;
 use Carbon\CarbonImmutable;
@@ -33,12 +35,17 @@ class PositionClaimService
      * @param  CarbonImmutable|null  $requestedTime  A staff-chosen time, or null
      *                                               for "wherever fits next", which
      *                                               is also every patient booking.
+     * @param  BookingChannel  $channel  Which labels this booking may take on the
+     *                                   forward search (§8.4 route (c)). Defaults to
+     *                                   Daily because Daily may take any unclaimed
+     *                                   position — the permissive case, not a fudge.
      */
     public function claim(
         SessionPlacement $placement,
         CarbonImmutable $now,
         ?CarbonImmutable $requestedTime = null,
         bool $mayExtendBeyondMap = false,
+        BookingChannel $channel = BookingChannel::Daily,
     ): PlacementResult {
         if ($requestedTime !== null) {
             $directed = $this->claimAtRequestedTime($placement, $now, $requestedTime);
@@ -48,7 +55,7 @@ class PositionClaimService
             }
         }
 
-        $forward = $this->claimFirstForwardPosition($placement, $now);
+        $forward = $this->claimFirstForwardPosition($placement, $now, $channel);
 
         if ($forward->isPlaced() || ! $mayExtendBeyondMap) {
             return $forward;
@@ -100,6 +107,15 @@ class PositionClaimService
      * Routes (a) and (b) of §8.3, evaluated in the order the specification
      * gives. Returns null when the requested time yields neither — which means
      * the caller should fall back to the forward search of route (c).
+     *
+     * **No label check here, and that is deliberate.** §8.4 attaches the "label
+     * the booking's channel may take" condition to route (c) only; route (b) is
+     * defined as "the specific unclaimed slot the chosen time maps to", with no
+     * such condition. The difference is the point: the map exists to spread
+     * *automatic* placement, not to overrule an employee who named a time —
+     * §9 guarantees staff may place a patient at any time. Adding the filter
+     * here would refuse an ordinary staff booking for a reason no employee
+     * could see.
      */
     private function claimAtRequestedTime(
         SessionPlacement $placement,
@@ -135,15 +151,26 @@ class PositionClaimService
     }
 
     /**
-     * Route (c) of §8.3: the first unclaimed position at or after now,
-     * searching forward only. Every patient booking takes this path.
+     * Route (c) of §8.3: the first unclaimed position at or after now
+     * **carrying a label this booking's channel may take**, searching forward
+     * only. Every patient booking takes this path.
+     *
+     * The label condition is §8.4 step 1 verbatim, and it is the whole reason
+     * the placement map exists: without it an Advance booking takes position 1,
+     * then 2, then 3, and Advance clusters at the front of the session —
+     * exactly what §6.3.2 and invariant 11 exist to prevent.
      */
     private function claimFirstForwardPosition(
         SessionPlacement $placement,
         CarbonImmutable $now,
+        BookingChannel $channel,
     ): PlacementResult {
         for ($position = 1; $position <= $placement->positionCount(); $position++) {
             if ($placement->isPositionClaimed($position)) {
+                continue;
+            }
+
+            if (! $this->channelMayTake($channel, $placement->labelFor($position))) {
                 continue;
             }
 
@@ -159,6 +186,29 @@ class PositionClaimService
         }
 
         return PlacementResult::refused(PlacementRefusal::NoForwardPositionAvailable);
+    }
+
+    /**
+     * Which labelled positions a channel may claim on the forward search.
+     *
+     * **Daily may take anything.** §8.3's "Available slot" is explicit: unused
+     * Advance allocation flows to Daily, so a Daily claim takes an unfilled
+     * Advance-labelled slot exactly as it would a Daily-labelled one. That is
+     * what reproduces `Daily Capacity = C − A` with no release step (§6.1).
+     *
+     * **Advance may take only Advance-labelled positions**, which is what
+     * spreads Advance across the session. This withholds nothing: Advance is
+     * already bounded by the quota `Q`, and the map labels exactly `Q`
+     * positions Advance (§6.3.2), so every opportunity Advance ever had is
+     * still there — only its location changes.
+     */
+    private function channelMayTake(BookingChannel $channel, ?DistributionLabel $label): bool
+    {
+        if ($channel === BookingChannel::Daily) {
+            return true;
+        }
+
+        return $label === DistributionLabel::Advance;
     }
 
     /**

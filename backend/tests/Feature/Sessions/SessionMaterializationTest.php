@@ -218,8 +218,19 @@ class SessionMaterializationTest extends TestCase
             ->assertCreated();
 
         // Phase 9 intact: both are real values, not placeholders.
-        $this->assertSame(1, $response->json('data.queue_number'));
+        $this->assertNotNull($response->json('data.queue_number'));
         $this->assertNotNull($response->json('data.expected_time'));
+
+        // The number is 2, not 1. This session is C=20, Q=12, whose placement
+        // map labels position 1 Daily and position 2 Advance, and §8.4 route (c)
+        // claims the first free position *carrying a label the channel may
+        // take*. Number 1 belongs to whoever books it same-day.
+        //
+        // It asserted 1 before the map's labels were consulted at all, when
+        // every booking simply packed from position 1 — the clustering §6.3.2
+        // exists to prevent. Advance capacity is unchanged either way: it is
+        // bounded by Q, so the same 12 bookings fit, in 12 different places.
+        $this->assertSame(2, $response->json('data.queue_number'));
     }
 
     // --------------------------------------------------------- staff — by-date

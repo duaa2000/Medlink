@@ -2,6 +2,7 @@
 
 namespace Tests\Unit\Services\Scheduling;
 
+use App\Enums\BookingChannel;
 use App\Enums\PlacementRefusal;
 use App\Enums\PlacementRoute;
 use App\Services\Scheduling\DistributionCalculator;
@@ -325,5 +326,99 @@ class PositionClaimServiceTest extends TestCase
 
         $this->assertFalse($result->isPlaced());
         $this->assertSame(PlacementRefusal::GapFull, $result->refusal);
+    }
+
+    // --------------------------- the placement map's labels (§6.3.2, §8.4)
+
+    /**
+     * The helper builds `distribute(3, 5)` — the specification's own certified
+     * reference vector in §6.3.1, whose Advance positions are {3, 6, 8}.
+     *
+     * An Advance booking with no requested time must therefore take position 3,
+     * not position 1. Taking position 1 is what "Advance clusters at the start"
+     * means, and invariant 11 forbids it.
+     */
+    public function test_an_advance_booking_skips_daily_labelled_positions(): void
+    {
+        $result = $this->service->claim(
+            $this->placement(),
+            $this->at('08:00'),
+            channel: BookingChannel::Advance,
+        );
+
+        $this->assertTrue($result->isPlaced());
+        $this->assertSame(3, $result->position);
+        $this->assertSame(3000, $result->sortKey);
+    }
+
+    /** Successive Advance bookings walk the Advance-labelled positions in order. */
+    public function test_advance_bookings_spread_across_the_session(): void
+    {
+        $claimed = [];
+
+        foreach ([3, 6, 8] as $expected) {
+            $result = $this->service->claim(
+                $this->placement($claimed),
+                $this->at('08:00'),
+                channel: BookingChannel::Advance,
+            );
+
+            $this->assertSame($expected, $result->position);
+            $claimed[] = $result->sortKey;
+        }
+
+        $this->assertSame([3000, 6000, 8000], $claimed);
+    }
+
+    /**
+     * §8.3, "Available slot": unused Advance allocation flows to Daily, so a
+     * Daily claim takes an unfilled Advance-labelled slot exactly as it would a
+     * Daily-labelled one. This is what reproduces `Daily Capacity = C − A`.
+     */
+    public function test_a_daily_booking_may_take_any_unclaimed_position(): void
+    {
+        $result = $this->service->claim(
+            $this->placement(),
+            $this->at('08:00'),
+            channel: BookingChannel::Daily,
+        );
+
+        $this->assertSame(1, $result->position);
+    }
+
+    /**
+     * §8.4 attaches the label condition to route (c) only. A staff-directed
+     * time names a specific slot, and §9 guarantees staff may place a patient
+     * at any time — so a Daily-labelled position is taken as asked.
+     */
+    public function test_a_staff_directed_time_ignores_the_label(): void
+    {
+        // 09:00 + 0 x 15min = position 1, which this map labels Daily.
+        $result = $this->service->claim(
+            $this->placement(),
+            $this->at('08:00'),
+            $this->at('09:00'),
+            channel: BookingChannel::Advance,
+        );
+
+        $this->assertSame(1, $result->position);
+        $this->assertSame(1000, $result->sortKey);
+    }
+
+    /**
+     * With every Advance-labelled position taken, the forward search has
+     * nothing to give. Staff overflow past the map (§8.3.1); a patient is
+     * refused, since Advance is bounded by the quota and the quota is spent.
+     */
+    public function test_advance_is_refused_once_every_advance_position_is_claimed(): void
+    {
+        $result = $this->service->claim(
+            $this->placement([3000, 6000, 8000]),
+            $this->at('08:00'),
+            channel: BookingChannel::Advance,
+        );
+
+        $this->assertFalse($result->isPlaced());
+        $this->assertSame(PlacementRefusal::NoForwardPositionAvailable, $result->refusal);
     }
 }

@@ -82,8 +82,21 @@ class PatientBookingTest extends TestCase
         $response->assertJsonPath('data.booking_channel', 'advance');
 
         $visit = Visit::query()->firstOrFail();
-        $this->assertSame(1, $visit->queue_number, 'Spec §5: numbered at creation, not later.');
-        $this->assertSame(1000, $visit->sort_key, 'Spec §8.2: position 1 takes key 1000.');
+        $this->assertNotNull($visit->queue_number, 'Spec §5: numbered at creation, not later.');
+
+        // This session is C=8, Q=3 — `distribute(3, 5)`, which is the
+        // specification's own certified reference vector in §6.3.1, labelling
+        // positions {3, 6, 8} Advance. So the first Advance booking takes
+        // position 3, not position 1: §8.4 route (c) claims the first free
+        // position *carrying a label its channel may take*, and positions 1
+        // and 2 are Daily.
+        //
+        // This previously asserted 1/1000, which recorded the behaviour before
+        // the placement map's labels were consulted at all — Advance clustered
+        // at the front of the session, exactly what §6.3.2 and invariant 11
+        // exist to prevent.
+        $this->assertSame(3, $visit->queue_number, 'Spec §6.3.1: first Advance-labelled position.');
+        $this->assertSame(3000, $visit->sort_key, 'Spec §8.2: position 3 takes key 3000.');
         $this->assertFalse($visit->is_over_capacity);
         $this->assertNotNull($visit->attendee_name_normalized);
     }
