@@ -186,6 +186,49 @@ class DelayAccumulationTest extends TestCase
     }
 
     /**
+     * The defect that made §12.1's slot basis non-negotiable rather than
+     * cosmetic.
+     *
+     * A patient holds the 12:00 slot — position 13 of a 20-position session —
+     * with four packed bookings before them. Slip was measured against their
+     * *rank*, which is fifth, so the assumed end was 10:15. Seeing them at
+     * 12:00 and finishing at 12:15 — exactly on time — recorded **120 minutes**
+     * of delay, and `Δ` never decreases (§12.3), so every patient behind them
+     * was pushed two hours later by delay that never happened.
+     *
+     * Measured against the slot the patient was actually given, the same
+     * consultation slips nothing.
+     */
+    public function test_a_consultation_in_its_own_slot_adds_no_delay_however_empty_the_session(): void
+    {
+        $session = $this->openSession();
+
+        foreach ([1000, 2000, 3000, 4000] as $index => $key) {
+            $this->visitAt($session, $key, $index + 1)->update(['status' => 'completed']);
+        }
+
+        // Position 13 of 20: 09:00 + 12 x 15min.
+        $noon = $this->visitAt($session, 13000, 13);
+
+        $this->freezeClinicTimeAt($session, '12:15:00');
+        app(VisitStatusService::class)->updateStatus($noon, 'completed');
+
+        $this->assertSame(0, $session->fresh()->accumulated_delay_seconds);
+    }
+
+    /** And a genuine overrun on that same slot is still measured. */
+    public function test_a_consultation_overrunning_its_own_slot_still_slips(): void
+    {
+        $session = $this->openSession();
+        $noon = $this->visitAt($session, 13000, 13);
+
+        $this->freezeClinicTimeAt($session, '12:25:00');
+        app(VisitStatusService::class)->updateStatus($noon, 'completed');
+
+        $this->assertSame(10 * 60, $session->fresh()->accumulated_delay_seconds);
+    }
+
+    /**
      * A no-show frees clock time but is not a completion, so it feeds nothing
      * into the accumulator and advances nobody (§11, §13).
      */

@@ -225,13 +225,10 @@ class VisitStatusService
             ->map(static fn ($key): int => (int) $key)
             ->all();
 
-        $rank = $this->expectedTime->rankOf($orderedKeys, (int) $visit->sort_key);
-
-        if ($rank === null) {
-            return;
-        }
-
-        $assumedEnd = $this->expectedTime->assumedEndFor(
+        // Measured against the same value the patient was shown. Slip is the
+        // difference between what was promised and what happened; comparing
+        // against anything else turns idle time into recorded delay.
+        $assumedEnd = $this->expectedTime->assumedEndForKey(
             $this->schedule->plannedStartAt(
                 (string) $session->session_date,
                 (string) $session->start_time,
@@ -239,8 +236,14 @@ class VisitStatusService
             ),
             $session->consultationDurationMinutes(),
             (int) $session->accumulated_delay_seconds,
-            $rank,
+            $orderedKeys,
+            (int) $visit->sort_key,
+            (int) $session->max_patients,
         );
+
+        if ($assumedEnd === null) {
+            return;
+        }
 
         $this->sessions->accumulateDelay($session, $this->delay->slipSeconds(
             $assumedEnd,

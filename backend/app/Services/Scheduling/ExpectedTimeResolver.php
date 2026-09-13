@@ -64,13 +64,7 @@ class ExpectedTimeResolver
             return null;
         }
 
-        $rank = $this->calculator->rankOf($this->orderedKeysFor($session), (int) $visit->sort_key);
-
-        if ($rank === null) {
-            return null;
-        }
-
-        return $this->calculator->forRank(
+        return $this->calculator->forKey(
             $this->schedule->plannedStartAt(
                 (string) $session->session_date,
                 (string) $session->start_time,
@@ -78,7 +72,9 @@ class ExpectedTimeResolver
             ),
             $session->consultationDurationMinutes(),
             (int) $session->accumulated_delay_seconds,
-            $rank,
+            $this->orderedKeysFor($session),
+            (int) $visit->sort_key,
+            (int) $session->max_patients,
         );
     }
 
