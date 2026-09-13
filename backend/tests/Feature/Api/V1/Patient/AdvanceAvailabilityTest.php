@@ -75,6 +75,14 @@ class AdvanceAvailabilityTest extends TestCase
     public function test_remaining_capacity_is_bounded_by_the_advance_quota_not_total_capacity(): void
     {
         $this->actingAsPatient();
+        // Monday, so "today" is never itself a templated Sunday. Without this
+        // the whole section depends on the real calendar: the session fixtures
+        // land on `today->next(sunday)`, and whenever the suite runs *on* a
+        // Sunday that is next week — while the availability window still lists
+        // today's own session first, so every assertion reads a different,
+        // empty session. These tests passed for six days a week and failed on
+        // the seventh.
+        $this->freezeAt('2026-08-24 09:00:00');
 
         // C = 20, Q = 12. Eight advance bookings held: the session has 12 places
         // free overall, but only 4 remain reachable as Advance.
@@ -101,6 +109,7 @@ class AdvanceAvailabilityTest extends TestCase
     public function test_the_quota_limits_advance_capacity_when_daily_booking_is_enabled(): void
     {
         $this->actingAsPatient();
+        $this->freezeAt('2026-08-24 09:00:00');
 
         $clinic = $this->clinic(['daily_booking_enabled' => true, 'daily_booking_opens_minutes_before' => null]);
         $template = ScheduleTemplate::factory()->forClinic($clinic)
@@ -123,6 +132,7 @@ class AdvanceAvailabilityTest extends TestCase
     public function test_a_day_whose_advance_quota_is_exhausted_is_skipped_though_the_session_has_room(): void
     {
         $this->actingAsPatient();
+        $this->freezeAt('2026-08-24 09:00:00');
 
         // The central case. C = 20, Q = 2, both advance places taken: 18 places
         // remain in the session, yet the day is not Advance-bookable at all.
@@ -149,6 +159,7 @@ class AdvanceAvailabilityTest extends TestCase
     public function test_daily_bookings_reduce_advance_capacity_by_consuming_total_places(): void
     {
         $this->actingAsPatient();
+        $this->freezeAt('2026-08-24 09:00:00');
 
         // C = 6, Q = 5. Five daily bookings leave one place overall, so Advance
         // capacity is 1 even though only one advance booking has been made.
@@ -174,6 +185,7 @@ class AdvanceAvailabilityTest extends TestCase
     public function test_a_cancelled_booking_returns_its_place_to_advance_capacity(): void
     {
         $this->actingAsPatient();
+        $this->freezeAt('2026-08-24 09:00:00');
 
         $clinic = $this->clinic(['daily_booking_enabled' => true, 'daily_booking_opens_minutes_before' => null]);
         $template = ScheduleTemplate::factory()->forClinic($clinic)
@@ -202,6 +214,7 @@ class AdvanceAvailabilityTest extends TestCase
     public function test_remaining_capacity_is_always_a_number(): void
     {
         $this->actingAsPatient();
+        $this->freezeAt('2026-08-24 09:00:00');
 
         $clinic = $this->clinic(['daily_booking_enabled' => false]);
         ScheduleTemplate::factory()->forClinic($clinic)->onDay('sunday')
