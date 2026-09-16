@@ -64,7 +64,10 @@ class ExpectedTimeResolver
             return null;
         }
 
-        return $this->calculator->forKey(
+        $maxPatients = (int) $session->max_patients;
+        $sortKey = (int) $visit->sort_key;
+
+        $expectedTime = $this->calculator->forKey(
             $this->schedule->plannedStartAt(
                 (string) $session->session_date,
                 (string) $session->start_time,
@@ -73,9 +76,39 @@ class ExpectedTimeResolver
             $session->consultationDurationMinutes(),
             (int) $session->accumulated_delay_seconds,
             $this->orderedKeysFor($session),
-            (int) $visit->sort_key,
-            (int) $session->max_patients,
+            $sortKey,
+            $maxPatients,
         );
+
+        if ($expectedTime === null) {
+            return null;
+        }
+
+        // An ordinary in-map slot deliberately keeps publishing its nominal
+        // schedule time even while real "now" has moved past it — that is
+        // what lets a not-yet-started session show its planned 09:00 rather
+        // than something that looks like an examination is already underway
+        // (§21.10; the client combines this with the session's separate
+        // `is_started`/`delay_minutes`). Flooring that at "now" would be
+        // wrong, and would also hide genuine Delta changes from the
+        // queue-shift diff (RealtimeNotifier), which relies on this value
+        // moving only when the schedule itself actually changes.
+        //
+        // A key with **no slot at all** — appended past the end of the
+        // placement map (§8.3.1) — has no such promise to keep: its published
+        // time is pure queue rank, which says nothing about elapsed real
+        // time. For a nearly empty session that rank is deliberately early
+        // (§12's own rationale), but it must never be earlier than the
+        // moment a patient could actually be seen. Flooring only this case
+        // at "now" is safe under §12.6: "now" only ever advances, so
+        // max(rank_time, now) can only stay the same or grow.
+        if ($this->calculator->slotPositionOf($sortKey, $maxPatients) !== null) {
+            return $expectedTime;
+        }
+
+        $now = CarbonImmutable::now($session->clinic?->timezone ?: config('app.timezone'));
+
+        return $expectedTime->greaterThan($now) ? $expectedTime : $now;
     }
 
     /**

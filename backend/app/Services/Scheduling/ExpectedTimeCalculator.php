@@ -170,8 +170,13 @@ class ExpectedTimeCalculator
      *    which is the rank. Using the arithmetic slot time would tell a patient
      *    who arrived at 13:00 to a nearly empty session that they will be seen
      *    at 14:00.
+     *
+     * Public because `ExpectedTimeResolver` needs the same "has no slot"
+     * distinction to know exactly which appointments' rank-only time is
+     * eligible for its now-floor — see that class for why the floor must not
+     * apply to an ordinary in-map slot.
      */
-    private function slotPositionOf(int $sortKey, int $positionCount): ?int
+    public function slotPositionOf(int $sortKey, int $positionCount): ?int
     {
         if ($sortKey % SessionPlacement::KEY_STEP !== 0) {
             return null;

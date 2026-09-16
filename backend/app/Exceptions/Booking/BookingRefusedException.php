@@ -57,6 +57,10 @@ final class BookingRefusedException extends DomainRuleException
             PlacementRefusal::GapFull => ApiErrorCode::VALIDATION_FAILED,
 
             PlacementRefusal::NoForwardPositionAvailable => ApiErrorCode::CONFLICT,
+
+            // The caller's own input was already stale when submitted — a
+            // validation-shaped refusal, not a state conflict.
+            PlacementRefusal::RequestedTimeInPast => ApiErrorCode::REQUESTED_TIME_IN_PAST,
         };
 
         return new self(
