@@ -37,7 +37,10 @@ class VisitController extends Controller
             attendeeName: $request->input('attendee_name'),
         ));
 
-        return ApiResponse::created(new VisitResource($visit->fresh()), 'تم تأكيد الحجز.');
+        return ApiResponse::created(
+            new VisitResource($visit->fresh(['clinic.doctor', 'clinic.governorate', 'clinic.scheduleTemplates', 'sessionVisit'])),
+            'تم تأكيد الحجز.',
+        );
     }
 
     /**
@@ -54,7 +57,7 @@ class VisitController extends Controller
 
         $query = Visit::query()
             ->whereHas('clinicPatient', fn ($q) => $q->where('patient_id', $patient->id))
-            ->with(['clinic.governorate', 'clinic.scheduleTemplates', 'sessionVisit'])
+            ->with(['clinic.doctor', 'clinic.governorate', 'clinic.scheduleTemplates', 'sessionVisit'])
             ->join('session_visits', 'visits.session_visit_id', '=', 'session_visits.id')
             ->select('visits.*')
             ->orderByDesc('session_visits.session_date')
@@ -94,7 +97,7 @@ class VisitController extends Controller
         $this->authorize('view', $visit);
 
         return ApiResponse::success(
-            new VisitResource($visit->load(['clinic.governorate', 'clinic.scheduleTemplates', 'sessionVisit']))
+            new VisitResource($visit->load(['clinic.doctor', 'clinic.governorate', 'clinic.scheduleTemplates', 'sessionVisit']))
         );
     }
 

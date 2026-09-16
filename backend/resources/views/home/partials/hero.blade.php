@@ -13,6 +13,10 @@
             </p>
 
             <div class="ml-hero__actions">
+                <a href="{{ route('patient.login') }}" class="ml-btn ml-btn--primary">
+                    <i class="bi bi-box-arrow-in-left" aria-hidden="true"></i>ابدأ الآن عبر الويب
+                </a>
+
                 {{-- Not a link: the app has no store listing yet. --}}
                 <span role="button" aria-disabled="true" class="ml-btn ml-btn--soon">
                     <i class="bi bi-download" aria-hidden="true"></i>حمّل التطبيق
