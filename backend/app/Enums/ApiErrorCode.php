@@ -52,6 +52,26 @@ enum ApiErrorCode: string
      * final outcome and there is nothing left to move.
      */
     case VISIT_ALREADY_FINISHED = 'VISIT_ALREADY_FINISHED';
+
+    /**
+     * Scheduling Spec §8.4 corollary, extended to gap insertion (§8.5) and
+     * beyond-map append (§8.3.1) — an explicit requested time (a manual
+     * booking's `requested_time`, or a same-day single postponement's
+     * `target_time`) that has already elapsed when the request is made.
+     * Refused outright rather than silently redirected to the nearest
+     * available slot, so the caller is never told a different outcome than
+     * the one they asked for.
+     */
+    case REQUESTED_TIME_IN_PAST = 'REQUESTED_TIME_IN_PAST';
+
+    /**
+     * Same rule as REQUESTED_TIME_IN_PAST, kept as its own code within the
+     * postponement error family (alongside POSTPONE_CONFIRMATION_REQUIRED and
+     * POSTPONE_WOULD_MOVE_EARLIER) so a client branching on postponement
+     * outcomes does not also need to recognise a booking-shaped code.
+     */
+    case POSTPONE_TIME_IN_PAST = 'POSTPONE_TIME_IN_PAST';
+
     case RATE_LIMITED = 'RATE_LIMITED';
     case SCHEDULING_RULE_NOT_SPECIFIED = 'SCHEDULING_RULE_NOT_SPECIFIED';
     case SERVER_ERROR = 'SERVER_ERROR';
@@ -82,7 +102,9 @@ enum ApiErrorCode: string
             self::OVER_CAPACITY_CONFIRMATION_REQUIRED,
             self::POSTPONE_CONFIRMATION_REQUIRED,
             self::POSTPONE_WOULD_MOVE_EARLIER,
-            self::VISIT_ALREADY_FINISHED => 409,
+            self::VISIT_ALREADY_FINISHED,
+            self::POSTPONE_TIME_IN_PAST => 409,
+            self::REQUESTED_TIME_IN_PAST => 422,
             self::RATE_LIMITED => 429,
             self::SCHEDULING_RULE_NOT_SPECIFIED => 501,
             self::SERVER_ERROR => 500,

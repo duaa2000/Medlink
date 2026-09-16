@@ -13,6 +13,7 @@ use App\Models\SessionVisit;
 use App\Models\Specialization;
 use App\Models\User;
 use App\Models\Visit;
+use App\Services\Scheduling\SessionPlacement;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Console\Seeds\WithoutModelEvents;
 use Illuminate\Database\Seeder;
@@ -330,6 +331,14 @@ class DatabaseSeeder extends Seeder
 
         $values = [
             'queue_number' => $queueNumber,
+            // Demo visits are inserted directly rather than through
+            // PositionClaimService (the sole authority on placement — see its
+            // docblock), so sort_key must be derived here by the same
+            // position * KEY_STEP rule it uses, or these rows become
+            // invisible to SessionPlacementBuilder's claimed-key query
+            // (whereNotNull('sort_key')) and their queue_number can be
+            // reissued to a later booking, tripping the v_sv_qn_uq backstop.
+            'sort_key' => $queueNumber * SessionPlacement::KEY_STEP,
             'status' => $status,
             'booked_at' => $bookedAt,
             'called_at' => in_array($status, ['called', 'in_progress', 'completed'], true)
@@ -354,7 +363,6 @@ class DatabaseSeeder extends Seeder
         return Visit::query()->updateOrCreate($attributes, $values);
     }
 }
-
 
 // Demo credentials created by this seeder:
 // Staff 1: 0912121212 / 0123456789

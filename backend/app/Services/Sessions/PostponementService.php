@@ -7,6 +7,7 @@ use App\Enums\VisitStatus;
 use App\Exceptions\Booking\BookingRefusedException;
 use App\Exceptions\Booking\SessionNotActiveException;
 use App\Exceptions\Postponement\PostponementConfirmationRequiredException;
+use App\Exceptions\Postponement\PostponeTimeInPastException;
 use App\Exceptions\Postponement\PostponeWouldMoveEarlierException;
 use App\Exceptions\Postponement\VisitAlreadyFinishedException;
 use App\Models\AdjustmentAffectedVisit;
@@ -396,6 +397,8 @@ class PostponementService
             ? $publishedAt?->addMinutes((int) $request->shiftMinutes)
             : $this->timeInSession($session, (string) $request->targetTime);
 
+        $this->assertRequestedTimeNotInPast($visit, $requestedTime, $now);
+
         // Vacated first, so the key it leaves behind is already among the
         // claimed keys when the new position is chosen. The appointment
         // therefore cannot be handed back its own slot, and nobody else can
@@ -489,6 +492,27 @@ class PostponementService
             'expected_time' => $newExpectedTime?->toIso8601String(),
             'previous_expected_time' => $publishedAt?->toIso8601String(),
         ];
+    }
+
+    /**
+     * Scheduling Spec §8.4 corollary — a same-day explicit time that has
+     * already elapsed is refused outright rather than silently redirected.
+     * Applies to both single mode's `target_time` and group mode's
+     * `shift_minutes`-derived time: either way the employee named a specific
+     * outcome, and confirming a different one without their knowledge is
+     * exactly what §11a.4 already forbids for every other rejection here.
+     */
+    private function assertRequestedTimeNotInPast(Visit $visit, ?CarbonImmutable $requestedTime, CarbonImmutable $now): void
+    {
+        if ($requestedTime === null || ! $requestedTime->lessThan($now)) {
+            return;
+        }
+
+        throw PostponeTimeInPastException::forVisit(
+            (int) $visit->id,
+            $requestedTime->toIso8601String(),
+            $now->toIso8601String(),
+        );
     }
 
     /** §11a.3 rejection 1, per appointment. */

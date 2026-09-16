@@ -4,6 +4,7 @@ namespace App\Services\Booking;
 
 use App\Enums\BookingChannel;
 use App\Enums\ChannelRefusal;
+use App\Enums\PlacementRefusal;
 use App\Events\CapacityThresholdReached;
 use App\Exceptions\Booking\BookingRefusedException;
 use App\Exceptions\Booking\DuplicateAttendeeException;
@@ -80,6 +81,7 @@ class BookingService
 
             $this->assertAttendeeNotAlreadyBooked($session, (int) $clinicPatient->id, $normalized, $attendeeName);
             $this->assertCapacityPermits($request, $assessment);
+            $this->assertRequestedTimeNotInPast($request, $now);
 
             $placement = $this->claim->claim(
                 $this->placements->forSession($session),
@@ -240,6 +242,23 @@ class BookingService
         if (! $request->confirmOverCapacity) {
             throw OverCapacityConfirmationRequiredException::forAssessment($assessment);
         }
+    }
+
+    /**
+     * Scheduling Spec §8.4 corollary, extended to routes (a)/(b)'s claimed-slot
+     * branch. An explicit `requested_time` (staff only — patients never send
+     * one) that has already elapsed is refused outright: silently redirecting
+     * it to the nearest open slot would confirm a different appointment than
+     * the one the employee asked for. Automatic placement (no requested time)
+     * is unaffected — the forward search already skips elapsed positions.
+     */
+    private function assertRequestedTimeNotInPast(BookingRequest $request, CarbonImmutable $now): void
+    {
+        if ($request->requestedTime === null || ! $request->requestedTime->lessThan($now)) {
+            return;
+        }
+
+        throw BookingRefusedException::placement(PlacementRefusal::RequestedTimeInPast);
     }
 
     /**
