@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "1083002059047",
+    "project_id": "medlink-4d0d5",
+    "storage_bucket": "medlink-4d0d5.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1083002059047:android:46c4be6333993d4b6b1102",
+        "android_client_info": {
+          "package_name": "com.medlink.patient"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCaYUWcYpt2Jh9fE_C6F6bU-8C1CfS5OmI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1083002059047:android:ad8748afa63fbb836b1102",
+        "android_client_info": {
+          "package_name": "com.medlink.secretary"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCaYUWcYpt2Jh9fE_C6F6bU-8C1CfS5OmI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
