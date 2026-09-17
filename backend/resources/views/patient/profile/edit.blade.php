@@ -77,6 +77,6 @@
 </div>
 
 @push('scripts')
-<script src="{{ \App\Support\PatientAsset::url('js/patient/profile.js') }}"></script>
+<script src="{{ \App\Support\StaticAsset::url('js/patient/profile.js') }}"></script>
 @endpush
 @endsection

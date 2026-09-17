@@ -3,8 +3,8 @@
 namespace App\Support;
 
 /**
- * Cache-busted URLs for the patient Blade UI's plain (non-Vite) static
- * assets under public/css/patient and public/js/patient.
+ * Cache-busted URLs for the Blade UIs' plain (non-Vite) static
+ * assets under public/css/{patient,staff} and public/js/{patient,staff}.
  *
  * Those files are served with no Cache-Control header (see
  * docker/nginx config), so a browser is free to keep serving an old copy
@@ -13,7 +13,7 @@ namespace App\Support;
  * that looks like a backend bug. Appending the file's own mtime forces a
  * new URL, and therefore a fresh fetch, every time the file changes.
  */
-final class PatientAsset
+final class StaticAsset
 {
     public static function url(string $path): string
     {

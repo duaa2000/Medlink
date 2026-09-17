@@ -80,6 +80,6 @@
 </template>
 
 @push('scripts')
-<script src="{{ \App\Support\PatientAsset::url('js/patient/search.js') }}"></script>
+<script src="{{ \App\Support\StaticAsset::url('js/patient/search.js') }}"></script>
 @endpush
 @endsection

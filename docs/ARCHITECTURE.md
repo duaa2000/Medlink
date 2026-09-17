@@ -40,7 +40,13 @@ MedLink has **three distinct user types**, each authenticated through its own Sa
                         └────────────────┘                        └──────────────────┘
 ```
 
-A Blade web dashboard for clinic staff (doctor/secretary) is not yet built — it is part of the planned architecture alongside the Flutter app, sharing the same `clinic_staff` guard and the same underlying Services/Models as the mobile app.
+The Blade web dashboard for clinic staff (doctor/secretary) is built, at `/staff/*`, alongside the patient one at `/patient/*`. Both follow the same shape and neither duplicates any business logic:
+
+- The Blade page controller renders a shell, authorizes through the same Policies the API uses, and queries nothing.
+- The browser fetches its data same-origin from `staff/api/*` (`routes/web/staff-api.php`) or `patient/api/*` (`routes/web/patient-api.php`).
+- Those groups **re-mount the very same `Api\V1\*` controllers** under the session guards `staff_web` / `patient_web`, rather than reimplementing them. Every one of those controllers resolves its actor through `$request->user()`, so it behaves identically on either transport.
+
+Live updates reach both dashboards over the existing SSE streams: the browser mints a single-use ticket on the session-authenticated route and spends it on the canonical `/api/v1/{staff,patient}/events`, which is the same stream the Flutter app consumes.
 
 ## Why a Monorepo?
 

@@ -168,6 +168,8 @@ GET /api/v1/staff/clinics/{clinic}/settings
     "advance_booking_window_days": 7,
     "daily_booking_enabled": true,
     "daily_booking_opens_minutes_before": 90,
+    "daily_booking_opens_at": "08:00",
+    "daily_booking_opens_days_before": 0,
     "daily_booking_closes_minutes_before": 30,
     "allow_patient_time_selection": false,
     "status": "active"
@@ -183,7 +185,9 @@ GET /api/v1/staff/clinics/{clinic}/settings
 | `standard_appointment_duration_minutes` | The clinic's configured **average consultation duration**. This is the basis for Expected Time (Scheduling Spec §12.1) |
 | `advance_booking_window_days` | How many *bookable* days ahead patients may book. Full days are skipped and do not count toward this number (Policy §7). Capped at 180 |
 | `daily_booking_enabled` | When `false`, the whole session capacity is treated as advance booking; there is no daily split (Policy §5) |
-| `daily_booking_opens_minutes_before` | **The clinic employee configures when the daily window opens.** It may open one day before the session or on the same day — there is no fixed opening time and no mandatory one-day-before rule. Expressed as minutes before the session's planned start (`1440` = one day before). This is what patients see as `daily_booking_opening_time`, computed per session |
+| `daily_booking_opens_minutes_before` | **One of two ways the clinic employee states when the daily window opens.** Expressed as minutes before *that session's* planned start (`1440` = one day before). Because it is relative to each session, it lands at a different clock time on a day whose session starts later |
+| `daily_booking_opens_at` | **The other way, and the authority when it is set.** *(Added 2026-09-16.)* A fixed wall-clock `"HH:MM"`, identical on every working day whatever time that day's session starts — the statement `daily_booking_opens_minutes_before` cannot make. `null` means the clinic uses the offset instead, which is how every clinic behaved before this field existed |
+| `daily_booking_opens_days_before` | Which day `daily_booking_opens_at` falls on: `0` that morning, `1` the evening before. Scheduling Spec §7.1 describes exactly those two cases, so it is not a free day count. Ignored when `daily_booking_opens_at` is `null` |
 | `daily_booking_closes_minutes_before` | **Superseded as the closing authority.** Per Scheduling Spec §7.2 the daily window closes at the **earliest** of: the session midpoint, an employee stopping intake, or Daily Capacity being reached — and the midpoint close is automatic. This field no longer determines closure. Whether it is repurposed or retired is **UNRESOLVED** — a standalone open question, no longer gated on any deferred data-model pass |
 | `allow_patient_time_selection` | Whether patients are offered a time-preference UI at all |
 | `status` | **The clinic's MedLink subscription state**, `active` or `inactive`. When `inactive` the clinic disappears from patient booking entirely — patients see `is_available: false` on the public doctor profile. **Read-only here**; it is managed by MedLink administration, not by clinic staff, which is why it is `prohibited` on the update endpoint (§5.2) |
@@ -209,14 +213,23 @@ PATCH /api/v1/staff/clinics/{clinic}/settings
 | `standard_appointment_duration_minutes` | `integer\|between:5,120` |
 | `advance_booking_window_days` | `integer\|between:1,180` |
 | `daily_booking_enabled` | `boolean` |
-| `daily_booking_opens_minutes_before` | `nullable\|integer\|between:0,1440` |
-| `daily_booking_closes_minutes_before` | `nullable\|integer\|between:0,1440\|lte:daily_booking_opens_minutes_before` |
+| `daily_booking_opens_minutes_before` | `nullable\|integer\|between:0,2880` |
+| `daily_booking_opens_at` | `nullable\|date_format:H:i` — setting it makes it the authority; sending `null` returns the clinic to the offset |
+| `daily_booking_opens_days_before` | `integer\|in:0,1` |
+| `daily_booking_closes_minutes_before` | `nullable\|integer\|between:0,2880\|lte:daily_booking_opens_minutes_before` |
 | `allow_patient_time_selection` | `boolean` |
 | `doctor_id`, `governorate_id`, `status`, `clinic_id` | **`prohibited`** |
 
 The prohibited fields are administrative and belong to the system-admin panel. Sending any of them returns `422` — they are not silently ignored. In particular, `status` is the clinic's **subscription** state: staff cannot activate or deactivate their own subscription, so a staff client must not offer a control for it.
 
-`daily_booking_opens_minutes_before` is the employee's choice of when the daily window opens, counted backwards from the session start — `1440` opens it one day before, a smaller value opens it on the same day. Both are valid; MedLink imposes no fixed opening time.
+The employee's choice of when the daily window opens has **two equivalent shapes, and a clinic uses exactly one**:
+
+- `daily_booking_opens_at` + `daily_booking_opens_days_before` — a fixed clock time, the same on every working day.
+- `daily_booking_opens_minutes_before` — an offset counted backwards from the session start; `1440` opens it one day before, a smaller value opens it the same day.
+
+**The clock time wins whenever it is set**, because it is the more specific statement: a clinic that named an hour meant that hour. Clearing it (`null`) hands control back to the offset. Both are valid; MedLink imposes no fixed opening time.
+
+Whichever shape is set, it is what patients see as `daily_booking_opening_time`, computed per session, and it is the same boundary that decides whether a booking is `advance` or `daily` (Spec §2).
 
 `daily_booking_closes_minutes_before` retains its `lte` validation for now, but **it no longer governs closure.** Closure is the earliest of the session midpoint, an employee stopping intake, or Daily Capacity being reached (Scheduling Spec §7.2). Whether this field is repurposed or retired is **UNRESOLVED** — a standalone open question, no longer gated on any deferred data-model pass.
 
@@ -1150,6 +1163,37 @@ Same object as one `items[]` entry, plus that patient's visit history **at your 
 |---|---|---|
 | 404 | `NOT_FOUND` | Record belongs to another clinic |
 
+### 9.3 Your own notification history
+
+*(New in v7.2.)*
+
+```
+GET /api/v1/staff/notifications
+```
+
+**Access:** `auth:staff`, both roles. Scoped to the caller's own `clinic_staff_id` — a colleague's notifications are never returned, and neither are a patient's.
+
+Read-only, paginated (`page`, `per_page`). There is **no read state anywhere in the schema**: `status` below is *delivery* status, not "read". There is no unread count and no mark-as-read endpoint, and a client must not present one.
+
+```json
+{
+  "success": true, "message": null, "errors": null,
+  "data": {
+    "items": [
+      { "id": 4120, "purpose": "staff_capacity_reached", "label": "اكتملت السعة المخططة",
+        "status": "sent", "visit_id": null,
+        "sent_at": "2026-09-16T11:04:12+03:00",
+        "requested_at": "2026-09-16T11:04:10+03:00" }
+    ],
+    "pagination": { "current_page": 1, "per_page": 20, "total": 1, "last_page": 1, "has_more": false }
+  }
+}
+```
+
+**No title or body text is persisted anywhere** (`NOTIFICATION_SYSTEM_PLAN.md` §5.1) — the dispatched FCM payload is data-only. `label` is presentation copy derived from `purpose`, the one piece of meaning the row carries. The four purposes that can appear here are the staff-facing ones (§2.2 S1–S4): `staff_patient_cancelled`, `staff_consultation_open`, `staff_session_not_started`, `staff_capacity_reached`.
+
+`sent_at` is `null` while `status` is `pending` or `failed`; show `requested_at` in that case.
+
 ---
 
 ## 10. Endpoint Summary
@@ -1176,6 +1220,7 @@ Same object as one `items[]` entry, plus that patient's visit history **at your 
 | POST | `/api/v1/staff/visits/{visit}/cancel` | doctor, secretary |
 | GET | `/api/v1/staff/patients` | doctor, secretary |
 | GET | `/api/v1/staff/patients/{clinicPatient}` | doctor, secretary |
+| GET | `/api/v1/staff/notifications` | doctor, secretary — §9.3, new in v7.2 |
 
 ### Deliberately absent
 
@@ -1275,6 +1320,7 @@ truth; the SSE stream is a notification channel only.
 
 | Version | Date | Change |
 |---|---|---|
+| **v7.2 draft** | **2026-09-16** | **A fixed opening time for the Daily window, and a staff notification history.** §5.1/§5.2 gain `daily_booking_opens_at` and `daily_booking_opens_days_before`: the employee may now state when the Daily window opens as a **wall-clock time identical on every working day** (`0` = that morning, `1` = the evening before), which `daily_booking_opens_minutes_before` could not express — being relative to each session's planned start, one stored offset lands at a different clock time on a day that starts later. **The clock time is the authority when set**; `null` hands control back to the offset, so **every existing clinic's window is unchanged and nothing was backfilled**. One additive, reversible migration on `clinics`; `daily_booking_opens_minutes_before` keeps its name, meaning and validation, and `daily_booking_closes_minutes_before` is untouched — it still governs nothing (§7.2) and its fate is still the one open configuration question in §5.1. New **§9.3 `GET /notifications`** — the caller's own notification history, scoped by `clinic_staff_id`, read-only, with labels derived from `purpose`; the four staff purposes gain Arabic labels in `NotificationResource`, where previously they fell through as raw enum strings. **No read state was added**: the schema has none, so there is no unread count and no mark-as-read, and clients must not present one. No existing endpoint, payload or error code changed. Added alongside the clinic-staff Blade portal (`/staff/*`), which consumes exactly these endpoints through a session-authenticated re-mount rather than a parallel implementation — see `ARCHITECTURE.md`. |
 | **v7 draft** | **2026-09-09** | **§7.7 is now a contract rather than a rule summary.** `POST /sessions/{sessionVisit}/postpone` is specified end to end: **one route** carrying a `mode: single\|group` discriminator, with the presence of `target_session_id` distinguishing a same-day move from a different-day one — four combinations, tabulated explicitly. A same-day single move takes `target_time`; a same-day group takes `from_time`, an optional `to_time` (null meaning "to the end of the session") and one `shift_minutes` offset. **A different-day postponement cancels the source appointment and creates a new one in the target**, for both single and group, because the target's capacity, channel, and placement rules must be evaluated as for any other booking and because `is_over_capacity` is an immutable creation-time snapshot that could not travel with a moved row; the response therefore reports both `source_visit_id` and the new `visit_id`. Placement reuses §7.3's routes unchanged — an uncapped slot claim, or a gap insertion **capped at 3** between the same two neighbours — and a gap insertion returns `position` and `queue_number` as `null`, as it does for booking. **No other patient is renumbered or re-keyed.** The confirmation exchange mirrors §7.9: an unconfirmed request returns `409 POSTPONE_CONFIRMATION_REQUIRED` carrying each affected appointment's `expected_time` as `from`/`to`, and `confirm: true` applies it with placement and capacity recomputed under a row lock. A different-day move can require **two** separate confirmations — `confirm` for the postponement and `confirm_over_capacity` for the target's capacity — deliberately not merged, since one flag accepting both would make the capacity decision implicit. **Three new error codes** added to §2's central table: `POSTPONE_CONFIRMATION_REQUIRED`, `POSTPONE_WOULD_MOVE_EARLIER`, and `VISIT_ALREADY_FINISHED` (all 409); the third §11a rejection reuses the existing `SESSION_NOT_ACTIVE` with `details.attempted_action: "postpone"`. `OVER_CAPACITY_CONFIRMATION_REQUIRED`, previously defined only inside §7.9, is added to that table too. The operation is **all or nothing** — a group in which any member fails applies to nobody — and **no actor is recorded**. §7.6's stale claim that postponement "requires the delay-propagation rules of Spec §12 and the internal ordering key of §8.2, neither of which is implementable yet" is corrected: both were approved in Spec v5–v6. §10 moves the route from "Deliberately absent" to the summary table, §11 records postponement as approved **and** contracted, and the note that `SessionVisitPolicy::adjust()` denies unconditionally is rewritten. **Requires no migration**: `session_adjustments` already carries `postpone_selected` (written for `mode: single`) and `postpone_day` (for `mode: group`), and `adjustment_affected_visits` already carries `new_queue_number` and `new_session_visit_id`. **Implemented in the same revision, for the different-day case only.** Implementation surfaced a contradiction between Spec §11a.1 (a same-day postponement moves a booking's position) and §12.4 (Expected Time is derived from ordinal rank, and §12.6 holds structurally *only* while positions never move) — moving one appointment later pulls everyone between its old and new position earlier, which §11a.4 prohibits, and the fix §12.4 names is storage §20.2 F5 forbids. The same-day shapes therefore return `501 SCHEDULING_RULE_NOT_SPECIFIED`; §7.7 and §11 record the open decision. The different-day path moves no position — it cancels the source, which keeps its internal key so nobody advances, and creates a new appointment in the target through the ordinary booking path. No existing endpoint, payload, or error code changed. |
 | **v7.1 draft** | **2026-09-12** | **Same-day postponement implemented; one numbering rule for both cases (§7.7).** v7 shipped the different-day path and returned `501` for the same-day one, because Spec §11a.1 (a same-day move keeps `queue_number`) could not be reconciled with §12.4 (Expected Time comes from ordinal rank, and the never-earlier rule holds only while positions never move). **Spec v6.2 resolves it** by withdrawing the same-day exception. Both cases now work identically: the original appointment is **cancelled in place**, keeping its internal key **and** its own number so its slot stays reserved and nobody behind it advances, and a second appointment takes the new position with a **new** `queue_number`. `SCHEDULING_RULE_NOT_SPECIFIED` is removed from §7.7's error table. **What the two paths preserve differs and is now documented:** a same-day move carries `booking_channel` and `is_over_capacity` across untouched and re-checks no capacity — the patient is already counted in the session — while a different-day move is a genuine new booking subject to the target's capacity, channel and placement rules (Spec §11a.2b). §7.7 also records that the vacated slot is a reserved gap which staff may fill deliberately, via "Consult this patient now" (§8.1) or by adding a patient at that time, the latter landing as a gap insertion that pushes later appointments **later** — ordinary, allowed, and identical to what already follows any cancellation. One migration, and it fixes a separate defect: `v_sv_cp_an_uq` counted cancelled rows, so a patient who cancelled and re-booked in the same session got a unique-constraint violation where the service had already allowed the booking. A second generated column now scopes that one index; **`is_active` is deliberately untouched**, because `v_sv_qn_uq` and `v_sv_sk_uq` depend on it to keep a cancelled row reserving its number and its key. No other endpoint, payload, or error code changed. |
 | **v6.2 draft** | **2026-08-26** | **Sessions are materialized on demand; `GET /sessions/by-date/{date}` no longer 404s for a scheduled day.** A `SessionVisit` is generated from its weekly template the first time the concrete day is needed, and nothing pre-generates a calendar — so a normal future working day previously had no row, no id, and therefore no way to open it or add a walk-in (§7.9 takes the id in its path). §7.1 now **creates the session when the templates cover that date** and returns `200` with a real id; `404` means the weekday is not scheduled, never merely that nobody opened the day before. Every sitting on the date is generated, not only the earliest, since nothing else would ever reach a second sitting. Generation snapshots `max_patients`, `advance_booking_quota` and the consultation duration, and an existing session is returned **untouched** — repeat calls create nothing and rewrite no snapshot, so a template edit still never reaches an already-generated day (§6). **Past dates are never generated**, since a templated past date with no row is a day that never ran. Natural key `(clinic_id, session_date, start_time)`, already enforced by the `sv_csac_uq` unique index — no migration. No endpoint, request shape or error code changed. |
