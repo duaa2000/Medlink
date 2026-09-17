@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\V1\Staff\ClinicPatientController;
 use App\Http\Controllers\Api\V1\Staff\ClinicSettingsController;
 use App\Http\Controllers\Api\V1\Staff\DeviceTokenController;
+use App\Http\Controllers\Api\V1\Staff\NotificationController;
 use App\Http\Controllers\Api\V1\Staff\RealtimeTicketController;
 use App\Http\Controllers\Api\V1\Staff\ScheduleTemplateController;
 use App\Http\Controllers\Api\V1\Staff\SessionController;
@@ -110,6 +111,14 @@ Route::get('/patients/{clinicPatient}', [ClinicPatientController::class, 'show']
 Route::post('/device-tokens', [DeviceTokenController::class, 'store'])
     ->middleware('throttle:api-write')
     ->name('device-tokens.store');
+
+// Read-only history of what the FCM dispatcher has recorded for this staff
+// member (NOTIFICATION_SYSTEM_PLAN.md §3.6). No title or body text is
+// persisted anywhere, so NotificationResource derives a label from `purpose`.
+// Mounted here as well as in routes/web/staff-api.php, so the Flutter app and
+// the Blade dashboard read one endpoint rather than two parallel ones.
+Route::get('/notifications', [NotificationController::class, 'index'])
+    ->name('notifications.index');
 
 // STAFF_SSE_DOCS.md §5.1 — mints the single-use ticket the stream endpoint
 // (routes/api/v1/staff-events.php) accepts in place of a bearer token.

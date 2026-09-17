@@ -47,6 +47,6 @@
 </div>
 
 @push('scripts')
-<script src="{{ \App\Support\PatientAsset::url('js/patient/queue.js') }}"></script>
+<script src="{{ \App\Support\StaticAsset::url('js/patient/queue.js') }}"></script>
 @endpush
 @endsection

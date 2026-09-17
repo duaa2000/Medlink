@@ -8,7 +8,13 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 /**
- * A patient's own notification history row.
+ * One notification history row, rendered for its own recipient.
+ *
+ * Shared by the patient and staff history endpoints. A row addresses exactly
+ * one recipient — either a Patient or a ClinicStaff, never both
+ * (App\Models\Notification::hasExactlyOneRecipient) — and each controller
+ * scopes to the caller's own id, so one Resource serves both without leaking
+ * anything across that boundary.
  *
  * NOTIFICATION_SYSTEM_PLAN.md §5.1: the dispatched FCM payload is data-only
  * and is never persisted — `notifications` records only that a notification
@@ -30,6 +36,13 @@ class NotificationResource extends JsonResource
         'queue_update' => 'تحديث حول دورك',
         'emergency_notice' => 'تنبيه عاجل من العيادة',
         'cancellation' => 'إلغاء موعد',
+        // Staff-facing purposes (NOTIFICATION_SYSTEM_PLAN.md §2.2, S1–S4).
+        // Without these four, a staff member's own history rendered raw enum
+        // strings, since only the patient purposes were ever mapped.
+        'staff_patient_cancelled' => 'مريض ألغى موعده',
+        'staff_consultation_open' => 'معاينة لم تُغلق بعد',
+        'staff_session_not_started' => 'لم يبدأ استقبال المواعيد',
+        'staff_capacity_reached' => 'اكتملت السعة المخططة',
     ];
 
     public function toArray(Request $request): array

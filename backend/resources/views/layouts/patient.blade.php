@@ -27,7 +27,7 @@
           integrity="sha384-XGjxtQfXaH2tnPFa9x+ruJTuLE3Aa6LhHSWRr1XeTyhezb4abCG4ccI5AkVDxqC+" crossorigin="anonymous">
 
     {{-- Loaded last so the design's own type and colours win over Bootstrap Reboot. --}}
-    <link rel="stylesheet" href="{{ \App\Support\PatientAsset::url('css/patient/patient.css') }}">
+    <link rel="stylesheet" href="{{ \App\Support\StaticAsset::url('css/patient/patient.css') }}">
     @stack('styles')
 </head>
 <body class="ml-patient">
@@ -80,10 +80,10 @@
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"
             integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz" crossorigin="anonymous"></script>
-    <script src="{{ \App\Support\PatientAsset::url('js/patient/api.js') }}"></script>
+    <script src="{{ \App\Support\StaticAsset::url('js/patient/api.js') }}"></script>
     @auth('patient_web')
-        <script src="{{ \App\Support\PatientAsset::url('js/patient/notifications-toast.js') }}"></script>
-        <script src="{{ \App\Support\PatientAsset::url('js/patient/nav-search.js') }}"></script>
+        <script src="{{ \App\Support\StaticAsset::url('js/patient/notifications-toast.js') }}"></script>
+        <script src="{{ \App\Support\StaticAsset::url('js/patient/nav-search.js') }}"></script>
     @endauth
     @stack('scripts')
 </body>

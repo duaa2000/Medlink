@@ -30,6 +30,6 @@
 </template>
 
 @push('scripts')
-<script src="{{ \App\Support\PatientAsset::url('js/patient/notifications.js') }}"></script>
+<script src="{{ \App\Support\StaticAsset::url('js/patient/notifications.js') }}"></script>
 @endpush
 @endsection

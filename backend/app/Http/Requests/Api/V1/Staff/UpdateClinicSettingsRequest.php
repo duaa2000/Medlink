@@ -35,6 +35,17 @@ class UpdateClinicSettingsRequest extends FormRequest
             // full day. 2880 covers any time on the previous calendar day.
             'daily_booking_opens_minutes_before' => ['sometimes', 'nullable', 'integer', 'between:0,2880'],
 
+            // The same choice stated as a fixed clock time, identical on every
+            // working day whatever time that day's session starts — which the
+            // offset above cannot express. Setting it makes it the authority;
+            // clearing it returns the clinic to the offset
+            // (Services\Availability\DailyBookingWindow::opensAt).
+            'daily_booking_opens_at' => ['sometimes', 'nullable', 'date_format:H:i'],
+
+            // §7.1 describes exactly two cases — that morning, or the evening
+            // before — so this is not a free day count.
+            'daily_booking_opens_days_before' => ['sometimes', 'integer', 'in:0,1'],
+
             // Both offsets count backwards from the session start, so closing
             // must not sit further back than opening.
             'daily_booking_closes_minutes_before' => [

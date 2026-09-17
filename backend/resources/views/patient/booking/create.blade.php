@@ -101,6 +101,6 @@
 </div>
 
 @push('scripts')
-<script src="{{ \App\Support\PatientAsset::url('js/patient/booking.js') }}"></script>
+<script src="{{ \App\Support\StaticAsset::url('js/patient/booking.js') }}"></script>
 @endpush
 @endsection

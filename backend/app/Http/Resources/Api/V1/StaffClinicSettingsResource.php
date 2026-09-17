@@ -38,6 +38,15 @@ class StaffClinicSettingsResource extends JsonResource
             'advance_booking_window_days' => $this->advance_booking_window_days,
             'daily_booking_enabled' => $this->daily_booking_enabled,
             'daily_booking_opens_minutes_before' => $this->daily_booking_opens_minutes_before,
+            // The clock-time shape of the same setting. When `opens_at` is set
+            // it is the authority and the offset above is inert; when it is
+            // null the offset governs. Trimmed to "HH:MM" because that is what
+            // the update endpoint accepts, and a round-trip must not need the
+            // client to reshape it.
+            'daily_booking_opens_at' => $this->daily_booking_opens_at
+                ? substr((string) $this->daily_booking_opens_at, 0, 5)
+                : null,
+            'daily_booking_opens_days_before' => (int) $this->daily_booking_opens_days_before,
             'daily_booking_closes_minutes_before' => $this->daily_booking_closes_minutes_before,
             'allow_patient_time_selection' => $this->allow_patient_time_selection,
             // Subscription state. Read-only here: it is admin-managed, and staff

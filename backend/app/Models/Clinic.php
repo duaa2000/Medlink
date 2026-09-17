@@ -25,6 +25,8 @@ use Illuminate\Database\Eloquent\SoftDeletes;
     'standard_appointment_duration_minutes',
     'advance_booking_window_days',
     'daily_booking_opens_minutes_before',
+    'daily_booking_opens_at',
+    'daily_booking_opens_days_before',
     'daily_booking_closes_minutes_before',
     'status',
 ])]
@@ -32,6 +34,12 @@ class Clinic extends Model
 {
     use HasFactory, SoftDeletes;
 
+    /**
+     * `daily_booking_opens_at` is deliberately absent below. It is a bare
+     * wall-clock time with no date to anchor a timezone conversion to, so it
+     * stays the string the database holds — the same reasoning that leaves
+     * SessionVisit::$start_time uncast.
+     */
     protected function casts(): array
     {
         return [
