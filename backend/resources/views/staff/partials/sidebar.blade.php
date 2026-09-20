@@ -25,7 +25,7 @@
 
     // Two initials from the clinic's display name, for the avatar bubble.
     $clinicName = $staff->clinic?->doctor?->full_name
-        ? 'عيادة '.$staff->clinic->doctor->full_name
+        ? 'عيادة الطبيب '.$staff->clinic->doctor->full_name
         : 'العيادة';
     $initials = collect(explode(' ', trim($staff->full_name)))
         ->filter()

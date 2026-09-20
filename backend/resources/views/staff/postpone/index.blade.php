@@ -77,23 +77,24 @@
                         <span class="ml-topbar-count" id="mlSourceSummary"></span>
                     </div>
 
-                    {{-- Group range --}}
-                    <div class="row g-3" id="mlGroupRange">
-                        <div class="col-6">
-                            <label class="ml-field-label" for="mlFromTime">من الساعة</label>
-                            <div class="ml-cfg-input">
-                                <span class="ml-ico" aria-hidden="true">schedule</span>
-                                <input type="time" id="mlFromTime" aria-label="بداية الفترة">
-                            </div>
-                        </div>
-                        <div class="col-6">
-                            <label class="ml-field-label" for="mlToTime">إلى الساعة</label>
-                            <div class="ml-cfg-input">
-                                <span class="ml-ico" aria-hidden="true">schedule</span>
-                                <input type="time" id="mlToTime" aria-label="نهاية الفترة">
-                            </div>
-                            <span class="ml-topbar-count">اتركه فارغاً ليشمل كل ما تبقّى.</span>
-                        </div>
+                    {{--
+                        Group selection. PostponementService::selectVisits()
+                        still resolves a group by a from_time/to_time range
+                        server-side (STAFF_API_DOCS.md §7.7) — there is no
+                        visit_ids field on this endpoint. This checklist lets
+                        staff pick the specific appointments they mean, each
+                        showing its own actual time, and the from/to range sent
+                        to the server is computed from that selection under the
+                        hood (postpone.js). A non-contiguous pick — one that
+                        would silently sweep in an appointment nobody checked —
+                        is blocked rather than sent.
+                    --}}
+                    <div id="mlGroupPicker">
+                        <label class="ml-field-label">المواعيد المراد تأجيلها</label>
+                        <div class="ml-table-wrap" id="mlGroupPickerList" style="max-height: 14rem" aria-live="polite"></div>
+                        <p class="ml-topbar-count mt-2 mb-0">
+                            حدّد مواعيد متتالية في القائمة دون ترك موعد بينها غير محدد.
+                        </p>
                     </div>
 
                     {{-- Same-day destination --}}

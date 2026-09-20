@@ -11,6 +11,24 @@
 
   const sidebar = document.querySelector('.ml-sidebar');
   const toggle = document.getElementById('mlSidebarToggle');
+
+  const Ui = window.MedLinkStaffUi;
+  const logoutForm = document.querySelector('.ml-logout')?.closest('form');
+
+  if (logoutForm && Ui) {
+    logoutForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      Ui.dialog({
+        title: 'تأكيد تسجيل الخروج',
+        body: 'سيتم تسجيل خروجك من حساب العيادة.',
+        confirmLabel: 'تسجيل الخروج',
+        confirmClass: 'ml-btn-warn',
+      }).then((confirmed) => {
+        if (confirmed) logoutForm.submit();
+      });
+    });
+  }
+
   if (!sidebar || !toggle) return;
 
   const STORAGE_KEY = 'ml-staff-sidebar-expanded';

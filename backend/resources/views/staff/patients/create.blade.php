@@ -34,13 +34,7 @@
                     stored on the appointment as attendee_name — it never
                     overwrites the patient's own registered name.
                 --}}
-                <div class="ml-note mt-4">
-                    <span class="ml-ico" aria-hidden="true">badge</span>
-                    <span>رقم الهاتف هو هوية المريض. إن كان الرقم معروفاً سيُستخدم سجل المريض نفسه،
-                        ويُحفظ الاسم المُدخل على هذا الموعد دون تغيير اسم حسابه.</span>
-                </div>
-
-                <div class="ml-note mt-3" id="mlWalkInNote">
+                <div class="ml-note mt-4" id="mlWalkInNote">
                     <span class="ml-ico" aria-hidden="true">bolt</span>
                     <span>مريض زائر الآن؟ اترك «تحديد وقت» مطفأً ليأخذ أول موعد متاح.</span>
                 </div>

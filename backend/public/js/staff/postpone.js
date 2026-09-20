@@ -32,9 +32,8 @@
 
   const sourceDate = document.getElementById('mlSourceDate');
   const sourceSummary = document.getElementById('mlSourceSummary');
-  const groupRange = document.getElementById('mlGroupRange');
-  const fromTime = document.getElementById('mlFromTime');
-  const toTime = document.getElementById('mlToTime');
+  const groupPicker = document.getElementById('mlGroupPicker');
+  const groupPickerList = document.getElementById('mlGroupPickerList');
 
   const sameDayFields = document.getElementById('mlSameDayFields');
   const singleTargetTime = document.getElementById('mlSingleTargetTime');
@@ -69,6 +68,8 @@
   let selectedVisit = null;
   let targetDate = null;
   let submitting = false;
+  /** Group mode: ids of the appointments checked in the picker. */
+  let selectedGroupIds = new Set();
 
   /* --------------------------------------------------------- helpers */
 
@@ -77,29 +78,48 @@
     return templates.find((entry) => entry.day_of_week === weekday) || null;
   }
 
-  /** The appointments a group request would touch, as a best-effort preview. */
-  function previewGroup() {
-    const from = fromTime.value ? Api.minutesOfDay(fromTime.value) : null;
-    const to = toTime.value ? Api.minutesOfDay(toTime.value) : null;
+  /** The appointments a group request may pick from, in queue order. */
+  function eligibleVisits() {
+    return visits.filter((visit) => !Ui.isTerminal(visit.status) && visit.expected_time);
+  }
 
-    return visits.filter((visit) => {
-      if (Ui.isTerminal(visit.status)) return false;
-      if (!visit.expected_time) return false;
-      if (from === null) return true;
+  /** The appointments actually checked in the picker, in queue order. */
+  function checkedVisits() {
+    return eligibleVisits().filter((visit) => selectedGroupIds.has(visit.id));
+  }
 
-      // expected_time is a full instant; compare it in the clinic's own clock.
-      const clock = new Date(visit.expected_time).toLocaleTimeString('en-GB', {
-        hour: '2-digit', minute: '2-digit', hour12: false, timeZone: Api.timezone,
-      });
-      const minutes = Api.minutesOfDay(clock);
-      if (minutes === null) return false;
-      return minutes >= from && (to === null || minutes <= to);
+  /**
+   * The checked appointments, only if they form one unbroken run in the
+   * eligible list — i.e. no unchecked eligible appointment sits between two
+   * checked ones. `null` when nothing is checked or the pick has a gap: a
+   * gap has no from_time/to_time range that reproduces it (§7.7), so it must
+   * never be silently rounded up to a wider range than what was checked.
+   */
+  function contiguousGroupRun() {
+    const eligible = eligibleVisits();
+    const indices = [];
+    eligible.forEach((visit, index) => {
+      if (selectedGroupIds.has(visit.id)) indices.push(index);
+    });
+    if (!indices.length) return null;
+
+    const min = Math.min(...indices);
+    const max = Math.max(...indices);
+    if (max - min + 1 !== indices.length) return null;
+
+    return eligible.slice(min, max + 1);
+  }
+
+  /** expected_time's clock reading in the clinic's own timezone, as "HH:MM". */
+  function clockOf(visit) {
+    return new Date(visit.expected_time).toLocaleTimeString('en-GB', {
+      hour: '2-digit', minute: '2-digit', hour12: false, timeZone: Api.timezone,
     });
   }
 
   function affected() {
     if (mode === 'single') return selectedVisit ? [selectedVisit] : [];
-    return previewGroup();
+    return checkedVisits();
   }
 
   /* --------------------------------------------------------- rendering */
@@ -114,7 +134,42 @@
       : 'يُفتح من إجراءات المريض في الجدول';
 
     modeSingle.disabled = !selectedVisit;
-    groupRange.hidden = mode !== 'group';
+    groupPicker.hidden = mode !== 'group';
+  }
+
+  function renderGroupPicker() {
+    const eligible = eligibleVisits();
+    groupPickerList.textContent = '';
+
+    if (!eligible.length) {
+      groupPickerList.appendChild(Ui.emptyState('group_off', 'لا مواعيد متاحة للتأجيل',
+        'لا مواعيد قابلة للتأجيل في هذا اليوم.'));
+      return;
+    }
+
+    eligible.forEach((visit) => {
+      const row = Ui.el('label', 'ml-affected-row');
+
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.className = 'form-check-input flex-shrink-0';
+      checkbox.setAttribute('aria-label', 'تحديد موعد '
+        + (visit.attendee_name || (visit.patient && visit.patient.full_name) || ''));
+      checkbox.checked = selectedGroupIds.has(visit.id);
+      checkbox.addEventListener('change', () => {
+        if (checkbox.checked) selectedGroupIds.add(visit.id);
+        else selectedGroupIds.delete(visit.id);
+        renderAffected();
+        renderSummary();
+      });
+      row.appendChild(checkbox);
+
+      row.appendChild(Ui.queueNumber(visit, true));
+      row.appendChild(Ui.el('span', 'flex-fill fw-bold text-truncate',
+        visit.attendee_name || (visit.patient && visit.patient.full_name) || '—'));
+      row.appendChild(Ui.el('span', 'ml-cell-time', Api.formatTime(visit.expected_time) || '—'));
+      groupPickerList.appendChild(row);
+    });
   }
 
   function renderDestination() {
@@ -193,11 +248,14 @@
 
     let blocker = null;
     if (!session) blocker = 'لا دوام في هذا اليوم.';
+    else if (mode === 'group' && !selectedGroupIds.size) blocker = 'اختر المواعيد المراد تأجيلها.';
+    else if (mode === 'group' && !contiguousGroupRun()) {
+      blocker = 'يجب أن تكون المواعيد المحددة متتالية في القائمة دون ترك موعد بينها غير محدد.';
+    }
     else if (!rows.length) blocker = 'اختر الموعد أو الفترة أولاً.';
     else if (differentDay && !targetDate) blocker = 'اختر اليوم الجديد.';
     else if (!differentDay && mode === 'single' && !targetTime.value) blocker = 'اختر الوقت الجديد.';
     else if (!differentDay && mode === 'group' && !(Number(shiftMinutes.value) > 0)) blocker = 'أدخل عدد الدقائق.';
-    else if (mode === 'group' && !fromTime.value) blocker = 'أدخل بداية الفترة.';
 
     hint.textContent = blocker || '';
     submit.disabled = submitting || Boolean(blocker);
@@ -207,6 +265,7 @@
     renderModes();
     renderDestination();
     renderTargetDays();
+    renderGroupPicker();
     renderAffected();
     renderSummary();
   }
@@ -247,10 +306,13 @@
     if (mode === 'single') {
       body.visit_id = selectedVisit.id;
     } else {
-      body.from_time = fromTime.value;
-      // Null means "to the end of the session" — the "everything from 12:00
-      // onward" selection (§7.7).
-      body.to_time = toTime.value || null;
+      // The endpoint still selects a group by a from_time/to_time range
+      // (§7.7); this converts the checked, contiguous run into the
+      // equivalent range so the server matches exactly what was checked and
+      // nothing else.
+      const run = contiguousGroupRun();
+      body.from_time = clockOf(run[0]);
+      body.to_time = clockOf(run[run.length - 1]);
     }
 
     if (differentDay) {
@@ -347,6 +409,8 @@
     if (!sourceDate.value) return;
     date = sourceDate.value;
     targetDate = null;
+    // A new day means an entirely different set of appointments to pick from.
+    selectedGroupIds = new Set();
     load();
   });
 
@@ -358,7 +422,7 @@
     }
   });
 
-  [fromTime, toTime, targetTime, shiftMinutes].forEach((input) => {
+  [targetTime, shiftMinutes].forEach((input) => {
     input.addEventListener('input', () => {
       renderAffected();
       renderSummary();

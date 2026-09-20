@@ -22,7 +22,6 @@
   const dailyFields = document.getElementById('mlDailyFields');
   const opensAt = document.getElementById('mlOpensAt');
   const opensDaysBefore = document.getElementById('mlOpensDaysBefore');
-  const closesMinutes = document.getElementById('mlClosesMinutes');
   const fee = document.getElementById('mlFee');
   const duration = document.getElementById('mlDuration');
   const advanceDays = document.getElementById('mlAdvanceDays');
@@ -39,7 +38,7 @@
 
   function renderDailyFields() {
     dailyFields.style.opacity = dailyEnabled.checked ? '' : '.5';
-    [opensAt, opensDaysBefore, closesMinutes].forEach((input) => {
+    [opensAt, opensDaysBefore].forEach((input) => {
       input.disabled = !dailyEnabled.checked;
     });
   }
@@ -49,7 +48,6 @@
     dailyEnabled.checked = Boolean(settings.daily_booking_enabled);
     opensAt.value = settings.daily_booking_opens_at || '';
     opensDaysBefore.value = String(settings.daily_booking_opens_days_before || 0);
-    closesMinutes.value = settings.daily_booking_closes_minutes_before ?? '';
 
     // examination_fee arrives as a decimal string ("50000.00"); the number
     // input wants a plain number and the clinic thinks in whole lira.
@@ -74,27 +72,30 @@
     };
 
     /*
-     * This screen edits the opening as a clock time and does not offer the
-     * minutes-before offset — but the offset must still travel with the
-     * request, for two reasons:
+     * This screen edits the opening as a clock time and has no control for the
+     * minutes-before offset or its paired closing value — but both must still
+     * travel with the request when the clinic has them stored, for two
+     * reasons:
      *
-     *  1. `daily_booking_closes_minutes_before` validates `lte` against it, and
-     *     a comparison rule needs its operand present in the payload; omitting
-     *     it fails the request with a confusing message about a field the
-     *     employee cannot see.
-     *  2. Sending the stored value back unchanged preserves the clinic's
+     *  1. `daily_booking_closes_minutes_before` validates `lte` against
+     *     `daily_booking_opens_minutes_before`, and a comparison rule needs
+     *     its operand present in the payload; omitting it fails the request
+     *     with a confusing message about a field the employee cannot see.
+     *  2. Sending both stored values back unchanged preserves the clinic's
      *     fallback configuration, so clearing the clock time later returns it
-     *     to exactly the behaviour it had.
+     *     to exactly the behaviour it had. Neither value is editable from this
+     *     screen any more (STAFF_API_DOCS.md §5.1 still records
+     *     daily_booking_closes_minutes_before's repurposed-or-retired question
+     *     as open).
      *
      * With no offset stored there is nothing for the closing value to be
-     * relative to, so it is left out rather than sent against a null.
+     * relative to, so both are left out rather than sent against a null.
      */
     const opensMinutes = loaded ? loaded.daily_booking_opens_minutes_before : null;
 
     if (opensMinutes !== null && opensMinutes !== undefined) {
       body.daily_booking_opens_minutes_before = opensMinutes;
-      body.daily_booking_closes_minutes_before =
-        closesMinutes.value === '' ? null : Number(closesMinutes.value);
+      body.daily_booking_closes_minutes_before = loaded.daily_booking_closes_minutes_before ?? null;
     }
 
     // Left out entirely when blank rather than sent as null: these three are

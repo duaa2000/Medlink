@@ -34,11 +34,8 @@
                         <label class="ml-field-label" for="mlOpensAt">يُفتح الحجز الساعة</label>
                         <div class="ml-cfg-input">
                             <span class="ml-ico" aria-hidden="true">access_time</span>
-                            <input type="time" id="mlOpensAt" aria-describedby="mlOpensAtHelp">
+                            <input type="time" id="mlOpensAt">
                         </div>
-                        <span class="ml-topbar-count" id="mlOpensAtHelp">
-                            اتركه فارغاً لاستخدام الإعداد القديم (قبل بدء الجلسة بمدة محددة).
-                        </span>
                     </div>
 
                     <div class="col-12 col-md-6">
@@ -54,31 +51,20 @@
                 </div>
 
                 {{--
-                    Shown because you asked for it, and labelled for what it is.
                     Scheduling Spec §7.2 moved closure to the earliest of three
-                    events; this field no longer decides any of them, and
-                    STAFF_API_DOCS.md §5.1 records that whether it is repurposed
-                    or retired is still open.
+                    events; there is no employee-facing control for any of them
+                    to edit here. STAFF_API_DOCS.md §5.1 still records that
+                    whether daily_booking_closes_minutes_before is repurposed or
+                    retired is an open question — this screen only stops
+                    exposing an editable control for it and otherwise leaves the
+                    stored value untouched (see settings.js).
                 --}}
-                <div class="row g-3 mt-0">
-                    <div class="col-12 col-md-6">
-                        <label class="ml-field-label" for="mlClosesMinutes">
-                            الإغلاق النظري قبل بدء الجلسة (دقيقة)
-                        </label>
-                        <div class="ml-cfg-input">
-                            <span class="ml-ico" aria-hidden="true">timer_off</span>
-                            <input type="number" id="mlClosesMinutes" min="0" max="2880" step="5"
-                                   aria-describedby="mlClosesHelp">
-                        </div>
-                    </div>
-                </div>
-
                 <div class="ml-note mt-3" id="mlClosesHelp">
                     <span class="ml-ico" aria-hidden="true">info</span>
                     <span>
-                        هذه القيمة لا توقف الحجز اليومي فعلياً. يتوقف قبول حجوزات نفس اليوم عند
-                        <strong>أول</strong> ما يحدث من الثلاثة: بلوغ منتصف مدة الجلسة المخططة،
-                        أو اكتمال السعة اليومية، أو إيقاف الموظف للاستقبال.
+                        يتوقف قبول الحجوزات اليومية تلقائياً عند
+                        <strong>أول</strong> ما يحدث من الثلاثة: بلوغ منتصف مدة الجلسة المحددة،
+                        أو اكتمال عدد الحجوزات المتاحة لليوم، أو إيقافك اليدوي للاستقبال.
                     </span>
                 </div>
             </div>
@@ -95,7 +81,7 @@
                                class="border-0 bg-transparent p-0 fw-bold fs-5 w-100"
                                style="color: var(--ml-cfg-ink)" aria-label="كلفة المعاينة بالليرة السورية">
                     </span>
-                    <span class="ml-cfg-stat-label">ل.س</span>
+                    <span class="ml-cfg-stat-label">ل.س.ج</span>
                 </label>
             </div>
             <div class="col-12 col-md-6">
@@ -114,7 +100,7 @@
 
         {{-- Booking window --}}
         <section class="ml-panel">
-            <div class="ml-panel-head">نافذة الحجز المسبق</div>
+            <div class="ml-panel-head">عدد الأيام المتاحة للحجز المسبق من قبل المرضى</div>
             <div class="p-3 d-flex flex-column gap-2">
                 <label class="ml-cfg-row mb-0" for="mlAdvanceDays">
                     <span class="flex-fill">يسمح بالحجز حتى</span>

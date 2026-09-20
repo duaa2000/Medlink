@@ -85,14 +85,14 @@ window.MedLinkStaffApi = (function () {
   }
 
   /**
-   * A full ISO-8601 instant (expected_time, actual_started_at) in 24-hour
+   * A full ISO-8601 instant (expected_time, actual_started_at) in 12-hour
    * clinic-local time. Always the clinic's timezone, never the browser's, or
    * a receptionist working remotely reads the wrong hour.
    */
   function formatTime(iso) {
     if (!iso) return null;
     return new Date(iso).toLocaleTimeString('ar-SY', {
-      hour: '2-digit', minute: '2-digit', hour12: false, timeZone: timezone,
+      hour: '2-digit', minute: '2-digit', hour12: true, timeZone: timezone,
     });
   }
 
