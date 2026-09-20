@@ -440,9 +440,11 @@ Appointments are returned **ordered strictly by `internal_queue_number` ascendin
 3. **The sequence may contain gaps.** A cancelled appointment keeps both its key and its number — cancellation is a status change, not a deletion. Cancelled rows are excluded unless `include_cancelled=true`, so a `queue_number` sequence of `1, 2, 4, 5` is a normal, correct response. **Display `queue_number`, and render it exactly as given. Never use the array index as the displayed number, and never renumber to close a gap.**
    > **`internal_queue_number` is not a display value.** It is the raw internal ordering key, which runs in **steps of 1000** with insertions landing between (`1000, 1500, 2000, …`, Spec §8.2). It exists so a client can sort and locate an insertion correctly; showing it to a user would present `2000` as a patient's number. Sort by it, display `queue_number`.
 4. **Two distinct values exist, and only one of them orders the queue.** `internal_queue_number` is the **internal ordering key** — it is the sort authority and the only thing that determines order. `queue_number` is the **stable patient-facing integer**, an identity rather than a sort field. Never sort by `queue_number`, and never sort by `expected_time` (Scheduling Spec §12.7).
-5. **`queue_number` is normally present from the moment of booking.** *(Changed in Spec v5.)* It is assigned **at booking creation**, in the same request that creates the appointment. It is `null` in one case only: a patient **inserted between two appointments that already hold numbers**, who has no number of their own to take and receives one when called (Scheduling Spec §5). Render such a patient by position, never with a placeholder number — a patient must never be shown a number that later changes.
+5. **`queue_number` is normally present from the moment of booking.** *(Changed in Spec v5.)* It is assigned **at booking creation**, in the same request that creates the appointment. It is `null` in one case only: a patient **inserted between two appointments that already hold numbers**, who has no number of their own to take (Scheduling Spec §5). Render such a patient by position, never with a placeholder number — a patient must never be shown a number that later changes.
+   > **Known open gap (this operational-model change).** Spec §5 says this patient "receives their number when called." There is no "call" step any more (§8.1), and no code path — before or after this change — has ever actually assigned a `queue_number` at that or any later moment; a gap-inserted patient's number stays `null` for the life of the appointment today. This is a pre-existing gap between the specification's wording and the implementation, left unresolved by this change rather than guessed at — see [`docs/OPERATIONAL_MODEL_EXAMINE_NOW.md`](OPERATIONAL_MODEL_EXAMINE_NOW.md) §"Known gaps" for the decision this needs.
 6. **There is no queue run.** *(Removed in Spec v5.)* Earlier revisions of this document said numbers were assigned by a queue run at session start. **That mechanism no longer exists.** Session start (§7.8) assigns no number, changes no number, and inspects none. Do not describe the queue as "running" at session start, and do not describe it as running when the Daily window closes either — neither was ever true of the current design.
 7. **Two insertion mechanisms exist, and only one has a cap.** A Daily booking claims the next available slot in the placement pattern — no limit, bounded only by Daily Capacity (Spec §8.4). A staff-directed insertion at a chosen time is capped at **3 per gap** between the same two originally-adjacent appointments; a 4th is rejected with a clear error (Spec §8.5). Mid-queue insertions of either kind are interleaved by the internal key, appearing in the correct place without any existing value changing.
+8. **`current_patient` is a convenience projection, additive to this response.** *(New — this operational-model change.)* It is the one appointment in `items` whose `status` is `in_progress` (there is never more than one — §8.1a enforces it), or `null` if none. Use it to render the pinned current-patient card without re-scanning `items`; `items` itself is unchanged and still carries every matched appointment in the same order as before.
 
 #### Booking origin vs booking channel
 
@@ -460,6 +462,25 @@ A secretary-entered booking can be either channel. Do not infer one from the oth
     "session": { "id": 812, "session_date": "2026-08-21", "start_time": "09:00",
                  "end_time": "13:00", "status": "open" },
     "ordering": "internal_queue_number_asc",
+    "current_patient": {
+      "id": 9002,
+      "internal_queue_number": 2000,
+      "queue_number": 2,
+      "expected_time": "2026-08-21T09:15:00+03:00",
+      "status": "in_progress",
+      "patient": { "id": 733, "full_name": "رنا العلي", "phone": "+963944556677",
+                   "gender": "female", "date_of_birth": null },
+      "attendee_name": "والدة المريضة",
+      "booking_channel": "daily",
+      "is_over_capacity": false,
+      "booked_by_staff": { "id": 22, "full_name": "ميساء ناصر" },
+      "booked_at": "2026-08-21T07:41:03+03:00",
+      "checked_in_at": "2026-08-21T09:15:00+03:00",
+      "called_at": null,
+      "started_at": "2026-08-21T09:21:30+03:00",
+      "ended_at": null,
+      "cancellation_reason": null
+    },
     "items": [
       {
         "id": 9001,
@@ -494,7 +515,7 @@ A secretary-entered booking can be either channel. Do not infer one from the oth
         "booked_by_staff": { "id": 22, "full_name": "ميساء ناصر" },
         "booked_at": "2026-08-21T07:41:03+03:00",
         "checked_in_at": "2026-08-21T09:15:00+03:00",
-        "called_at": "2026-08-21T09:20:00+03:00",
+        "called_at": null,
         "started_at": "2026-08-21T09:21:30+03:00",
         "ended_at": null,
         "cancellation_reason": null
@@ -545,12 +566,12 @@ POST /api/v1/staff/sessions/{sessionVisit}/resume
 
 **Access:** `auth:staff`, both roles, own clinic. Throttle `api-write`. No request body.
 
-**These change one column and nothing else.** They do not postpone appointments, do not renumber patients, do not touch the internal ordering key, and do not rewrite any `expected_time`. A test asserts every appointment's number and status is byte-identical across a pause/resume cycle.
+**`pause` changes one column and nothing else** — no postponement, no renumbering, no internal-key change, no `expected_time` rewrite. `resume` does the same, **except** it also auto-admits the next eligible patient if the room is free, exactly like Start (§7.8) — see [`docs/OPERATIONAL_MODEL_EXAMINE_NOW.md`](OPERATIONAL_MODEL_EXAMINE_NOW.md). Neither action ever renumbers or re-keys anyone.
 
 | Action | Transition | Meaning |
 |---|---|---|
 | `pause` | `open → paused` | Temporary halt — the doctor stepped out. Existing appointments are untouched; new bookings are refused while paused |
-| `resume` | `paused → open` | Resume intake |
+| `resume` | `paused → open` | Resume intake. **Auto-admits** the next eligible waiting patient (lowest internal key among `booked`/`deferred`/legacy-`called`) if no appointment is currently `in_progress` |
 
 **Repeating an action is refused, not re-applied.** Pausing an already-paused session returns `409 SESSION_NOT_ACTIVE` with the current status, so a double-tap or a retried request cannot produce two transitions. Each action takes a row lock, so two devices pressing the same button serialise.
 
@@ -848,9 +869,9 @@ POST /api/v1/staff/sessions/{sessionVisit}/start
 
 #### What it does, and what it does not
 
-**Does:** records `actual_started_at`; freezes the accumulated pre-start delay into the session's delay.
+**Does:** records `actual_started_at`; freezes the accumulated pre-start delay into the session's delay; **auto-admits the first eligible waiting patient** (lowest internal ordering key among `booked`/`deferred`/legacy-`called`) as the session's current patient, if any exist — see [`docs/OPERATIONAL_MODEL_EXAMINE_NOW.md`](OPERATIONAL_MODEL_EXAMINE_NOW.md). *(New — this operational-model change; before it, Start changed no appointment's status.)*
 
-**Does not:** assign any `queue_number`; change any `queue_number`; reorder anyone; re-key anyone; re-run any distribution; change any appointment's status. *(If you are looking for the queue run — it does not exist. See §7.3 rule 6.)*
+**Does not:** assign any `queue_number`; change any `queue_number`; reorder anyone; re-key anyone; re-run any distribution. *(If you are looking for the queue run — it does not exist. See §7.3 rule 6.)*
 
 #### No actor is recorded
 
@@ -1023,15 +1044,27 @@ The booking is **never permanently refused** for being over capacity, and never 
 PATCH /api/v1/staff/visits/{visit}/status
 ```
 
-**Purpose.** Drives the queue as the clinic works through it.
+**Purpose.** Drives the queue as the clinic works through it, for every transition **other than** starting an examination — see §8.1a for that.
 
 | Field | Validation |
 |---|---|
-| `status` | `required\|in:called,in_progress,completed,no_show,deferred` |
+| `status` | `required\|in:completed,no_show,deferred` |
 
-`booked` cannot be re-set, and `cancelled` has its own endpoint (§8.2). Any other value returns `422`.
+`booked` cannot be re-set, and `cancelled` has its own endpoint (§8.2). Any other value, including `called` and `in_progress`, returns `422`.
 
-Timestamps are recorded automatically: `called` sets `called_at`, `in_progress` sets `started_at`, `completed` sets `ended_at`.
+> **There is no "call" step. (Changed — this operational-model change.)** Earlier revisions of this document described `called` as an intermediate status set by this endpoint, and `in_progress` as reachable from it. Neither is true any more:
+> - `called` is **never produced** by any code path. It remains a valid *source* status only so a row already in it from before this change can still be examined, deferred, or marked a no-show — see the compatibility note in the new document [`docs/OPERATIONAL_MODEL_EXAMINE_NOW.md`](OPERATIONAL_MODEL_EXAMINE_NOW.md).
+> - `in_progress` is reachable **only** through `POST /api/v1/staff/visits/{visit}/examine-now` (§8.1a), never through this endpoint. That endpoint enforces a rule this one cannot: at most one appointment per session may be `in_progress` at a time.
+>
+> `in_progress` **does** reach `no_show` directly through this endpoint ("Did not attend" on the current patient) — that is unchanged.
+
+> **Completing the current patient auto-advances the queue. (New — this operational-model change.)** Setting `completed` on the current (`in_progress`) appointment does two things in one atomic operation: it completes that appointment, **and**, if another appointment is `booked`/`deferred`/(legacy)`called`, it automatically makes the one with the lowest internal ordering key (`internal_queue_number`) the new current patient (`in_progress`, `started_at` set) — no separate "Examine now" call needed for the ordinary case.
+>
+> `no_show` ("Did not attend") does **not** do this. It only frees the room: `current_patient` becomes `null` and nothing is auto-admitted. Staff choose who is next by calling §8.1a explicitly — a no-show is treated as needing a staff decision, an ordinary completion is not. See [`docs/OPERATIONAL_MODEL_EXAMINE_NOW.md`](OPERATIONAL_MODEL_EXAMINE_NOW.md) §3a for the full rationale.
+>
+> Auto-advance never changes any `queue_number` or internal ordering key, for the completed appointment or the one it admits.
+
+Timestamps are recorded automatically: `completed` sets `ended_at` (and, when it auto-admits another appointment, that appointment's `started_at`). `no_show` sets nothing new. (`called` and `in_progress` are not otherwise settable through this endpoint; see §8.1a for the explicit path.)
 
 **A status change never changes any queue number** — neither this appointment's nor anyone else's.
 
@@ -1044,29 +1077,20 @@ A late patient:
 - Is **never** automatically moved to the end of the queue, automatically renumbered, or automatically marked `no_show`.
 - Causes **no other patient to be pulled forward.**
 
-Staff have exactly two actions for a late patient: cancel them (§8.2), or consult them now.
-
-#### "Consult this patient now"
-
-Admitting a waiting patient out of turn is done by setting `in_progress` on that appointment. It is a **status-only** operation:
-
-- `queue_number` is untouched.
-- The internal ordering key is untouched.
-- Nobody else is renumbered or repositioned.
-- The time it consumes reaches later appointments through the next normal completion — it does **not** trigger its own immediate Expected Time recalculation (Scheduling Spec §12.5).
-
-This is the only mechanism by which a patient is seen earlier than published, and it changes no times and no numbers for anyone else.
+Staff have exactly two actions for a late patient: cancel them (§8.2), or examine them now (§8.1a).
 
 ```json
-{ "status": "in_progress" }
+{ "status": "completed" }
 ```
 
 ```json
 {
   "success": true, "message": "تم تحديث حالة الموعد.", "errors": null,
-  "data": { "id": 9002, "internal_queue_number": 2000, "queue_number": 2, "status": "in_progress",
-            "called_at": "2026-08-21T09:20:00+03:00",
-            "started_at": "2026-08-21T09:21:30+03:00", "ended_at": null }
+  "data": {
+    "visit": { "id": 9002, "internal_queue_number": 2000, "queue_number": 2, "status": "completed",
+               "started_at": "2026-08-21T09:21:30+03:00", "ended_at": "2026-08-21T09:34:02+03:00" },
+    "session": { "id": 812, "status": "open" }
+  }
 }
 ```
 
@@ -1076,6 +1100,63 @@ This is the only mechanism by which a patient is seen earlier than published, an
 |---|---|---|
 | 422 | `VALIDATION_FAILED` | Value outside the allowed set |
 | 409 | `INVALID_STATUS_TRANSITION` | Not reachable from the current status |
+| 403 / 404 | `FORBIDDEN` / `NOT_FOUND` | Appointment in another clinic |
+
+### 8.1a Examine now
+
+```
+POST /api/v1/staff/visits/{visit}/examine-now
+```
+
+**Purpose.** Makes `{visit}` the session's **single current patient** and starts their examination, in or out of turn. This is the **explicit-choice** half of the replacement for the removed "call" step — the other half is automatic: completing the current patient (§8.1 `completed`) auto-admits the next one by internal order on its own. Use this endpoint whenever staff want someone **other** than that automatic choice (a specific patient, out of order), or to admit the very first patient of a session should nothing already be current for any reason. See [`docs/OPERATIONAL_MODEL_EXAMINE_NOW.md`](OPERATIONAL_MODEL_EXAMINE_NOW.md) for the full before/after.
+
+Reachable from `booked`, `deferred`, or (legacy rows only) `called`. Not reachable from `in_progress` (it already is the current patient), or from any terminal status.
+
+| Field | Validation |
+|---|---|
+| `confirm_end_current` | `sometimes\|boolean` |
+
+**At most one appointment per session may be `in_progress` at a time.** If another appointment already is:
+
+- **`confirm_end_current` absent or `false`:** refused with `409 CURRENT_PATIENT_EXISTS`, carrying both patients' identity so the client can render a confirmation prompt naming them.
+- **`confirm_end_current: true`:** the current patient's consultation is **completed** (same effect as §8.1 `status: completed`, including Expected Time delay accumulation) and `{visit}` starts, atomically, in one transaction.
+
+Nothing here changes any `queue_number` or the internal ordering key, for `{visit}` or the patient it replaces.
+
+```json
+{ "confirm_end_current": true }
+```
+
+```json
+{
+  "success": true, "message": "بدأت معاينة المريض.", "errors": null,
+  "data": {
+    "visit": { "id": 9003, "internal_queue_number": 3000, "queue_number": 3, "status": "in_progress",
+               "started_at": "2026-08-21T09:35:10+03:00", "ended_at": null },
+    "session": { "id": 812, "status": "open" }
+  }
+}
+```
+
+```json
+{
+  "success": false, "message": "يوجد مريض قيد الفحص حاليًا. تأكيد هذا الإجراء سينهي استشارته ويبدأ استشارة المريض الجديد.",
+  "data": null,
+  "errors": {
+    "code": "CURRENT_PATIENT_EXISTS",
+    "details": {
+      "current_patient": { "visit_id": 9002, "name": "رنا العلي" },
+      "target_patient": { "visit_id": 9003, "name": "سامر خليل" }
+    }
+  }
+}
+```
+
+| Status | `errors.code` | Condition |
+|---|---|---|
+| 409 | `CURRENT_PATIENT_EXISTS` | Another appointment is already `in_progress` and `confirm_end_current` was not sent |
+| 409 | `INVALID_STATUS_TRANSITION` | `{visit}` is not `booked`/`deferred`/`called` |
+| 422 | `VALIDATION_FAILED` | `confirm_end_current` is not a boolean |
 | 403 / 404 | `FORBIDDEN` / `NOT_FOUND` | Appointment in another clinic |
 
 ### 8.2 Cancel an appointment

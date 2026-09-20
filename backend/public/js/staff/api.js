@@ -353,6 +353,8 @@ window.MedLinkStaffApi = (function () {
       request('POST', '/sessions/' + sessionId + '/postpone', body, { 'Idempotency-Key': idempotencyKey }),
 
     updateVisitStatus: (id, status) => request('PATCH', '/visits/' + id + '/status', { status }),
+    examineNow: (id, confirmEndCurrent) =>
+      request('POST', '/visits/' + id + '/examine-now', confirmEndCurrent ? { confirm_end_current: true } : {}),
     cancelVisit: (id, reason) => request('POST', '/visits/' + id + '/cancel', { cancellation_reason: reason }),
 
     notifications: (query) => request('GET', '/notifications' + (query ? '?' + query : '')),

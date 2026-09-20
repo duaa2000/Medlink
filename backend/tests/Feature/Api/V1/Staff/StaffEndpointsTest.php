@@ -583,7 +583,7 @@ class StaffEndpointsTest extends TestCase
         $this->assertSame('open', $session->fresh()->status);
     }
 
-    public function test_pause_and_resume_touch_nothing_but_the_session_status(): void
+    public function test_pause_touches_nothing_but_the_session_status(): void
     {
         $staff = $this->actingAsStaff();
         $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
@@ -597,7 +597,6 @@ class StaffEndpointsTest extends TestCase
         ];
 
         $this->postJson("/api/v1/staff/sessions/{$session->id}/pause")->assertOk();
-        $this->postJson("/api/v1/staff/sessions/{$session->id}/resume")->assertOk();
 
         $after = [
             [$first->fresh()->queue_number, $first->fresh()->status],
@@ -606,6 +605,31 @@ class StaffEndpointsTest extends TestCase
 
         // No renumbering, no silent postponement, no status churn.
         $this->assertSame($before, $after);
+    }
+
+    /**
+     * Resume auto-admits the next eligible patient if the room is free (same
+     * as Start) — the one exception to "touches nothing but the session
+     * status", per OPERATIONAL_MODEL_EXAMINE_NOW.md. It still renumbers and
+     * re-keys nobody.
+     */
+    public function test_resume_auto_admits_the_next_eligible_patient_and_renumbers_nobody(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+
+        $first = Visit::factory()->forSession($session)->create();
+        $second = Visit::factory()->forSession($session)->called()->create();
+        $numbers = [$first->queue_number, $second->queue_number];
+
+        $this->postJson("/api/v1/staff/sessions/{$session->id}/pause")->assertOk();
+        $this->postJson("/api/v1/staff/sessions/{$session->id}/resume")->assertOk();
+
+        $this->assertSame('in_progress', $first->fresh()->status);
+        $this->assertSame('called', $second->fresh()->status);
+
+        $this->assertSame($numbers[0], $first->fresh()->queue_number);
+        $this->assertSame($numbers[1], $second->fresh()->queue_number);
     }
 
     public function test_repeating_pause_is_rejected_rather_than_applied_twice(): void
@@ -755,11 +779,15 @@ class StaffEndpointsTest extends TestCase
         $neighbour = Visit::factory()->forSession($session)->create();
         $numbers = [$visit->queue_number, $neighbour->queue_number];
 
-        foreach (['called', 'in_progress', 'completed'] as $status) {
-            $this->patchJson("/api/v1/staff/visits/{$visit->id}/status", ['status' => $status])
-                ->assertOk()
-                ->assertJsonPath('data.visit.status', $status);
-        }
+        // in_progress is reached through examine-now, not the generic status
+        // endpoint (see the "examine now" test group below).
+        $this->postJson("/api/v1/staff/visits/{$visit->id}/examine-now")
+            ->assertOk()
+            ->assertJsonPath('data.visit.status', 'in_progress');
+
+        $this->patchJson("/api/v1/staff/visits/{$visit->id}/status", ['status' => 'completed'])
+            ->assertOk()
+            ->assertJsonPath('data.visit.status', 'completed');
 
         $this->assertSame($numbers[0], $visit->fresh()->queue_number);
         $this->assertSame($numbers[1], $neighbour->fresh()->queue_number);
@@ -777,6 +805,14 @@ class StaffEndpointsTest extends TestCase
         $this->patchJson("/api/v1/staff/visits/{$visit->id}/status", ['status' => 'cancelled'])
             ->assertStatus(422);
 
+        // There is no "call" step any more: `called` cannot be set by any
+        // client, and `in_progress` is reachable only through examine-now.
+        $this->patchJson("/api/v1/staff/visits/{$visit->id}/status", ['status' => 'called'])
+            ->assertStatus(422);
+
+        $this->patchJson("/api/v1/staff/visits/{$visit->id}/status", ['status' => 'in_progress'])
+            ->assertStatus(422);
+
         // booked -> completed skips the queue; not a legal transition.
         $this->patchJson("/api/v1/staff/visits/{$visit->id}/status", ['status' => 'completed'])
             ->assertStatus(409)
@@ -786,6 +822,9 @@ class StaffEndpointsTest extends TestCase
     public function test_a_late_patient_is_deferred_and_keeps_their_number(): void
     {
         // Spec §10: deferred means "turn passed, patient present and waiting".
+        // The visit starts in `called` here only to prove a legacy row already
+        // in that status (from before this operational-model change) still
+        // works normally — nothing in the current flow ever produces it again.
         $staff = $this->actingAsStaff();
         $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
         $visit = Visit::factory()->forSession($session)->called()->create();
@@ -797,11 +836,253 @@ class StaffEndpointsTest extends TestCase
 
         $this->assertSame($number, $visit->fresh()->queue_number);
 
-        // "Consult this patient now" is status-only.
-        $this->patchJson("/api/v1/staff/visits/{$visit->id}/status", ['status' => 'in_progress'])
-            ->assertOk();
+        // "Examine now" is status-only.
+        $this->postJson("/api/v1/staff/visits/{$visit->id}/examine-now")
+            ->assertOk()
+            ->assertJsonPath('data.visit.status', 'in_progress');
 
         $this->assertSame($number, $visit->fresh()->queue_number);
+    }
+
+    // ------------------------------------------------------------ examine now
+
+    public function test_examine_now_starts_an_eligible_visit_with_no_current_patient(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $visit = Visit::factory()->forSession($session)->create();
+
+        $response = $this->postJson("/api/v1/staff/visits/{$visit->id}/examine-now")
+            ->assertOk()
+            ->assertJsonPath('data.visit.status', 'in_progress');
+
+        $this->assertNotNull($response->json('data.visit.started_at'));
+        $this->assertSame($visit->id, $this->getJson("/api/v1/staff/sessions/{$session->id}/visits")
+            ->json('data.current_patient.id'));
+    }
+
+    public function test_examine_now_is_refused_when_another_visit_is_already_current(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $current = Visit::factory()->forSession($session)->inProgress()->create(['attendee_name' => 'أحمد']);
+        $target = Visit::factory()->forSession($session)->create(['attendee_name' => 'سامر']);
+
+        $this->postJson("/api/v1/staff/visits/{$target->id}/examine-now")
+            ->assertStatus(409)
+            ->assertJsonPath('errors.code', 'CURRENT_PATIENT_EXISTS')
+            ->assertJsonPath('errors.details.current_patient.visit_id', $current->id)
+            ->assertJsonPath('errors.details.current_patient.name', 'أحمد')
+            ->assertJsonPath('errors.details.target_patient.visit_id', $target->id)
+            ->assertJsonPath('errors.details.target_patient.name', 'سامر');
+
+        $this->assertSame('in_progress', $current->fresh()->status);
+        $this->assertSame('booked', $target->fresh()->status);
+    }
+
+    public function test_examine_now_with_confirmation_ends_the_current_patient_and_starts_the_target(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $current = Visit::factory()->forSession($session)->inProgress()->create();
+        $target = Visit::factory()->forSession($session)->create();
+        $currentNumber = $current->queue_number;
+        $targetNumber = $target->queue_number;
+
+        $this->postJson("/api/v1/staff/visits/{$target->id}/examine-now", ['confirm_end_current' => true])
+            ->assertOk()
+            ->assertJsonPath('data.visit.status', 'in_progress');
+
+        $this->assertSame('completed', $current->fresh()->status);
+        $this->assertNotNull($current->fresh()->ended_at);
+        $this->assertSame('in_progress', $target->fresh()->status);
+
+        // Ending the replaced patient and starting the new one renumbers neither.
+        $this->assertSame($currentNumber, $current->fresh()->queue_number);
+        $this->assertSame($targetNumber, $target->fresh()->queue_number);
+    }
+
+    public function test_at_most_one_visit_can_be_in_progress_at_once(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $a = Visit::factory()->forSession($session)->create();
+        $b = Visit::factory()->forSession($session)->create();
+
+        $this->postJson("/api/v1/staff/visits/{$a->id}/examine-now")->assertOk();
+        $this->postJson("/api/v1/staff/visits/{$b->id}/examine-now")
+            ->assertStatus(409)
+            ->assertJsonPath('errors.code', 'CURRENT_PATIENT_EXISTS');
+
+        $inProgressCount = Visit::query()
+            ->where('session_visit_id', $session->id)
+            ->where('status', 'in_progress')
+            ->count();
+
+        $this->assertSame(1, $inProgressCount);
+    }
+
+    public function test_examine_now_is_rejected_for_a_finished_visit(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+
+        foreach (['completed', 'cancelled', 'noShow'] as $state) {
+            $visit = Visit::factory()->forSession($session)->{$state}()->create();
+
+            $this->postJson("/api/v1/staff/visits/{$visit->id}/examine-now")
+                ->assertStatus(409)
+                ->assertJsonPath('errors.code', 'INVALID_STATUS_TRANSITION');
+        }
+    }
+
+    public function test_did_not_attend_is_reachable_directly_from_in_progress(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $visit = Visit::factory()->forSession($session)->inProgress()->create();
+        $number = $visit->queue_number;
+
+        $this->patchJson("/api/v1/staff/visits/{$visit->id}/status", ['status' => 'no_show'])
+            ->assertOk()
+            ->assertJsonPath('data.visit.status', 'no_show');
+
+        $this->assertSame($number, $visit->fresh()->queue_number);
+    }
+
+    public function test_examine_now_is_denied_to_another_clinic(): void
+    {
+        $foreignSession = SessionVisit::factory()->create();
+        $foreignVisit = Visit::factory()->forSession($foreignSession)->create();
+
+        $this->actingAsStaff();
+
+        $this->postJson("/api/v1/staff/visits/{$foreignVisit->id}/examine-now")->assertForbidden();
+
+        $this->assertSame('booked', $foreignVisit->fresh()->status);
+    }
+
+    // ------------------------------------------------------- auto-advance
+
+    /**
+     * "End consultation" auto-advances the queue: the next eligible visit by
+     * internal ordering key becomes current with no separate staff action.
+     */
+    public function test_completing_the_current_patient_auto_admits_the_next_by_internal_order(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $current = Visit::factory()->forSession($session)->inProgress()->create();
+        $next = Visit::factory()->forSession($session)->create();
+        $numbers = [$current->queue_number, $next->queue_number];
+        $keys = [$current->sort_key, $next->sort_key];
+
+        $this->patchJson("/api/v1/staff/visits/{$current->id}/status", ['status' => 'completed'])
+            ->assertOk();
+
+        $this->assertSame('completed', $current->fresh()->status);
+        $this->assertSame('in_progress', $next->fresh()->status);
+        $this->assertNotNull($next->fresh()->started_at);
+
+        // No renumbering and no re-keying as a side effect of auto-advance.
+        $this->assertSame($numbers[0], $current->fresh()->queue_number);
+        $this->assertSame($numbers[1], $next->fresh()->queue_number);
+        $this->assertSame($keys[0], $current->fresh()->sort_key);
+        $this->assertSame($keys[1], $next->fresh()->sort_key);
+    }
+
+    /**
+     * Auto-admission respects internal ordering key, not creation order.
+     */
+    public function test_auto_advance_admits_in_internal_order_not_creation_order(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $current = Visit::factory()->forSession($session)->inProgress()->create();
+        $later = Visit::factory()->forSession($session)->create();
+        $earlier = Visit::factory()->forSession($session)->create();
+        // Force `$earlier`'s internal key ahead of `$later`'s, independent of
+        // creation order.
+        $earlier->forceFill(['sort_key' => $later->sort_key - 500])->save();
+
+        $this->patchJson("/api/v1/staff/visits/{$current->id}/status", ['status' => 'completed'])
+            ->assertOk();
+
+        $this->assertSame('in_progress', $earlier->fresh()->status);
+        $this->assertSame('booked', $later->fresh()->status);
+    }
+
+    /**
+     * "Did not attend" only frees the room. Nothing is auto-admitted; staff
+     * choose who is next via examine-now.
+     */
+    public function test_did_not_attend_frees_the_room_without_auto_advancing(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $current = Visit::factory()->forSession($session)->inProgress()->create();
+        $waiting = Visit::factory()->forSession($session)->create();
+
+        $this->patchJson("/api/v1/staff/visits/{$current->id}/status", ['status' => 'no_show'])
+            ->assertOk();
+
+        $this->assertSame('no_show', $current->fresh()->status);
+        $this->assertSame('booked', $waiting->fresh()->status, 'no_show must never auto-admit the next patient.');
+
+        $this->assertNull(
+            $this->getJson("/api/v1/staff/sessions/{$session->id}/visits")->json('data.current_patient'),
+        );
+
+        // Staff can still explicitly examine the waiting patient afterwards.
+        $this->postJson("/api/v1/staff/visits/{$waiting->id}/examine-now")
+            ->assertOk()
+            ->assertJsonPath('data.visit.status', 'in_progress');
+    }
+
+    /**
+     * Starting a session admits the first eligible waiting patient
+     * automatically — no "Examine now" needed for the very first patient.
+     */
+    public function test_starting_a_session_admits_the_first_eligible_patient(): void
+    {
+        $staff = $this->actingAsStaff();
+        $timezone = $staff->clinic->timezone ?: config('app.timezone');
+
+        Carbon::setTestNow(Carbon::parse(Carbon::today($timezone)->toDateString().' 09:00:00', $timezone));
+
+        $session = SessionVisit::factory()->create([
+            'clinic_id' => $staff->clinic_id,
+            'session_date' => Carbon::today($timezone)->toDateString(),
+            'start_time' => '09:00:00',
+            'end_time' => '13:00:00',
+            'status' => 'open',
+        ]);
+        $first = Visit::factory()->forSession($session)->create();
+        Visit::factory()->forSession($session)->create();
+
+        $this->postJson("/api/v1/staff/sessions/{$session->id}/start")->assertOk();
+
+        $this->assertSame('in_progress', $first->fresh()->status);
+        $this->assertNotNull($first->fresh()->started_at);
+
+        Carbon::setTestNow();
+    }
+
+    /**
+     * Resuming a paused session admits the next eligible patient if the room
+     * is free — the same auto-advance as starting.
+     */
+    public function test_resuming_a_paused_session_admits_the_next_eligible_patient(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->paused()->create([
+            'actual_started_at' => now()->subHour(),
+        ]);
+        $next = Visit::factory()->forSession($session)->create();
+
+        $this->postJson("/api/v1/staff/sessions/{$session->id}/resume")->assertOk();
+
+        $this->assertSame('in_progress', $next->fresh()->status);
     }
 
     public function test_staff_cancellation_requires_a_reason_and_renumbers_nobody(): void
@@ -830,7 +1111,7 @@ class StaffEndpointsTest extends TestCase
 
         $this->actingAsStaff();
 
-        $this->patchJson("/api/v1/staff/visits/{$foreignVisit->id}/status", ['status' => 'called'])
+        $this->patchJson("/api/v1/staff/visits/{$foreignVisit->id}/status", ['status' => 'deferred'])
             ->assertForbidden();
 
         $this->postJson("/api/v1/staff/visits/{$foreignVisit->id}/cancel", ['cancellation_reason' => 'x'])

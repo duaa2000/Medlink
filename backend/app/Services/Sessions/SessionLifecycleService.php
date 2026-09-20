@@ -101,6 +101,11 @@ class SessionLifecycleService
             $locked->accumulated_delay_seconds = $this->delay->frozenDelaySeconds($plannedStart, $now);
             $locked->save();
 
+            // OPERATIONAL_MODEL_EXAMINE_NOW.md — the queue advances itself on
+            // start: the first eligible waiting patient by internal ordering
+            // key becomes the current patient, with no separate staff action.
+            $this->admitNextEligibleVisit($locked);
+
             DB::afterCommit(function () use ($locked, $before) {
                 $fresh = $locked->fresh();
 
@@ -207,6 +212,10 @@ class SessionLifecycleService
 
         return DB::transaction(function () use ($session, $before) {
             $locked = $this->transition($session, from: ['paused'], to: 'open', action: 'resume');
+
+            // Same auto-advance as start(): resuming intake admits the next
+            // eligible patient if the room is free.
+            $this->admitNextEligibleVisit($locked);
 
             $openPause = SessionAdjustment::query()
                 ->where('session_visit_id', $locked->id)
@@ -366,6 +375,67 @@ class SessionLifecycleService
                 'cancelled_visits_count' => $cancelled,
             ];
         });
+    }
+
+    /**
+     * OPERATIONAL_MODEL_EXAMINE_NOW.md — the queue advances itself whenever
+     * the consultation room becomes free: session start, session resume, or
+     * (via VisitStatusService::updateStatus()) a consultation being completed.
+     * Deliberately **not** called after a "Did not attend" (`no_show`): that
+     * only frees the room, and the current-patient slot stays empty until
+     * staff explicitly choose who is next via "Examine now" — an out-of-order
+     * choice a no_show is more likely to prompt than an ordinary completion.
+     *
+     * Admits the next `booked`/`deferred`/(legacy)`called` visit by internal
+     * ordering key (`sort_key`) — the same eligibility `examineNow()` allows,
+     * since this is the same transition (something in the queue becomes the
+     * current patient), just staff-chosen there and automatic here. Changes no
+     * `queue_number`, no `sort_key`, and nobody else's status.
+     *
+     * Self-locking: takes the session's row lock itself, so a caller that does
+     * not already hold it (VisitStatusService) can call this directly. A
+     * caller that already holds the lock in the same transaction (start(),
+     * resume()) re-acquires the same lock harmlessly rather than deadlocking
+     * against itself.
+     */
+    public function admitNextIfRoomFree(SessionVisit $session): ?Visit
+    {
+        return DB::transaction(function () use ($session) {
+            $locked = SessionVisit::query()->lockForUpdate()->findOrFail($session->id);
+
+            return $this->admitNextEligibleVisit($locked);
+        });
+    }
+
+    private function admitNextEligibleVisit(SessionVisit $session): ?Visit
+    {
+        $roomOccupied = Visit::query()
+            ->where('session_visit_id', $session->id)
+            ->where('status', 'in_progress')
+            ->exists();
+
+        if ($roomOccupied) {
+            return null;
+        }
+
+        $next = Visit::query()
+            ->where('session_visit_id', $session->id)
+            ->whereIn('status', ['booked', 'deferred', 'called'])
+            ->whereNotNull('sort_key')
+            ->orderBy('sort_key')
+            ->lockForUpdate()
+            ->first();
+
+        if ($next === null) {
+            return null;
+        }
+
+        $next->update([
+            'status' => 'in_progress',
+            'started_at' => $next->started_at ?? now(),
+        ]);
+
+        return $next->fresh();
     }
 
     /**

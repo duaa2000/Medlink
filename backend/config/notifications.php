@@ -26,6 +26,7 @@ return [
         // Patient-facing (§2.1).
         'booking_confirmation' => ['fcm'],
         'appointment_reminder' => ['fcm'],
+        'appointment_reminder_30m' => ['fcm'],
         'appointment_reminder_24h' => ['fcm'],
         'delay_notice' => ['fcm'],
         'emergency_notice' => ['fcm'],

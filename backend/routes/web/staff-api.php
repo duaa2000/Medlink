@@ -114,6 +114,9 @@ Route::middleware(['auth:staff_web', 'throttle:api-write'])->group(function () {
     Route::patch('/visits/{visit}/status', [VisitController::class, 'updateStatus'])
         ->whereNumber('visit')->name('visits.status');
 
+    Route::post('/visits/{visit}/examine-now', [VisitController::class, 'examineNow'])
+        ->whereNumber('visit')->name('visits.examine-now');
+
     Route::post('/visits/{visit}/cancel', [VisitController::class, 'cancel'])
         ->whereNumber('visit')->name('visits.cancel');
 

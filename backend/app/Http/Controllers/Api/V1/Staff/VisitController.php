@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1\Staff;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\Staff\CancelVisitRequest;
+use App\Http\Requests\Api\V1\Staff\ExamineNowRequest;
 use App\Http\Requests\Api\V1\Staff\UpdateVisitStatusRequest;
 use App\Http\Resources\Api\V1\StaffVisitResource;
 use App\Http\Responses\ApiResponse;
@@ -32,6 +33,27 @@ class VisitController extends Controller
             // client is told here rather than having to poll for it.
             'session' => $this->sessionState($updated),
         ], 'تم تحديث حالة الموعد.');
+    }
+
+    /**
+     * Make this visit the session's current patient.
+     *
+     * Replaces the old "call" step: there is no intermediate status here, and
+     * nothing advances automatically once this patient's consultation ends —
+     * see VisitStatusService::examineNow().
+     */
+    public function examineNow(ExamineNowRequest $request, Visit $visit): JsonResponse
+    {
+        $updated = $this->visits->examineNow(
+            $visit,
+            $request->user(),
+            (bool) ($request->validated()['confirm_end_current'] ?? false),
+        );
+
+        return ApiResponse::success([
+            'visit' => new StaffVisitResource($updated->load(['clinicPatient.patient', 'bookedByStaff'])),
+            'session' => $this->sessionState($updated),
+        ], 'بدأت معاينة المريض.');
     }
 
     /**

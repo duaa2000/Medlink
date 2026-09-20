@@ -32,6 +32,14 @@ enum ApiErrorCode: string
     case OVER_CAPACITY_CONFIRMATION_REQUIRED = 'OVER_CAPACITY_CONFIRMATION_REQUIRED';
 
     /**
+     * "Examine now" targeted a visit while another one is already the
+     * session's current patient. Not a refusal: the response carries both
+     * patients' identity, and the same request with `confirm_end_current`
+     * completes the current patient and starts the target.
+     */
+    case CURRENT_PATIENT_EXISTS = 'CURRENT_PATIENT_EXISTS';
+
+    /**
      * STAFF_API_DOCS.md §7.7 — a postponement described but not yet accepted.
      * Like OVER_CAPACITY_CONFIRMATION_REQUIRED and unlike CONFLICT, it is not
      * a refusal: the response carries what would change, and the same request
@@ -100,6 +108,7 @@ enum ApiErrorCode: string
             self::CANCELLATION_NOT_ALLOWED,
             self::PATIENT_BANNED,
             self::OVER_CAPACITY_CONFIRMATION_REQUIRED,
+            self::CURRENT_PATIENT_EXISTS,
             self::POSTPONE_CONFIRMATION_REQUIRED,
             self::POSTPONE_WOULD_MOVE_EARLIER,
             self::VISIT_ALREADY_FINISHED,
