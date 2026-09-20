@@ -178,6 +178,13 @@
   50%      { opacity: 1; transform: scale(1); }
 }
 
+/* Booked-appointment card */
+.ml-visit-card { border-inline-start: 4px solid var(--ml-teal); }
+.ml-visit-status {
+  background: var(--ml-teal-pale);
+  color: var(--ml-teal-dark);
+}
+
 .ml-track-step { display: flex; gap: .8rem; align-items: flex-start; }
 .ml-track-dot {
   width: 26px; height: 26px; border-radius: 50%; flex: none;

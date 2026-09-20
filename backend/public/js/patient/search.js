@@ -130,7 +130,7 @@
 
   function renderDoctorCard(doctor) {
     const node = tpl.content.cloneNode(true);
-    node.querySelector('.ml-doctor-name').textContent = doctor.full_name;
+    node.querySelector('.ml-doctor-name').textContent = MedLinkApi.formatDoctorName(doctor.full_name);
     node.querySelector('.ml-doctor-spec').textContent = doctor.specialization?.name || '';
     const govNames = (doctor.governorates || []).map((g) => g.name_ar).join('، ');
     node.querySelector('.ml-doctor-city').textContent = govNames;
@@ -265,26 +265,41 @@
         let refs = activeVisitEls.get(visit.id);
 
         if (!refs) {
-          const card = el('div', 'ml-card p-3 d-flex flex-wrap align-items-center gap-3');
-          card.style.borderTop = '3px solid var(--ml-teal)';
+          const card = el('div', 'ml-card ml-visit-card p-3 d-flex flex-column gap-2');
 
-          const numberBox = el('div', 'text-center px-3');
-          numberBox.appendChild(el('div', 'small text-muted', 'دورك'));
-          const number = el('div', 'ml-queue-number fs-3');
-          numberBox.appendChild(number);
-          card.appendChild(numberBox);
+          // Header: who this appointment is for, plus a status pill — kept on
+          // its own row so it never has to share space with the details grid.
+          const header = el('div', 'd-flex flex-wrap justify-content-between align-items-center gap-2');
+          const attendeeText = el('div', 'fw-bold fs-6');
+          header.appendChild(attendeeText);
+          const statusBadge = el('span', 'ml-visit-status d-inline-flex align-items-center gap-2 small fw-bold px-3 py-1 rounded-pill');
+          statusBadge.appendChild(el('span', 'ml-live-dot'));
+          const statusText = el('span');
+          statusBadge.appendChild(statusText);
+          header.appendChild(statusBadge);
+          card.appendChild(header);
 
-          const info = el('div', 'flex-grow-1');
-          const title = el('div', 'd-flex align-items-center gap-2 fw-bold');
-          title.appendChild(el('span', 'ml-live-dot'));
-          const titleText = el('span');
-          title.appendChild(titleText);
-          info.appendChild(title);
-          const sub = el('div', 'small text-muted mt-1');
-          info.appendChild(sub);
-          card.appendChild(info);
+          // Body: a labeled details grid (doctor, date, expected time) with
+          // the actions anchored to its bottom-left (ms-auto, RTL-aware), so
+          // the buttons sit level with the expected-time row instead of on a
+          // separate line below.
+          const body = el('div', 'd-flex flex-wrap align-items-end gap-2');
 
-          const actions = el('div', 'd-flex gap-2');
+          const grid = el('div', 'row row-cols-2 row-cols-md-3 g-2 flex-grow-1');
+          const makeField = (labelText) => {
+            const col = el('div', 'col');
+            col.appendChild(el('div', 'small text-muted', labelText));
+            const value = el('div', 'fw-bold text-break');
+            col.appendChild(value);
+            grid.appendChild(col);
+            return value;
+          };
+          const doctorValue = makeField('الطبيب');
+          const dateValue = makeField('التاريخ');
+          const expectedValue = makeField('الوقت المتوقع');
+          body.appendChild(grid);
+
+          const actions = el('div', 'd-flex gap-2 ms-auto');
           const trackBtn = el('a', 'btn ml-btn-primary btn-sm', 'تتبع الدور');
           trackBtn.href = '/patient/queue/' + visit.id;
           actions.appendChild(trackBtn);
@@ -295,21 +310,21 @@
             cancelBtn.addEventListener('click', () => cancelVisit(visit.id));
             actions.appendChild(cancelBtn);
           }
-          card.appendChild(actions);
+          body.appendChild(actions);
+          card.appendChild(body);
 
           activeVisitEl.appendChild(card);
-          refs = { card, number, titleText, sub };
+          refs = { card, statusText, attendeeText, doctorValue, dateValue, expectedValue };
           activeVisitEls.set(visit.id, refs);
         }
 
         const dateLabel = MedLinkApi.formatSessionDate(visit.session?.session_date, visit.clinic?.timezone) || 'موعدك';
-        const attendee = visit.attendee_name || 'أنت';
-        refs.number.textContent = visit.queue_number ?? '—';
-        refs.titleText.textContent = attendee + ' · ' + dateLabel + ' · ' + statusLabel(visit.status);
+        refs.attendeeText.textContent = visit.attendee_name || 'أنت';
+        refs.statusText.textContent = statusLabel(visit.status);
+        refs.doctorValue.textContent = MedLinkApi.formatDoctorName(visit.clinic?.doctor?.full_name) || '—';
+        refs.dateValue.textContent = dateLabel;
         const expectedTime = MedLinkApi.formatTime(visit.expected_time, visit.clinic?.timezone);
-        refs.sub.textContent =
-          (visit.clinic?.doctor?.full_name || '') + ' · ' + (visit.clinic?.address?.text || '')
-          + (expectedTime ? ' · متوقع ' + expectedTime + ' (تقديري)' : '');
+        refs.expectedValue.textContent = expectedTime ? expectedTime + ' (تقديري)' : 'قيد التحديد';
       });
 
       // A visit that dropped out of the active list (cancelled, completed,

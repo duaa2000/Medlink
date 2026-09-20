@@ -62,7 +62,7 @@
 
   function render(visit) {
     document.getElementById('ml-queue-sub').textContent =
-      (visit.clinic?.doctor?.full_name || '') + ' · ' + (visit.clinic?.address?.text || '');
+      (MedLinkApi.formatDoctorName(visit.clinic?.doctor?.full_name) || '') + ' · ' + (visit.clinic?.address?.text || '');
     document.getElementById('ml-queue-date').textContent =
       MedLinkApi.formatSessionDate(visit.session?.session_date, visit.clinic?.timezone) || '';
     document.getElementById('ml-live-number').textContent =

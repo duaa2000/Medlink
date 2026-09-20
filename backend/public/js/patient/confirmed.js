@@ -41,7 +41,7 @@
       document.getElementById('ml-confirmed-loading').classList.add('d-none');
       document.getElementById('ml-confirmed-body').classList.remove('d-none');
       document.getElementById('ml-confirmed-sub').textContent =
-        (visit.clinic?.doctor?.full_name || '') + ' · ' + fmtDate(visit.session?.session_date);
+        (MedLinkApi.formatDoctorName(visit.clinic?.doctor?.full_name) || '') + ' · ' + fmtDate(visit.session?.session_date);
 
       const list = document.getElementById('ml-detail-list');
       list.innerHTML = '';

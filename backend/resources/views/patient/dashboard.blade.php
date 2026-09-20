@@ -3,6 +3,11 @@
 @section('title', 'ابحث عن طبيب | ميدلينك')
 
 @section('content')
+<div class="container-lg pt-3 pt-lg-4">
+    <h2 id="ml-active-visit-title" class="h6 fw-bold mb-2 d-none">المواعيد المحجوزة</h2>
+    <div id="ml-active-visit" class="d-flex flex-column gap-3 mb-4"></div>
+</div>
+
 <div class="ml-crown ml-crown-mobile d-lg-none py-3 px-3 mb-3">
     <h1 class="h5 fw-bold mb-3">ابحث عن طبيب</h1>
     <div class="ml-input-group bg-white mb-2">
@@ -29,9 +34,6 @@
             <button id="ml-search-btn" class="btn ml-btn-primary px-4">بحث</button>
         </div>
     </div>
-
-    <h2 id="ml-active-visit-title" class="h6 fw-bold mb-2 d-none">المواعيد المحجوزة</h2>
-    <div id="ml-active-visit" class="d-flex flex-column gap-3 mb-4"></div>
 
     <div id="ml-doctors-section" class="row g-4">
         <div class="col-lg-3 d-none d-lg-block">

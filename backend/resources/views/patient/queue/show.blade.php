@@ -5,10 +5,15 @@
 @section('content')
 <div class="container-lg py-3 py-lg-4" data-visit-id="{{ $visitId }}">
     <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
-        <div>
-            <h1 class="h4 fw-bold mb-1">تتبع دورك المباشر</h1>
-            <p id="ml-queue-sub" class="text-muted mb-0"></p>
-            <p id="ml-queue-date" class="text-muted small mb-0"></p>
+        <div class="d-flex align-items-center gap-2">
+            <a href="{{ route('patient.dashboard') }}" class="btn ml-btn-outline d-inline-flex align-items-center justify-content-center" style="width:42px;height:42px;padding:0;border-radius:50%" title="العودة إلى الرئيسية">
+                <i class="bi bi-arrow-right"></i>
+            </a>
+            <div>
+                <h1 class="h4 fw-bold mb-1">تتبع دورك المباشر</h1>
+                <p id="ml-queue-sub" class="text-muted mb-0"></p>
+                <p id="ml-queue-date" class="text-muted small mb-0"></p>
+            </div>
         </div>
         <div class="d-inline-flex align-items-center gap-2 bg-white rounded-pill px-3 py-2 shadow-sm">
             <span class="ml-live-dot"></span>

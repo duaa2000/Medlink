@@ -109,6 +109,18 @@ window.MedLinkApi = (function () {
   }
 
   /**
+   * Presentation-only "د." title prefix for a doctor's name, mirroring
+   * App\Support\DoctorDisplay::name() used by server-rendered Blade views.
+   * Never sent back to the API — the underlying full_name is never mutated.
+   */
+  function formatDoctorName(fullName) {
+    if (!fullName) return fullName;
+    const trimmed = fullName.trim();
+    if (/^(د\.|دكتور|طبيب|dr\.?|prof\.?)\s*/iu.test(trimmed)) return trimmed;
+    return 'د. ' + trimmed;
+  }
+
+  /**
    * Live updates for one patient, per docs/PATIENT_SSE_DOCS.md §11: mint a
    * single-use ticket, open a native EventSource, and treat every event as a
    * hint to refresh — never as the final word. Reconnects with a fresh
@@ -182,6 +194,7 @@ window.MedLinkApi = (function () {
     formatTime,
     formatClockTime,
     formatSessionDate,
+    formatDoctorName,
     subscribeLive,
   };
 })();

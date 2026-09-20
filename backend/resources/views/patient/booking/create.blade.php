@@ -11,7 +11,7 @@
         <div>
             <h1 class="h4 fw-bold mb-1">حجز موعد</h1>
             <p class="text-muted mb-0">
-                {{ $clinic->doctor?->full_name }} ·
+                {{ \App\Support\DoctorDisplay::name($clinic->doctor?->full_name) }} ·
                 {{ $clinic->governorate?->name_ar }}{{ $clinic->address_text ? ' — '.$clinic->address_text : '' }}
             </p>
         </div>
@@ -76,7 +76,7 @@
                 <dl class="ml-summary mb-3">
                     <div class="d-flex justify-content-between py-2 border-bottom">
                         <dt class="text-muted small">الطبيب</dt>
-                        <dd class="fw-bold mb-0">{{ $clinic->doctor?->full_name }}</dd>
+                        <dd class="fw-bold mb-0">{{ \App\Support\DoctorDisplay::name($clinic->doctor?->full_name) }}</dd>
                     </div>
                     <div class="d-flex justify-content-between py-2 border-bottom">
                         <dt class="text-muted small">العيادة</dt>
