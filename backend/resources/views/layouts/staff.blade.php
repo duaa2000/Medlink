@@ -72,6 +72,7 @@
     <script src="{{ \App\Support\StaticAsset::url('js/staff/api.js') }}"></script>
     <script src="{{ \App\Support\StaticAsset::url('js/staff/ui.js') }}"></script>
     <script src="{{ \App\Support\StaticAsset::url('js/staff/notifications-panel.js') }}"></script>
+    <script src="{{ \App\Support\StaticAsset::url('js/staff/sidebar.js') }}"></script>
 @endauth
 @stack('scripts')
 </body>

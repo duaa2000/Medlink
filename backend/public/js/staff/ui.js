@@ -421,6 +421,7 @@ window.MedLinkStaffUi = (function () {
     toastError,
     describeError,
     dialog,
+    figure,
     confirmOverCapacity,
     confirmPostponement,
     askCancellationReason,

@@ -24,10 +24,11 @@
   const startButton = document.getElementById('mlStartButton');
   const startHint = document.getElementById('mlStartHint');
   const nowCard = document.getElementById('mlNowCard');
+  const roomFreeCard = document.getElementById('mlRoomFreeCard');
   const queueCard = document.getElementById('mlQueueCard');
   const queueBody = document.getElementById('mlQueueBody');
   const queueNext = document.getElementById('mlQueueNext');
-  const callNextButton = document.getElementById('mlCallNextButton');
+  const summaryRow = document.getElementById('mlSummaryRow');
   const searchInput = document.getElementById('mlQueueSearch');
 
   const topbarDate = document.getElementById('mlTopbarDate');
@@ -52,7 +53,7 @@
   }
 
   function nextVisit() {
-    return visits.find((visit) => visit.status === 'booked' || visit.status === 'called') || null;
+    return visits.find((visit) => visit.status === 'booked' || visit.status === 'deferred' || visit.status === 'called') || null;
   }
 
   /* --------------------------------------------------------- rendering */
@@ -95,8 +96,29 @@
 
     show(empty, true);
     show(startBanner, false);
+    show(roomFreeCard, false);
     show(nowCard, false);
     show(queueCard, false);
+    show(summaryRow, false);
+  }
+
+  /**
+   * Total booked vs. already-examined, for the summary strip near the top of
+   * the page. `booked_count` is the same capacity figure the topbar count
+   * uses; the completed count is read straight from the already-fetched
+   * visits list rather than a new endpoint field.
+   */
+  function renderSummary() {
+    if (!summaryRow) return;
+    Ui.replaceChildren(summaryRow, null);
+
+    const total = session.capacity ? session.capacity.booked_count : visits.length;
+    const completed = visits.filter((visit) => visit.status === 'completed').length;
+
+    summaryRow.appendChild(Ui.figure('إجمالي المواعيد', total));
+    summaryRow.appendChild(Ui.figure('تمت معاينتهم', completed));
+
+    show(summaryRow, true);
   }
 
   function renderStartBanner() {
@@ -158,24 +180,18 @@
     const started = Boolean(session && session.is_started);
     const gate = started ? false : 'ابدأ استقبال المواعيد أولاً';
 
-    if (visit.status === 'booked') {
-      actions.push({
-        label: 'مناداة',
-        icon: 'campaign',
-        variant: '',
-        disabled: !started || busy,
-        title: gate,
-        onClick: (target) => setStatus(target, 'called'),
-      });
-    }
-
-    if (visit.status === 'called' || visit.status === 'deferred') {
+    // There is no "call" step: any waiting, late, or (legacy) called patient
+    // may be examined directly, in or out of turn — staff decide, not the
+    // system. The visit already `in_progress` is shown on the current-patient
+    // card instead of here.
+    if (visit.status === 'booked' || visit.status === 'called' || visit.status === 'deferred') {
       actions.push({
         label: 'معاينة الآن',
         icon: 'login',
         variant: '',
         disabled: !started || busy,
-        onClick: (target) => setStatus(target, 'in_progress'),
+        title: gate,
+        onClick: (target) => examineNow(target),
       });
     }
 
@@ -211,8 +227,14 @@
     return haystack.indexOf(filter) !== -1;
   }
 
+  /**
+   * The live queue shows still-active work only — waiting, late, or in
+   * progress. A finished visit (examined, marked as not attended, or
+   * cancelled) leaves this list; its record is untouched, it is just no
+   * longer live work for staff to act on here.
+   */
   function renderQueue() {
-    const rows = visits.filter(matchesFilter);
+    const rows = visits.filter((visit) => !Ui.isTerminal(visit.status)).filter(matchesFilter);
 
     queueBody.textContent = '';
 
@@ -236,9 +258,6 @@
         + ' — ' + (Api.formatTime(next.expected_time) || '')
       : '';
 
-    callNextButton.disabled = busy || !session || !session.is_started
-      || !visits.some((visit) => visit.status === 'booked');
-
     show(queueCard, true);
   }
 
@@ -260,15 +279,21 @@
     const current = currentVisit();
     show(startBanner, false);
     show(nowCard, false);
+    show(roomFreeCard, false);
 
     if (session.is_started) {
       if (current) {
         renderNowCard(current);
+      } else if (visits.some((visit) => !Ui.isTerminal(visit.status))) {
+        // The room is free but nothing was auto-admitted — only "Did not
+        // attend" leaves the queue in this state; staff choose who is next.
+        show(roomFreeCard, true);
       }
     } else {
       renderStartBanner();
     }
 
+    renderSummary();
     renderQueue();
   }
 
@@ -319,6 +344,44 @@
     );
   }
 
+  /**
+   * Make `visit` the session's current patient. Replaces the old call step —
+   * there is no intermediate status, and nothing here decides who is next; the
+   * request itself can target any eligible visit, in or out of turn.
+   *
+   * A CURRENT_PATIENT_EXISTS response is not a failure: another visit is
+   * already being examined, and the confirmation names both patients so staff
+   * see exactly what confirming will end and start before they do.
+   */
+  function examineNow(visit) {
+    if (busy) return null;
+
+    return withBusy(
+      Api.examineNow(visit.id).then((res) => {
+        Ui.toast(res.message || 'بدأت معاينة المريض.');
+      }).catch((error) => {
+        if (error.status === 409 && error.code === 'CURRENT_PATIENT_EXISTS' && error.details) {
+          const currentName = error.details.current_patient && error.details.current_patient.name;
+          const targetName = error.details.target_patient && error.details.target_patient.name;
+
+          return Ui.dialog({
+            title: 'إنهاء المعاينة الحالية؟',
+            body: 'سينهي هذا استشارة ' + (currentName || 'المريض الحالي')
+              + ' ويبدأ استشارة ' + (targetName || 'المريض المحدد') + '.',
+            confirmLabel: 'تأكيد',
+          }).then((confirmed) => {
+            if (!confirmed) return null;
+            return Api.examineNow(visit.id, true).then((res) => {
+              Ui.toast(res.message || 'بدأت معاينة المريض.');
+            });
+          });
+        }
+
+        throw error;
+      })
+    );
+  }
+
   function cancel(visit) {
     return Ui.askCancellationReason(visit).then((reason) => {
       if (!reason) return null;
@@ -343,12 +406,6 @@
     );
   }
 
-  function callNext() {
-    const next = visits.find((visit) => visit.status === 'booked');
-    if (!next || busy) return;
-    setStatus(next, 'called');
-  }
-
   function finishCurrent() {
     const current = currentVisit();
     if (!current || busy) return;
@@ -358,7 +415,6 @@
   /* --------------------------------------------------------- wiring */
 
   startButton.addEventListener('click', start);
-  callNextButton.addEventListener('click', callNext);
   document.getElementById('mlFinishButton').addEventListener('click', finishCurrent);
 
   document.getElementById('mlNoShowButton').addEventListener('click', () => {
@@ -382,7 +438,6 @@
 
   if (window.MedLinkStaffShortcuts) {
     window.MedLinkStaffShortcuts.bind({
-      space: callNext,
       enter: finishCurrent,
       search: searchInput,
       newPatient: '/staff/patients/add',

@@ -48,6 +48,18 @@
         </span>
     </a>
 
+    {{--
+        Tablet only (md–xl): the rail is icon-only by default, and this is its
+        expand/collapse handle (js/staff/sidebar.js). Irrelevant below md,
+        where the drawer already shows full labels, and at xl, which is
+        always the labelled column.
+    --}}
+    <button type="button" class="ml-nav-item ml-sidebar-toggle d-none d-md-inline-flex d-xl-none"
+            id="mlSidebarToggle" aria-expanded="false" aria-controls="mlStaffNav"
+            aria-label="توسيع القائمة الجانبية">
+        <span class="ml-ico" aria-hidden="true">chevron_left</span>
+    </button>
+
     @foreach ($items as $item)
         <a class="ml-nav-item {{ $current === $item['route'] ? 'active' : '' }}"
            href="{{ route($item['route']) }}"

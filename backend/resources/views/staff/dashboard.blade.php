@@ -26,6 +26,9 @@
     --}}
     <div class="d-flex flex-column gap-3 h-100" id="mlDashboard">
 
+        {{-- Session summary: total booked vs. already examined. --}}
+        <div class="d-flex flex-wrap gap-2" id="mlSummaryRow" hidden></div>
+
         {{-- State: no session, or no patients (design 1b) --}}
         <div class="ml-card flex-fill d-flex" id="mlDashboardEmpty" hidden>
             <div class="ml-empty flex-fill" id="mlDashboardEmptyBody"></div>
@@ -45,6 +48,17 @@
                 ابدأ باستقبال المواعيد
             </button>
             <p class="ml-start-sub mb-0 mt-2 text-center" id="mlStartHint" hidden></p>
+        </section>
+
+        {{-- State: session running, room free, nobody admitted (e.g. after "Did not attend") --}}
+        <section class="ml-start-card" id="mlRoomFreeCard" hidden>
+            <div class="d-flex align-items-center gap-3">
+                <span class="ml-ico ml-start-icon" aria-hidden="true">meeting_room</span>
+                <div>
+                    <h2 class="ml-start-title mb-0">لا يوجد مريض قيد المعاينة</h2>
+                    <p class="ml-start-sub mb-0">اضغط "معاينة الآن" على المريض الذي تريد البدء بمعاينته من القائمة أدناه.</p>
+                </div>
+            </div>
         </section>
 
         {{-- State: a session is running (design 1d) --}}
@@ -87,12 +101,7 @@
                  aria-labelledby="mlQueueTitle">
             <div class="ml-card-head">
                 <h2 class="mb-0 fs-6 fw-bold" id="mlQueueTitle">قائمة المواعيد</h2>
-                <span class="ml-topbar-count d-none d-md-inline" id="mlQueueNext"></span>
-                <button type="button" class="ml-row-btn ms-auto" id="mlCallNextButton">
-                    <span class="ml-ico align-middle ms-1" aria-hidden="true">campaign</span>
-                    مناداة التالي
-                    <span class="ml-kbd d-none d-xl-inline ms-1" aria-hidden="true">Space</span>
-                </button>
+                <span class="ml-topbar-count d-none d-md-inline ms-auto" id="mlQueueNext"></span>
             </div>
 
             <div class="ml-thead" role="row">
@@ -110,7 +119,6 @@
 @endsection
 
 @section('shortcuts')
-    <span><span class="ml-kbd">Space</span> مناداة التالي</span>
     <span><span class="ml-kbd">Enter</span> انتهت المعاينة</span>
     <span><span class="ml-kbd">N</span> مريض جديد</span>
     <span><span class="ml-kbd">/</span> بحث</span>
