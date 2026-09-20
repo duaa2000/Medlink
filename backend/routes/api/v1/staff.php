@@ -96,6 +96,12 @@ Route::middleware('throttle:api-write')->group(function (): void {
     Route::patch('/visits/{visit}/status', [VisitController::class, 'updateStatus'])
         ->whereNumber('visit')->name('visits.status');
 
+    // Replaces the removed "call" step. Makes {visit} the session's current
+    // patient; refuses with CURRENT_PATIENT_EXISTS if another visit already is,
+    // unless confirm_end_current is sent.
+    Route::post('/visits/{visit}/examine-now', [VisitController::class, 'examineNow'])
+        ->whereNumber('visit')->name('visits.examine-now');
+
     Route::post('/visits/{visit}/cancel', [VisitController::class, 'cancel'])
         ->whereNumber('visit')->name('visits.cancel');
 });

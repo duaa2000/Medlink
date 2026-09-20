@@ -20,6 +20,7 @@ enum NotificationType: string
     // Patient-facing (§2.1).
     case BookingConfirmation = 'booking_confirmation';
     case AppointmentReminder = 'appointment_reminder';
+    case AppointmentReminder30m = 'appointment_reminder_30m';
     case AppointmentReminder24h = 'appointment_reminder_24h';
     case DelayNotice = 'delay_notice';
     case EmergencyNotice = 'emergency_notice';
@@ -37,12 +38,19 @@ enum NotificationType: string
      * Five types reuse a value the column already had; five needed a new one
      * (see the migration's note). AppointmentReminder24h → `confirmation_24h`
      * is the mapping §2.1 P4 calls for by name.
+     *
+     * AppointmentReminder30m has its own `reminder_30m` rather than sharing
+     * `reminder` with the two-hour reminder: one purpose per type is a
+     * structural rule of the table, and a reader that groups by purpose — the
+     * ledger, the patient's own notification list — must be able to tell the
+     * two reminders apart.
      */
     public function purpose(): NotificationPurpose
     {
         return match ($this) {
             self::BookingConfirmation => NotificationPurpose::BookingConfirmation,
             self::AppointmentReminder => NotificationPurpose::Reminder,
+            self::AppointmentReminder30m => NotificationPurpose::Reminder30m,
             self::AppointmentReminder24h => NotificationPurpose::Confirmation24h,
             self::DelayNotice => NotificationPurpose::QueueUpdate,
             self::EmergencyNotice => NotificationPurpose::EmergencyNotice,

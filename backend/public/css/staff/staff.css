@@ -52,7 +52,13 @@
   --ml-cfg-field: #e4f4f5;
   --ml-cfg-line: #bfdde0;
 
-  --ml-sidebar-w: 250px;
+  /*
+   * Sized to the longest label ("الجدول الأسبوعي") plus its icon, gap, and
+   * padding (~200px measured), with a little breathing room — not the
+   * arbitrary 250px the design handoff used, which left the labelled column
+   * mostly empty space.
+   */
+  --ml-sidebar-w: 220px;
   --ml-rail-w: 76px;
 
   font-family: 'Tajawal', 'Segoe UI', sans-serif;
@@ -109,11 +115,24 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
+  /* Both `width` values below lose to Bootstrap's own `.offcanvas.offcanvas-end`
+     rule, a compound selector of higher specificity than a single `.ml-sidebar`
+     class — so the real fix is the `--bs-offcanvas-width` override next to each,
+     which that very rule reads its `width` from. Kept for self-documentation;
+     see the comment below. */
+  transition: width .2s ease;
 }
 
-/* Off-canvas drawer below md; a permanent column at md and up. */
+/* Off-canvas drawer below md; a permanent icon rail at md and up. */
 @media (min-width: 768px) {
   .ml-sidebar {
+    /* Bootstrap's `.offcanvas.offcanvas-end { width: var(--bs-offcanvas-width) }`
+       is a two-class compound selector, which beats a plain `.ml-sidebar` rule
+       on specificity alone regardless of load order — so setting `width`
+       directly here was silently losing and the rail was rendering at
+       Bootstrap's own 400px default at every size from md up. Overriding the
+       variable it reads from is the fix Bootstrap itself documents for this. */
+    --bs-offcanvas-width: var(--ml-rail-w);
     width: var(--ml-rail-w);
     padding: 1rem .35rem .9rem;
     align-items: center;
@@ -127,6 +146,7 @@
 
 @media (min-width: 1200px) {
   .ml-sidebar {
+    --bs-offcanvas-width: var(--ml-sidebar-w);
     width: var(--ml-sidebar-w);
     padding: 1.4rem .9rem 1.1rem;
     align-items: stretch;
@@ -202,6 +222,38 @@
   .ml-brand-text, .ml-sidebar-id, .ml-nav-label { display: none; }
   .ml-nav-item { width: 48px; height: 44px; padding: 0; justify-content: center; gap: 0; }
   .ml-sidebar-foot { flex-direction: column; border-top: 0; padding-top: 0; }
+
+  /* The rail's own expand/collapse toggle — styled like a nav item so it
+     reads as part of the same list, not a bolted-on control. */
+  .ml-sidebar-toggle {
+    border: 0;
+    background: none;
+    cursor: pointer;
+  }
+  .ml-sidebar-toggle .ml-ico { transition: transform .2s ease; }
+
+  /*
+   * Expanded state: the same labelled layout xl uses permanently, applied on
+   * demand via one class instead of a second markup tree. Scoped to this
+   * range only — xl is always this way already, and the drawer below md is
+   * untouched.
+   */
+  .ml-sidebar.is-expanded {
+    --bs-offcanvas-width: var(--ml-sidebar-w);
+    width: var(--ml-sidebar-w);
+    padding: 1.4rem .9rem 1.1rem;
+    align-items: stretch;
+  }
+  .ml-sidebar.is-expanded .ml-brand { padding: 0 .5rem 1.4rem; justify-content: flex-start; }
+  .ml-sidebar.is-expanded .ml-brand img { width: 40px; height: 34px; }
+  .ml-sidebar.is-expanded .ml-brand-text,
+  .ml-sidebar.is-expanded .ml-sidebar-id { display: flex; }
+  .ml-sidebar.is-expanded .ml-nav-label { display: inline; }
+  .ml-sidebar.is-expanded .ml-nav-item {
+    width: auto; height: auto; padding: .7rem .9rem; justify-content: flex-start; gap: .75rem;
+  }
+  .ml-sidebar.is-expanded .ml-sidebar-toggle .ml-ico { transform: rotate(180deg); }
+  .ml-sidebar.is-expanded .ml-sidebar-foot { flex-direction: row; border-top: 1px solid rgba(255, 255, 255, .14); padding-top: .9rem; }
 }
 
 /* ============================================================ topbar */
@@ -499,10 +551,19 @@
  * columns squeezed the patient's name down to about 50px and ellipsised every
  * one of them. The floor keeps the column that matters most readable and lets
  * the actions column give way instead.
+ *
+ * The actions track is a fixed width, not minmax(0, max-content). `.ml-thead`
+ * and every `.ml-row` are separate grid containers, each sizing max-content
+ * from only its own children — a row with no actions (nothing eligible) or
+ * fewer actions than another sized its actions column differently from the
+ * header and from other rows, which is what actually desynced every column
+ * before it (name, phone, time, status all rode on the same track list). A
+ * fixed width sized for the widest case (three laptop-width action pills)
+ * makes every row and the header agree on the same column boundaries.
  */
 .ml-thead, .ml-row {
   display: grid;
-  grid-template-columns: 52px minmax(7rem, 1fr) 96px 112px minmax(0, max-content);
+  grid-template-columns: 52px minmax(7rem, 1fr) 96px 112px 8.75rem;
   align-items: center;
   gap: .5rem;
   padding: 0 1.1rem;
@@ -528,7 +589,7 @@
 /* The laptop layout adds a dedicated phone column. */
 @media (min-width: 1200px) {
   .ml-thead, .ml-row {
-    grid-template-columns: 56px minmax(8rem, 1fr) minmax(0, 8.5rem) 6.5rem 7rem minmax(0, max-content);
+    grid-template-columns: 56px minmax(8rem, 1fr) minmax(0, 8.5rem) 6.5rem 7rem 14.5rem;
     padding: 0 1.35rem;
   }
   .ml-row { min-height: 54px; }

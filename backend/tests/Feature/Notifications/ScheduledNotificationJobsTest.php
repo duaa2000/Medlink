@@ -279,7 +279,7 @@ class ScheduledNotificationJobsTest extends TestCase
         $this->assertSame($before, $after->toArray());
     }
 
-    // ---------------------------------------------------------------- P3 / P4
+    // ----------------------------------------------------------- P3 / P3a / P4
 
     public function test_an_appointment_within_two_hours_is_reminded(): void
     {
@@ -307,6 +307,79 @@ class ScheduledNotificationJobsTest extends TestCase
         $this->assertSame(1, $this->notificationCount(NotificationPurpose::Reminder));
     }
 
+    /**
+     * §2.1 P3a — the half-hour notice, which is what replaced calling the
+     * patient in (Scheduling Spec §7.6a). Nobody announces their turn, so this
+     * is the clinic's only prompt to set off.
+     */
+    public function test_an_appointment_within_half_an_hour_gets_the_turn_is_near_notice(): void
+    {
+        $session = $this->sessionToday([
+            'start_time' => CarbonImmutable::now('UTC')->addMinutes(10)->format('H:i:s'),
+        ]);
+        $this->visitIn($session);
+
+        $this->artisan('notifications:send-appointment-reminders')->assertSuccessful();
+
+        $this->assertSame(1, $this->notificationCount(NotificationPurpose::Reminder30m));
+    }
+
+    public function test_the_turn_is_near_notice_waits_until_half_an_hour_before(): void
+    {
+        $session = $this->sessionToday([
+            'start_time' => CarbonImmutable::now('UTC')->addMinutes(90)->format('H:i:s'),
+        ]);
+        $this->visitIn($session);
+
+        $this->artisan('notifications:send-appointment-reminders')->assertSuccessful();
+
+        // Inside the two-hour window, outside the half-hour one.
+        $this->assertSame(1, $this->notificationCount(NotificationPurpose::Reminder));
+        $this->assertSame(0, $this->notificationCount(NotificationPurpose::Reminder30m));
+    }
+
+    public function test_the_turn_is_near_notice_is_sent_only_once(): void
+    {
+        $session = $this->sessionToday([
+            'start_time' => CarbonImmutable::now('UTC')->addMinutes(10)->format('H:i:s'),
+        ]);
+        $this->visitIn($session);
+
+        $this->artisan('notifications:send-appointment-reminders')->assertSuccessful();
+        $this->artisan('notifications:send-appointment-reminders')->assertSuccessful();
+
+        $this->assertSame(1, $this->notificationCount(NotificationPurpose::Reminder30m));
+    }
+
+    /**
+     * Telling someone already in the consultation room that their turn is near
+     * would be nonsense, and so would telling a patient standing in the clinic
+     * as a late arrival to come to the clinic.
+     */
+    public function test_a_patient_already_in_the_room_is_not_told_their_turn_is_near(): void
+    {
+        $session = $this->sessionToday([
+            'start_time' => CarbonImmutable::now('UTC')->addMinutes(10)->format('H:i:s'),
+        ]);
+        $this->visitIn($session, ['status' => 'in_progress', 'started_at' => CarbonImmutable::now()]);
+
+        $this->artisan('notifications:send-appointment-reminders')->assertSuccessful();
+
+        $this->assertSame(0, $this->notificationCount(NotificationPurpose::Reminder30m));
+    }
+
+    public function test_a_late_patient_is_not_told_their_turn_is_near(): void
+    {
+        $session = $this->sessionToday([
+            'start_time' => CarbonImmutable::now('UTC')->addMinutes(10)->format('H:i:s'),
+        ]);
+        $this->visitIn($session, ['status' => 'deferred']);
+
+        $this->artisan('notifications:send-appointment-reminders')->assertSuccessful();
+
+        $this->assertSame(0, $this->notificationCount(NotificationPurpose::Reminder30m));
+    }
+
     public function test_a_cancelled_appointment_is_never_reminded(): void
     {
         $session = $this->sessionToday([
@@ -317,6 +390,7 @@ class ScheduledNotificationJobsTest extends TestCase
         $this->artisan('notifications:send-appointment-reminders')->assertSuccessful();
 
         $this->assertSame(0, $this->notificationCount(NotificationPurpose::Reminder));
+        $this->assertSame(0, $this->notificationCount(NotificationPurpose::Reminder30m));
         $this->assertSame(0, $this->notificationCount(NotificationPurpose::Confirmation24h));
     }
 

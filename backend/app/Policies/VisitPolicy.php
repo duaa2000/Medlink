@@ -39,9 +39,19 @@ class VisitPolicy
 
     /**
      * Driving the queue is staff work. A patient may never move an appointment
-     * to called / in_progress / completed / no_show / deferred.
+     * to in_progress / completed / no_show / deferred, or (legacy rows only) called.
      */
     public function updateStatus(Authenticatable $user, Visit $visit): bool
+    {
+        return $this->staffBelongsToClinic($user, $visit->clinic_id);
+    }
+
+    /**
+     * Making a visit the session's current patient. Same clinic-scope rule as
+     * updateStatus(); kept as its own ability because it is reached through a
+     * different endpoint with its own session-wide invariant.
+     */
+    public function examineNow(Authenticatable $user, Visit $visit): bool
     {
         return $this->staffBelongsToClinic($user, $visit->clinic_id);
     }

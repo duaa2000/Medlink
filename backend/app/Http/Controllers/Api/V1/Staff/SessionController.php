@@ -183,6 +183,13 @@ class SessionController extends Controller
 
         $visits = $query->get();
 
+        // Additive: `items` keeps carrying every matched visit, in the same
+        // order as before. `current_patient` is a convenience projection of
+        // the one visit in `items` that is `in_progress` (there is never more
+        // than one — VisitStatusService::examineNow() enforces it) so a client
+        // can pin that card without re-deriving it by scanning the array.
+        $current = $visits->firstWhere('status', 'in_progress');
+
         return ApiResponse::success([
             'session' => [
                 'id' => $sessionVisit->id,
@@ -192,6 +199,7 @@ class SessionController extends Controller
                 'status' => $sessionVisit->status,
             ],
             'ordering' => 'internal_queue_number_asc',
+            'current_patient' => $current !== null ? new StaffVisitResource($current) : null,
             'items' => StaffVisitResource::collection($visits),
             'counts' => $this->counts($sessionVisit),
         ]);

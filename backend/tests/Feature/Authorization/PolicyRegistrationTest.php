@@ -164,6 +164,7 @@ class PolicyRegistrationTest extends TestCase
         $this->assertTrue($mine->can('view', $ownVisit->load('clinicPatient')));
         $this->assertFalse($mine->can('view', $otherVisit->load('clinicPatient')));
         $this->assertFalse($mine->can('updateStatus', $ownVisit));
+        $this->assertFalse($mine->can('examineNow', $ownVisit));
     }
 
     public function test_a_patient_cannot_view_an_unsubscribed_clinic(): void
