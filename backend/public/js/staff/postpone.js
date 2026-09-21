@@ -2,33 +2,49 @@
  * Postponement (selection-driven), STAFF_API_DOCS.md §7.7.
  *
  * No mode switch in the UI. Staff build the set of appointments to postpone
- * by checking rows directly in the "المرضى المتأثرون" list; `mode` is derived
+ * by checking rows directly in the "المحدَّد للتأجيل" list; `mode` is derived
  * from that selection when the payload is built — one checked appointment is
  * `single`, more than one is `group` — never from a toggle. Whatever is
  * checked must form one unbroken run in that day's eligible appointments
  * (contiguousGroupRun()); a gap disables submission rather than being
  * silently widened into a wider from_time/to_time range.
  *
- * The wire shapes this derived `mode` still produces, by destination:
+ * There is also no same-day/other-day toggle. The destination is picked with
+ * the same day-grid + manual-date pattern add-patient.js uses
+ * (Ui.renderDayGrid()), except the grid's first button is the source day
+ * itself. Whether the request ends up same-day or different-day is derived
+ * purely from whether the picked date equals the source day — never from a
+ * separate switch the two could disagree with.
+ *
+ * The wire shapes this derived `mode` and `sameDay` produce, by destination:
  *
  *   single  + same day    visit_id, target_time
  *   single  + other day   visit_id, target_session_id, optional target_time
  *   group   + same day    from_time, optional to_time, shift_minutes
  *   group   + other day   from_time, optional to_time, target_session_id, optional target_time
  *
- * Target time, by destination: a different-day move (either size) offers the
- * "specify a time, or let the system place it" toggle copied from the
- * add-patient screen (mlPostponeTimeToggle/mlPostponeTimeSection) — off by
- * default, in which case target_time is left out of the payload entirely so
- * the target session's own placement decides. A same-day single move keeps
- * its own plain, required #mlTargetTime input with no toggle: there is no
- * approved same-day, no-time-given placement rule for a single postponement.
- * PostponeSessionRequest::rules() requires target_time there (target_session_id
- * absent, mode single) and PostponementService::moveWithinTheDay() has no
- * fallback for a null one — adding a toggle to that case would need a backend
- * decision this change does not have (CLAUDE.md §7). A same-day group move is
- * untouched — it uses a uniform delay, not a discrete time, so no toggle
- * applies to it either.
+ * Target time, by destination:
+ *
+ *   - Same day + single: a plain required #mlTargetTime input. There is no
+ *     approved same-day, no-time-given placement rule for a single
+ *     postponement — PostponeSessionRequest::rules() requires target_time
+ *     there and PostponementService::moveWithinTheDay() has no fallback for
+ *     a null one. Adding a toggle to this case would need a backend
+ *     decision this change does not have (CLAUDE.md §7).
+ *   - Same day + group: ONE time input (#mlGroupFirstTimeInput), described
+ *     as the *first selected appointment's* new time. The backend still
+ *     only understands a uniform `shift_minutes` offset (unchanged), so this
+ *     picked time is converted client-side into that offset against the
+ *     first selected appointment's own currently published expected_time —
+ *     see computeShiftMinutes(). The server's own min:1 "never earlier"
+ *     validation remains the authoritative backstop; a non-positive result
+ *     is also refused here before the request is even sent.
+ *   - Different day (either size): the "specify a time, or let the system
+ *     place it" toggle copied from the add-patient screen
+ *     (mlPostponeTimeToggle/mlPostponeTimeSection) — off by default, in
+ *     which case target_time is left out of the payload entirely so the
+ *     target session's own placement decides. When on, the time is a plain
+ *     typed #mlPostponeExactTime input — no slot-grid of shortcuts here.
  *
  * The exchange is: describe, then confirm. The first request carries
  * confirm: false and is expected to come back 409 with each appointment's
@@ -45,25 +61,23 @@
   const Api = window.MedLinkStaffApi;
   const Ui = window.MedLinkStaffUi;
 
-  const targetOtherDay = document.getElementById('mlTargetOtherDay');
-  const targetSameDay = document.getElementById('mlTargetSameDay');
-
   const sourceDate = document.getElementById('mlSourceDate');
   const sourceSummary = document.getElementById('mlSourceSummary');
 
-  const sameDayTargetTime = document.getElementById('mlSameDayTargetTime');
-  const targetTime = document.getElementById('mlTargetTime');
-  const groupShift = document.getElementById('mlGroupShift');
-  const shiftMinutes = document.getElementById('mlShiftMinutes');
-
-  const otherDayFields = document.getElementById('mlOtherDayFields');
   const targetDayGrid = document.getElementById('mlTargetDayGrid');
   const targetExactDate = document.getElementById('mlTargetExactDate');
+  const selectedSessionInfo = document.getElementById('mlSelectedSessionInfo');
+
+  const sameDayTargetTime = document.getElementById('mlSameDayTargetTime');
+  const targetTime = document.getElementById('mlTargetTime');
+
+  const groupFirstTime = document.getElementById('mlGroupFirstTime');
+  const groupFirstTimeInput = document.getElementById('mlGroupFirstTimeInput');
+  const groupShiftPreview = document.getElementById('mlGroupShiftPreview');
 
   const otherDayTimeField = document.getElementById('mlOtherDayTimeField');
   const postponeTimeToggle = document.getElementById('mlPostponeTimeToggle');
   const postponeTimeSection = document.getElementById('mlPostponeTimeSection');
-  const postponeSlotGrid = document.getElementById('mlPostponeSlotGrid');
   const postponeExactTime = document.getElementById('mlPostponeExactTime');
   const postponeNoTimeHint = document.getElementById('mlPostponeNoTimeHint');
 
@@ -76,36 +90,27 @@
   const topbarDate = document.getElementById('mlTopbarDate');
   const topbarCount = document.getElementById('mlTopbarCount');
 
-  const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-
   const params = new URLSearchParams(window.location.search);
   const requestedVisitId = params.get('visit') ? Number(params.get('visit')) : null;
 
   let date = params.get('date') || Api.clinicToday();
-  let differentDay = true;
   let templates = [];
   let session = null;
   let visits = [];
+  /** The chosen destination date, or null until one is picked. */
   let targetDate = null;
   let submitting = false;
-  /** Ids of the appointments checked in the "المرضى المتأثرون" list. */
+  /** Ids of the appointments checked in the "المحدَّد للتأجيل" list. */
   let selectedIds = new Set();
   /** The `?visit=` pre-check is applied once, the first time it loads. */
   let visitPreselectionApplied = false;
   /** The target day's own session, loaded once a target date is chosen — for
-   *  the different-day "specify a time" slot grid only. */
+   *  the different-day panel's session-hours summary line only. */
   let targetSession = null;
-  /** The clinic's standard appointment duration, for that same slot grid. */
-  let duration = 15;
-  /** The time picked in the different-day toggle's slot grid or manual input. */
+  /** The time typed in the different-day toggle's plain time input. */
   let otherDaySelectedTime = null;
 
   /* --------------------------------------------------------- helpers */
-
-  function templateFor(day) {
-    const weekday = WEEKDAYS[new Date(day + 'T00:00:00').getDay()];
-    return templates.find((entry) => entry.day_of_week === weekday) || null;
-  }
 
   /** The appointments that may be picked, in queue order. */
   function eligibleVisits() {
@@ -140,6 +145,34 @@
     return new Date(visit.expected_time).toLocaleTimeString('en-GB', {
       hour: '2-digit', minute: '2-digit', hour12: false, timeZone: Api.timezone,
     });
+  }
+
+  /** true once a destination has been picked and it is the source day itself. */
+  function isSameDay() {
+    return targetDate !== null && targetDate === date;
+  }
+
+  /** true once a destination has been picked and it differs from the source day. */
+  function isDifferentDay() {
+    return targetDate !== null && targetDate !== date;
+  }
+
+  /**
+   * The shift, in whole minutes, between the first selected appointment's
+   * currently published expected_time and the time picked in
+   * #mlGroupFirstTimeInput. `null` when there is nothing to compute from yet
+   * (no run, or no time picked) — distinct from a computed value that is
+   * not positive, which callers must reject rather than send.
+   */
+  function computeShiftMinutes() {
+    const run = contiguousGroupRun();
+    if (!run || !groupFirstTimeInput.value) return null;
+
+    const publishedMinutes = Api.minutesOfDay(clockOf(run[0]));
+    const pickedMinutes = Api.minutesOfDay(groupFirstTimeInput.value);
+    if (publishedMinutes === null || pickedMinutes === null) return null;
+
+    return pickedMinutes - publishedMinutes;
   }
 
   /* --------------------------------------------------------- rendering */
@@ -185,42 +218,32 @@
     });
   }
 
-  function renderDestination() {
-    targetOtherDay.setAttribute('aria-pressed', String(differentDay));
-    targetSameDay.setAttribute('aria-pressed', String(!differentDay));
-    targetOtherDay.className = 'btn flex-fill ' + (differentDay ? 'ml-btn-primary' : 'ml-btn-outline');
-    targetSameDay.className = 'btn flex-fill ' + (differentDay ? 'ml-btn-outline' : 'ml-btn-primary');
-
-    otherDayFields.hidden = !differentDay;
-
+  /**
+   * Exactly one of the three time inputs is ever shown, decided by the
+   * chosen destination and the derived mode: same-day single keeps its
+   * plain required input; same-day group asks for the first appointment's
+   * new time; any different-day pick, either size, gets the
+   * specify-or-nearest toggle. Nothing is shown until a destination date is
+   * actually picked.
+   */
+  function renderTimeSection() {
     const run = contiguousGroupRun();
     const isGroup = Boolean(run && run.length > 1);
+    const sameDay = isSameDay();
+    const differentDay = isDifferentDay();
 
-    // Exactly one of the three is ever shown: same-day single keeps its
-    // plain required input; same-day group uses the uniform delay; any
-    // different-day pick, either size, gets the specify-or-nearest toggle.
-    sameDayTargetTime.hidden = differentDay || isGroup;
-    groupShift.hidden = differentDay || !isGroup;
+    sameDayTargetTime.hidden = !(sameDay && !isGroup);
+    groupFirstTime.hidden = !(sameDay && isGroup);
     otherDayTimeField.hidden = !differentDay;
-  }
 
-  /**
-   * The different-day "specify a time" slot grid, scoped to whatever session
-   * the currently chosen target date resolves to. Mirrors add-patient.js's
-   * renderSlots() through the shared Ui.renderSlotGrid() helper.
-   */
-  function renderPostponeSlots() {
-    Ui.renderSlotGrid(postponeSlotGrid, {
-      session: targetSession,
-      duration,
-      selected: otherDaySelectedTime,
-      onSelect: (clock) => {
-        otherDaySelectedTime = clock;
-        postponeExactTime.value = clock;
-        renderPostponeSlots();
-        renderSummary();
-      },
-    });
+    if (sameDay && isGroup) {
+      const shift = computeShiftMinutes();
+      groupShiftPreview.textContent = groupFirstTimeInput.value
+        ? (shift !== null && shift > 0
+          ? 'سيتأخر كل موعد محدَّد ' + shift + ' دقيقة.'
+          : 'الوقت الجديد يجب أن يكون بعد الوقت المتوقع الحالي لأول موعد محدَّد.')
+        : '';
+    }
   }
 
   /** Mirrors add-patient.js's renderTimeSection() for the same toggle. */
@@ -235,42 +258,26 @@
     renderSummary();
   }
 
+  /**
+   * The destination day-grid, shared with add-patient.js via
+   * Ui.renderDayGrid(). Offset 0 is the source day itself — picking it is a
+   * same-day move — so the grid starts at the source day, not the day after
+   * it, and there is no separate same-day/other-day switch.
+   */
   function renderTargetDays() {
-    targetDayGrid.textContent = '';
-
-    // A target must be strictly later than the source (§7.7), so the strip
-    // starts the day after it. Kept only where the weekly templates schedule
-    // a working day — a closed day earns no button at all rather than a
-    // disabled "مغلق" one.
-    const days = [];
-    for (let offset = 1; offset <= 6; offset += 1) {
-      const day = Api.shiftDate(date, offset);
-      if (templateFor(day)) days.push(day);
-    }
-
-    if (!days.length) {
-      targetDayGrid.appendChild(Ui.emptyState('event_busy', 'لا أيام دوام ضمن الأسبوع القادم',
-        'استخدم «أو تاريخ آخر» لاختيار يوم لاحق.'));
-      return;
-    }
-
-    days.forEach((day) => {
-      const button = Ui.el('button', 'ml-day');
-      button.type = 'button';
-      button.setAttribute('aria-pressed', String(day === targetDate));
-
-      button.appendChild(Ui.el('strong', null,
-        new Date(day + 'T00:00:00').toLocaleDateString('ar-SY', { weekday: 'long' })));
-      button.appendChild(Ui.el('span', null,
-        new Date(day + 'T00:00:00').toLocaleDateString('ar-SY', { day: 'numeric', month: 'long' })));
-
-      button.addEventListener('click', () => {
+    Ui.renderDayGrid(targetDayGrid, {
+      templates,
+      fromDate: date,
+      selected: targetDate,
+      zeroLabel: 'نفس اليوم',
+      emptyTitle: 'لا أيام دوام ضمن الأسبوع القادم',
+      emptyBody: 'استخدم «أو تاريخ آخر» لاختيار يوم لاحق.',
+      onSelect: (day) => {
         targetDate = day;
         renderTargetDays();
         renderSummary();
         loadTargetSession();
-      });
-      targetDayGrid.appendChild(button);
+      },
     });
   }
 
@@ -283,26 +290,36 @@
     sourceSummary.textContent = session ? remaining + ' موعد متبقٍ' : 'لا دوام في هذا اليوم';
     topbarCount.textContent = session ? remaining + ' موعد متبقٍ' : '';
 
+    selectedSessionInfo.textContent = isSameDay()
+      ? 'نفس اليوم'
+      : (targetSession ? Api.formatClockTime(targetSession.start_time) + ' — ' + Api.formatClockTime(targetSession.end_time) : '');
+
     const run = contiguousGroupRun();
+    const isGroup = Boolean(run && run.length > 1);
     affectedCount.textContent = String(selectedIds.size);
     submitLabel.textContent = selectedIds.size > 1 ? 'تأجيل الـ' + selectedIds.size + ' مواعيد' : 'تأجيل الموعد';
 
-    renderDestination();
+    renderTimeSection();
 
     let blocker = null;
     if (!session) blocker = 'لا دوام في هذا اليوم.';
     else if (!selectedIds.size) blocker = 'اختر المواعيد المراد تأجيلها.';
     else if (!run) blocker = 'يجب أن تكون المواعيد المحددة متتالية في القائمة دون ترك موعد بينها غير محدد.';
-    else if (differentDay && !targetDate) blocker = 'اختر اليوم الجديد.';
-    else if (!differentDay && run.length === 1 && !targetTime.value) blocker = 'اختر الوقت الجديد.';
-    else if (!differentDay && run.length > 1 && !(Number(shiftMinutes.value) > 0)) blocker = 'أدخل عدد الدقائق.';
+    else if (!targetDate) blocker = 'اختر اليوم الجديد.';
+    else if (isSameDay() && !isGroup && !targetTime.value) blocker = 'اختر الوقت الجديد.';
+    else if (isSameDay() && isGroup) {
+      if (!groupFirstTimeInput.value) blocker = 'اختر الوقت الجديد لأول موعد محدَّد.';
+      else {
+        const shift = computeShiftMinutes();
+        if (shift === null || shift < 1) blocker = 'الوقت الجديد يجب أن يكون بعد الوقت المتوقع الحالي لأول موعد محدَّد.';
+      }
+    }
 
     hint.textContent = blocker || '';
     submit.disabled = submitting || Boolean(blocker);
   }
 
   function render() {
-    renderDestination();
     renderTargetDays();
     renderAffectedList();
     renderSummary();
@@ -339,24 +356,22 @@
   }
 
   /**
-   * The target day's own session, for the different-day "specify a time"
-   * slot grid only — mirrors add-patient.js's loadSession(). Not needed for
-   * the request itself: resolveTargetSession() (below) re-resolves it at
-   * submit time regardless, same as before this change.
+   * The target day's own session, for the different-day panel's
+   * session-hours summary line only. Not needed for a same-day pick, and not
+   * needed for the request itself: resolveTargetSession() (below) re-resolves
+   * it at submit time regardless.
    */
   function loadTargetSession() {
     targetSession = null;
     otherDaySelectedTime = null;
     postponeExactTime.value = '';
-    renderPostponeSlots();
     renderSummary();
 
-    if (!targetDate) return Promise.resolve();
+    if (!targetDate || isSameDay()) return Promise.resolve();
 
     return Api.sessionByDate(targetDate)
       .then((res) => {
         targetSession = res.data;
-        renderPostponeSlots();
         renderSummary();
       })
       .catch((error) => {
@@ -366,16 +381,6 @@
         }
         Ui.toastError(error);
       });
-  }
-
-  /** Mirrors add-patient.js's loadSettings(). */
-  function loadDuration() {
-    return Api.settings().then((res) => {
-      duration = res.data.standard_appointment_duration_minutes || 15;
-    }).catch(() => {
-      // A missing duration only affects the slot-grid shortcuts; the manual
-      // time input and the server's own placement are unaffected.
-    });
   }
 
   /* --------------------------------------------------------- submit */
@@ -396,16 +401,20 @@
       body.visit_id = run[0].id;
     }
 
-    if (differentDay) {
-      // target_session_id is added by the caller, once the target date has
-      // been resolved to a session id. Optional in both shapes here — the
-      // toggle being off means "let the target's own placement decide," so
-      // target_time is left out entirely rather than sent empty.
-      if (postponeTimeToggle.checked && otherDaySelectedTime) body.target_time = otherDaySelectedTime;
-    } else if (isGroup) {
-      body.shift_minutes = Number(shiftMinutes.value);
+    if (isSameDay()) {
+      if (isGroup) {
+        // Computed here, not entered directly — see computeShiftMinutes()'s
+        // docblock and this screen's header comment.
+        body.shift_minutes = computeShiftMinutes();
+      } else {
+        body.target_time = targetTime.value;
+      }
     } else {
-      body.target_time = targetTime.value;
+      // target_session_id is added by the caller, once the target date has
+      // been resolved to a session id. Optional here — the toggle being off
+      // means "let the target's own placement decide," so target_time is
+      // left out entirely rather than sent empty.
+      if (postponeTimeToggle.checked && otherDaySelectedTime) body.target_time = otherDaySelectedTime;
     }
 
     return body;
@@ -414,7 +423,7 @@
   /** Resolving the target by date materializes its session, which is correct
    *  here: we are about to book into it. */
   function resolveTargetSession() {
-    if (!differentDay) return Promise.resolve(null);
+    if (isSameDay()) return Promise.resolve(null);
     return Api.sessionByDate(targetDate).then((res) => res.data.id);
   }
 
@@ -425,7 +434,7 @@
         Ui.toast(res.message || ('تم تأجيل ' + count + (count === 1 ? ' موعد.' : ' مواعيد.')));
         // Every moved appointment has a new identity in the target; holding
         // the old ids would be wrong, so the screen reloads from the server.
-        window.location.href = '/staff/schedule?date=' + (differentDay ? targetDate : date);
+        window.location.href = '/staff/schedule?date=' + (isSameDay() ? date : targetDate);
       })
       .catch((error) => {
         if (error.status === 409 && error.code === 'POSTPONE_CONFIRMATION_REQUIRED') {
@@ -462,7 +471,7 @@
         const body = basePayload();
         // Its presence is what distinguishes a different-day move from a
         // same-day one (§7.7), so it is added only in that case.
-        if (differentDay) body.target_session_id = targetSessionId;
+        if (!isSameDay()) body.target_session_id = targetSessionId;
         body.confirm = false;
         return send(body, key);
       })
@@ -474,9 +483,6 @@
   });
 
   /* --------------------------------------------------------- wiring */
-
-  targetOtherDay.addEventListener('click', () => { differentDay = true; render(); });
-  targetSameDay.addEventListener('click', () => { differentDay = false; render(); });
 
   sourceDate.addEventListener('change', () => {
     if (!sourceDate.value) return;
@@ -497,7 +503,7 @@
     }
   });
 
-  [targetTime, shiftMinutes].forEach((input) => {
+  [targetTime, groupFirstTimeInput].forEach((input) => {
     input.addEventListener('input', () => {
       renderSummary();
     });
@@ -507,7 +513,6 @@
 
   postponeExactTime.addEventListener('change', () => {
     otherDaySelectedTime = postponeExactTime.value || null;
-    renderPostponeSlots();
     renderSummary();
   });
 
@@ -516,10 +521,11 @@
   }
 
   sourceDate.value = date;
-  targetExactDate.min = Api.shiftDate(date, 1);
+  // A destination may be the source day itself now, so the manual fallback's
+  // floor is the source day, not the day after it.
+  targetExactDate.min = date;
 
-  loadDuration()
-    .then(() => Api.templates())
+  Api.templates()
     .then((res) => {
       templates = (res.data && res.data.items) || [];
       return load();

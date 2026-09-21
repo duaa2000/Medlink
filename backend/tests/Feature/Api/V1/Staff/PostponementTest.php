@@ -74,6 +74,16 @@ class PostponementTest extends TestCase
         return [$staff, $source, $target];
     }
 
+    /** A session on a given date with an explicit capacity and consultation duration, for the vacated-slot-reuse and gap-insertion tests below where both figures matter. */
+    private function sessionOn(ClinicStaff $staff, string $date, int $maxPatients = 60, int $duration = 15): SessionVisit
+    {
+        return SessionVisit::factory()
+            ->forClinic($staff->clinic)
+            ->onDate($date)
+            ->withCapacity($maxPatients)
+            ->create(['consultation_duration_minutes' => $duration]);
+    }
+
     private function expectedTimeOf(Visit $visit): ?string
     {
         $resolver = new ExpectedTimeResolver(
@@ -816,5 +826,179 @@ class PostponementTest extends TestCase
         // The cancelled row itself is completely untouched.
         $this->assertSame('cancelled', $first->fresh()->status);
         $this->assertSame((int) $first->sort_key, (int) $first->fresh()->sort_key);
+    }
+
+    // ------------------------------------ different-day, no time (v7 §8.3)
+
+    /**
+     * The staff-web postpone screen's different-day toggle, off by default,
+     * omits target_time entirely — moveToAnotherDay() then calls
+     * BookingService::create() with requestedTime: null, exactly like an
+     * ordinary no-time booking (route (c), v7 §8.3). This confirms a single
+     * postponed appointment gets the same vacated-slot-reuse behaviour that
+     * tests/Feature/Booking/VacatedSlotReuseTest.php proves for an ordinary
+     * booking — postponement does not have its own placement mechanism.
+     */
+    public function test_a_different_day_single_move_with_no_time_reuses_a_vacated_slot(): void
+    {
+        $staff = $this->actingAsStaff();
+
+        $source = $this->sessionOn($staff, Carbon::today()->addDays(3)->toDateString());
+        $target = $this->sessionOn($staff, Carbon::today()->addDays(10)->toDateString(), 3, 15);
+
+        $visit = Visit::factory()->forSession($source)->create();
+
+        $booked = [];
+        foreach (range(1, 3) as $i) {
+            $booked[] = app(BookingService::class)->create(new BookingRequest(
+                sessionVisitId: (int) $target->id,
+                patient: Patient::factory()->create(),
+                attendeeName: "مريض {$i}",
+                bookedByStaff: $staff,
+            ));
+        }
+
+        // Vacate the middle position (sort_key 2000).
+        $vacated = $booked[1];
+        $vacated->update(['status' => 'cancelled', 'cancellation_reason' => 'test']);
+
+        $this->postJson("/api/v1/staff/sessions/{$source->id}/postpone", [
+            'mode' => 'single',
+            'visit_id' => $visit->id,
+            'target_session_id' => $target->id,
+            'confirm' => true,
+        ])->assertOk();
+
+        $created = Visit::query()
+            ->where('session_visit_id', $target->id)
+            ->where('status', 'booked')
+            ->whereNotIn('id', [$booked[0]->id, $booked[2]->id])
+            ->sole();
+
+        // Identical-key reuse — the same position the cancelled visit
+        // vacated, not a slot past the end of the map.
+        $this->assertSame((int) $vacated->sort_key, (int) $created->sort_key);
+
+        // A genuinely fresh number, never the vacated visit's own — that
+        // stays permanently reserved.
+        $this->assertNotSame((int) $vacated->queue_number, (int) $created->queue_number);
+
+        $vacated->refresh();
+        $this->assertSame('cancelled', $vacated->status);
+        $this->assertNotSame((int) $created->id, (int) $vacated->id);
+    }
+
+    /**
+     * The same mechanism, exercised through a group of two — each moved
+     * appointment independently finds its own vacated position via the
+     * ordinary per-visit loop in PostponementService::postpone(), which was
+     * unverified for this specific combination before this change. Two
+     * distinct gaps are vacated so a bug that let both group members land on
+     * the same slot (a collision the unique sort_key/session index would
+     * otherwise mask as a 500 rather than a placement defect) is caught.
+     */
+    public function test_a_different_day_group_move_with_no_time_reuses_a_vacated_slot_per_visit(): void
+    {
+        $staff = $this->actingAsStaff();
+
+        $source = $this->sessionOn($staff, Carbon::today()->addDays(3)->toDateString());
+        $target = $this->sessionOn($staff, Carbon::today()->addDays(10)->toDateString(), 6, 15);
+
+        $a = Visit::factory()->forSession($source)->create();
+        $b = Visit::factory()->forSession($source)->create();
+
+        $booked = [];
+        foreach (range(1, 4) as $i) {
+            $booked[] = app(BookingService::class)->create(new BookingRequest(
+                sessionVisitId: (int) $target->id,
+                patient: Patient::factory()->create(),
+                attendeeName: "مريض {$i}",
+                bookedByStaff: $staff,
+            ));
+        }
+
+        // Vacate positions 2 and 4 (sort_key 2000, 4000) — two separate gaps.
+        $booked[1]->update(['status' => 'cancelled', 'cancellation_reason' => 'test']);
+        $booked[3]->update(['status' => 'cancelled', 'cancellation_reason' => 'test']);
+
+        $this->postJson("/api/v1/staff/sessions/{$source->id}/postpone", [
+            'mode' => 'group',
+            'from_time' => substr((string) $source->start_time, 0, 5),
+            'target_session_id' => $target->id,
+            'confirm' => true,
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.affected_count', 2);
+
+        $this->assertSame('cancelled', $a->fresh()->status);
+        $this->assertSame('cancelled', $b->fresh()->status);
+
+        $newlyBooked = Visit::query()
+            ->where('session_visit_id', $target->id)
+            ->where('status', 'booked')
+            ->whereNotIn('id', [$booked[0]->id, $booked[2]->id])
+            ->get();
+
+        $this->assertCount(2, $newlyBooked);
+
+        $vacatedKeys = [(int) $booked[1]->sort_key, (int) $booked[3]->sort_key];
+        $usedKeys = $newlyBooked->pluck('sort_key')->map(fn ($key) => (int) $key)->sort()->values()->all();
+        sort($vacatedKeys);
+
+        // Both vacated positions were used, each by a different appointment
+        // — not the same one twice, and nothing appended past the map.
+        $this->assertSame($vacatedKeys, $usedKeys);
+
+        $reusedNumbers = $newlyBooked->pluck('queue_number')->all();
+        $this->assertNotContains((int) $booked[1]->queue_number, $reusedNumbers);
+        $this->assertNotContains((int) $booked[3]->queue_number, $reusedNumbers);
+    }
+
+    /**
+     * A different-day move with an explicit target_time (the toggle switched
+     * on) that happens to land on an already-claimed position must still
+     * gap-insert, capped at 3 per gap — the same routing every other
+     * placement uses (§8.3). Not a vacated position: the position is live.
+     */
+    public function test_a_different_day_directed_time_on_a_claimed_position_gap_inserts(): void
+    {
+        $staff = $this->actingAsStaff();
+
+        $source = $this->sessionOn($staff, Carbon::today()->addDays(3)->toDateString());
+        $target = $this->sessionOn($staff, Carbon::today()->addDays(10)->toDateString(), 60, 15);
+
+        $visit = Visit::factory()->forSession($source)->create();
+
+        $timezone = $staff->clinic->timezone ?: config('app.timezone');
+        $targetDateOnly = substr((string) $target->session_date, 0, 10);
+
+        foreach (['09:00', '09:15'] as $i => $time) {
+            app(BookingService::class)->create(new BookingRequest(
+                sessionVisitId: (int) $target->id,
+                patient: Patient::factory()->create(),
+                attendeeName: "مريض {$i}",
+                bookedByStaff: $staff,
+                requestedTime: CarbonImmutable::parse($targetDateOnly.' '.$time, $timezone),
+            ));
+        }
+
+        $claimed = Visit::query()->where('session_visit_id', $target->id)->where('sort_key', 1000)->firstOrFail();
+
+        $this->postJson("/api/v1/staff/sessions/{$source->id}/postpone", [
+            'mode' => 'single',
+            'visit_id' => $visit->id,
+            'target_session_id' => $target->id,
+            'target_time' => '09:00',
+            'confirm' => true,
+        ])->assertOk();
+
+        $inserted = Visit::query()
+            ->where('session_visit_id', $target->id)
+            ->orderByDesc('id')
+            ->first();
+
+        $this->assertNotSame((int) $claimed->sort_key, (int) $inserted->sort_key,
+            'A directed time on a claimed position must gap-insert, not reuse the key.');
+        $this->assertNull($inserted->queue_number, 'A gap insertion has no number at creation.');
     }
 }

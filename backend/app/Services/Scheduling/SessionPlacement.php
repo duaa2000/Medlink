@@ -41,6 +41,18 @@ final class SessionPlacement
      *                                           `$claimedKeys` when omitted, which
      *                                           reproduces the pre-v7 behaviour
      *                                           exactly.
+     * @param  int  $highestIssuedQueueNumber  The highest `queue_number` this
+     *                                          session has ever handed out, live
+     *                                          or vacated — never derived from
+     *                                          `claimedKeys`. A vacated-slot
+     *                                          reuse (v7 §8.3, proposed) or a
+     *                                          past-the-map append (§8.3.1)
+     *                                          hands out a number for a position
+     *                                          that is *not* itself a fresh
+     *                                          canonical key, so `claimedKeys`
+     *                                          alone cannot tell a second such
+     *                                          booking in the same session that
+     *                                          the number is already spoken for.
      */
     public function __construct(
         public readonly CarbonImmutable $plannedStart,
@@ -48,6 +60,7 @@ final class SessionPlacement
         public readonly array $map,
         public readonly array $claimedKeys = [],
         public readonly ?array $liveClaimedKeys = null,
+        public readonly int $highestIssuedQueueNumber = 0,
     ) {}
 
     public function positionCount(): int

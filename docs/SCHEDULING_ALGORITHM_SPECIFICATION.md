@@ -664,7 +664,7 @@ One rule, both cases: **a postponed patient always receives a new number.**
 
 A group of appointments may be selected **by time range** — for example, every appointment from 12:00 onward. The group may be postponed in one of two ways:
 
-**(a) Shifted later within the same session.** A single specified duration is applied as an offset to every appointment in the group. Relative order within the group is preserved, and no `queue_number` changes.
+**(a) Shifted later within the same session.** A single specified duration is applied as an offset to every appointment in the group. Relative order within the group is preserved. Per §11a.1, this is still a postponement of each appointment in the group: every one of them is cancelled in place and re-created at its shifted position, so every one of them receives a new `queue_number` — no other patient's number changes.
 
 **(b) Postponed to a different day.** The appointments are **cancelled in the original session** and **re-scheduled as new bookings in the target session**. As new bookings they are subject to that session's normal capacity, channel, and placement rules (§7.7, §8, §18) — a target session that cannot take them refuses them like any other booking.
 

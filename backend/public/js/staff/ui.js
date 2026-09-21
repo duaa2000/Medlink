@@ -151,6 +151,64 @@ window.MedLinkStaffUi = (function () {
     return wrap;
   }
 
+  /** The seven weekday keys schedule templates key on, Sunday first. */
+  const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
+  /** The weekly template governing a given YYYY-MM-DD, or null when closed. */
+  function templateForDate(templates, date) {
+    const weekday = WEEKDAYS[new Date(date + 'T00:00:00').getDay()];
+    return (templates || []).find((entry) => entry.day_of_week === weekday) || null;
+  }
+
+  /**
+   * A grid of day buttons starting at `options.fromDate` (offset 0), kept only
+   * where the weekly templates schedule a working day — a closed day earns no
+   * button at all rather than a disabled "مغلق" one. Shared by the add-patient
+   * and postpone screens so both pickers stay one implementation.
+   *
+   * `options`: `templates`, `fromDate` (YYYY-MM-DD, offset 0), `startOffset`
+   * (default 0), `endOffset` (default 6), `selected` (the chosen date, or
+   * null), `zeroLabel` (label for offset 0 instead of its weekday name, e.g.
+   * "اليوم" or "نفس اليوم" — omit to always show the weekday name),
+   * `emptyTitle`/`emptyBody` (empty-state copy), `onSelect(date)`.
+   */
+  function renderDayGrid(container, options) {
+    container.textContent = '';
+
+    const startOffset = options.startOffset || 0;
+    const endOffset = options.endOffset === undefined ? 6 : options.endOffset;
+
+    const days = [];
+    for (let offset = startOffset; offset <= endOffset; offset += 1) {
+      const date = Api.shiftDate(options.fromDate, offset);
+      if (templateForDate(options.templates, date)) days.push({ date, offset });
+    }
+
+    if (!days.length) {
+      container.appendChild(emptyState(
+        'event_busy',
+        options.emptyTitle || 'لا أيام دوام ضمن الأسبوع القادم',
+        options.emptyBody || 'استخدم «أو تاريخ آخر» لاختيار يوم لاحق.',
+      ));
+      return;
+    }
+
+    days.forEach(({ date, offset }) => {
+      const button = el('button', 'ml-day');
+      button.type = 'button';
+      button.setAttribute('aria-pressed', String(date === options.selected));
+
+      const weekdayName = new Date(date + 'T00:00:00').toLocaleDateString('ar-SY', { weekday: 'long' });
+      const label = offset === 0 && options.zeroLabel ? options.zeroLabel : weekdayName;
+      button.appendChild(el('strong', null, label));
+      button.appendChild(el('span', null,
+        new Date(date + 'T00:00:00').toLocaleDateString('ar-SY', { day: 'numeric', month: 'long' })));
+
+      button.addEventListener('click', () => options.onSelect(date));
+      container.appendChild(button);
+    });
+  }
+
   /**
    * A grid of time-slot buttons between a session's start_time/end_time,
    * stepped by the clinic's standard appointment duration — the shortcuts
@@ -444,6 +502,8 @@ window.MedLinkStaffUi = (function () {
     queueNumber,
     queueRow,
     emptyState,
+    templateForDate,
+    renderDayGrid,
     renderSlotGrid,
     skeletonRows,
     replaceChildren,

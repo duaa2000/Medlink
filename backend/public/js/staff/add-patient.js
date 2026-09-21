@@ -38,8 +38,6 @@
   const topbarDate = document.getElementById('mlTopbarDate');
   const topbarCount = document.getElementById('mlTopbarCount');
 
-  const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-
   const params = new URLSearchParams(window.location.search);
   const today = Api.clinicToday();
 
@@ -60,42 +58,22 @@
   /* --------------------------------------------------------- day picker */
 
   function templateFor(date) {
-    const weekday = WEEKDAYS[new Date(date + 'T00:00:00').getDay()];
-    return templates.find((entry) => entry.day_of_week === weekday) || null;
+    return Ui.templateForDate(templates, date);
   }
 
+  // The next seven calendar days, kept only where the weekly templates
+  // schedule a working day — a closed day earns no button at all rather
+  // than a disabled "مغلق" one. Reading templates rather than probing each
+  // date keeps this picker free of side effects — asking for a session by
+  // date materializes it (§7.1), and merely drawing a calendar must not.
+  // Shared with the postpone screen via Ui.renderDayGrid().
   function renderDays() {
-    dayGrid.textContent = '';
-
-    // The next seven calendar days, kept only where the weekly templates
-    // schedule a working day — a closed day earns no button at all rather
-    // than a disabled "مغلق" one. Reading templates rather than probing each
-    // date keeps this picker free of side effects — asking for a session by
-    // date materializes it (§7.1), and merely drawing a calendar must not.
-    const days = [];
-    for (let offset = 0; offset < 7; offset += 1) {
-      const date = Api.shiftDate(today, offset);
-      if (templateFor(date)) days.push({ date, offset });
-    }
-
-    if (!days.length) {
-      dayGrid.appendChild(Ui.emptyState('event_busy', 'لا أيام دوام ضمن الأسبوع القادم',
-        'استخدم «أو تاريخ آخر» لاختيار يوم لاحق.'));
-      return;
-    }
-
-    days.forEach(({ date, offset }) => {
-      const button = Ui.el('button', 'ml-day');
-      button.type = 'button';
-      button.setAttribute('aria-pressed', String(date === selectedDate));
-
-      const weekdayName = new Date(date + 'T00:00:00').toLocaleDateString('ar-SY', { weekday: 'long' });
-      button.appendChild(Ui.el('strong', null, offset === 0 ? 'اليوم' : weekdayName));
-      button.appendChild(Ui.el('span', null,
-        new Date(date + 'T00:00:00').toLocaleDateString('ar-SY', { day: 'numeric', month: 'long' })));
-
-      button.addEventListener('click', () => selectDate(date));
-      dayGrid.appendChild(button);
+    Ui.renderDayGrid(dayGrid, {
+      templates,
+      fromDate: today,
+      selected: selectedDate,
+      zeroLabel: 'اليوم',
+      onSelect: selectDate,
     });
   }
 

@@ -119,6 +119,13 @@ class PositionClaimService
      * §8.3 (proposed)'s vacated-position reuse (the position is *not* fresh —
      * its own number is permanently held by the visit that vacated it,
      * `v_sv_qn_uq` — only the freshly-computed number here is).
+     *
+     * **Must also outrank `highestIssuedQueueNumber`, not just `claimedKeys`.**
+     * A vacated-slot reuse claims an *existing* canonical key rather than
+     * minting a new one, so `claimedKeys` does not grow when it happens. Two
+     * such reuses computed back to back from `claimedKeys`/`positionCount()`
+     * alone would therefore both land on the same "next" number and collide
+     * on `v_sv_qn_uq` — the defect this field closes.
      */
     private function nextFreshQueueNumber(SessionPlacement $placement): int
     {
@@ -128,7 +135,7 @@ class PositionClaimService
             $highestClaimedPosition = max($highestClaimedPosition, intdiv($key, SessionPlacement::KEY_STEP));
         }
 
-        return max($placement->positionCount(), $highestClaimedPosition) + 1;
+        return max($placement->positionCount(), $highestClaimedPosition, $placement->highestIssuedQueueNumber) + 1;
     }
 
     /**

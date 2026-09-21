@@ -53,6 +53,16 @@ final class SessionPlacementBuilder
             ->map(static fn (Visit $visit): int => (int) $visit->sort_key)
             ->all();
 
+        // Every `queue_number` this session has ever handed out, live or
+        // vacated — not just the canonical positions in `claimedKeys`. A
+        // vacated-slot reuse or a past-the-map append hands out a number for
+        // a position that mints no new canonical key, so PositionClaimService
+        // ::nextFreshQueueNumber() cannot rely on claimedKeys alone to avoid
+        // reissuing it to a second such booking in the same session.
+        $highestIssuedQueueNumber = (int) Visit::query()
+            ->where('session_visit_id', $session->id)
+            ->max('queue_number');
+
         return new SessionPlacement(
             plannedStart: $this->schedule->plannedStartAt(
                 (string) $session->session_date,
@@ -63,6 +73,7 @@ final class SessionPlacementBuilder
             map: $this->map->forSession($session),
             claimedKeys: $claimedKeys,
             liveClaimedKeys: $liveClaimedKeys,
+            highestIssuedQueueNumber: $highestIssuedQueueNumber,
         );
     }
 }
