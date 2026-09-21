@@ -207,4 +207,68 @@ class ClinicStaffManagementTest extends TestCase
             ->assertSee('Context View Clinic')
             ->assertDontSee('Secret999!');
     }
+
+    public function test_reset_password_action_sets_a_new_hashed_password(): void
+    {
+        $user = User::factory()->create();
+        $doctor = Doctor::query()->create(['full_name' => 'Dr. Resettable', 'phone' => '+963900001201']);
+        $clinic = Clinic::query()->create([
+            'doctor_id' => $doctor->id,
+            'address_text' => 'Resettable Clinic',
+            'status' => 'active',
+        ]);
+        $staff = $clinic->clinicStaff()->create([
+            'doctor_id' => $doctor->id,
+            'full_name' => 'Resettable Staff',
+            'phone' => '+963912340098',
+            'role' => 'secretary',
+            'status' => 'active',
+            'password' => 'OldSecret111!',
+        ]);
+
+        Livewire::actingAs($user)
+            ->test(ViewClinicStaff::class, ['record' => $staff->getKey()])
+            ->assertActionExists('resetPassword')
+            ->callAction('resetPassword', data: [
+                'password' => 'NewSecret222!',
+                'password_confirmation' => 'NewSecret222!',
+            ])
+            ->assertHasNoActionErrors();
+
+        $staff->refresh();
+
+        $this->assertFalse(password_verify('OldSecret111!', $staff->password));
+        $this->assertTrue(password_verify('NewSecret222!', $staff->password));
+    }
+
+    public function test_reset_password_action_requires_matching_confirmation(): void
+    {
+        $user = User::factory()->create();
+        $doctor = Doctor::query()->create(['full_name' => 'Dr. Mismatch', 'phone' => '+963900001202']);
+        $clinic = Clinic::query()->create([
+            'doctor_id' => $doctor->id,
+            'address_text' => 'Mismatch Clinic',
+            'status' => 'active',
+        ]);
+        $staff = $clinic->clinicStaff()->create([
+            'doctor_id' => $doctor->id,
+            'full_name' => 'Mismatch Staff',
+            'phone' => '+963912340097',
+            'role' => 'secretary',
+            'status' => 'active',
+            'password' => 'OldSecret111!',
+        ]);
+
+        Livewire::actingAs($user)
+            ->test(ViewClinicStaff::class, ['record' => $staff->getKey()])
+            ->callAction('resetPassword', data: [
+                'password' => 'NewSecret222!',
+                'password_confirmation' => 'DoesNotMatch!',
+            ])
+            ->assertHasActionErrors(['password']);
+
+        $staff->refresh();
+
+        $this->assertTrue(password_verify('OldSecret111!', $staff->password));
+    }
 }

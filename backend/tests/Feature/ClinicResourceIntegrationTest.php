@@ -2,7 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Filament\Resources\ClinicResource;
 use App\Filament\Resources\ClinicResource\Pages\CreateClinic;
+use App\Filament\Resources\ClinicResource\Pages\EditClinic;
 use App\Filament\Resources\ClinicResource\Pages\ListClinics;
 use App\Filament\Resources\ClinicResource\Pages\ViewClinic;
 use App\Filament\Resources\DoctorResource\Pages\ViewDoctor;
@@ -165,5 +167,85 @@ class ClinicResourceIntegrationTest extends TestCase
             ->test(ViewClinic::class, ['record' => $clinic->getKey()])
             ->assertSee('Dr. Viewable')
             ->assertSee('Viewable Clinic');
+    }
+
+    public function test_clinic_view_page_exposes_an_edit_header_action_routing_to_the_edit_page(): void
+    {
+        $user = User::factory()->create();
+        $doctor = Doctor::query()->create(['full_name' => 'Dr. Editable', 'phone' => '+963900001104']);
+        $clinic = $doctor->clinics()->create([
+            'address_text' => 'Editable Clinic',
+            'timezone' => 'Asia/Damascus',
+            'status' => 'active',
+        ]);
+
+        Livewire::actingAs($user)
+            ->test(ViewClinic::class, ['record' => $clinic->getKey()])
+            ->assertActionExists('edit')
+            ->callAction('edit');
+
+        $this->assertSame(
+            ClinicResource::getUrl('edit', ['record' => $clinic]),
+            EditClinic::getUrl(['record' => $clinic]),
+        );
+
+        Livewire::actingAs($user)
+            ->test(EditClinic::class, ['record' => $clinic->getKey()])
+            ->assertFormSet(['address_text' => 'Editable Clinic']);
+    }
+
+    public function test_daily_booking_opening_clock_time_fields_render_and_persist_on_the_edit_form(): void
+    {
+        $user = User::factory()->create();
+        $doctor = Doctor::query()->create(['full_name' => 'Dr. Clockwise', 'phone' => '+963900001105']);
+        $clinic = $doctor->clinics()->create([
+            'address_text' => 'Clockwise Clinic',
+            'timezone' => 'Asia/Damascus',
+            'status' => 'active',
+        ]);
+
+        Livewire::actingAs($user)
+            ->test(EditClinic::class, ['record' => $clinic->getKey()])
+            ->assertFormFieldExists('daily_booking_opens_at')
+            ->assertFormFieldExists('daily_booking_opens_days_before')
+            ->fillForm([
+                'daily_booking_opens_at' => '08:00',
+                'daily_booking_opens_days_before' => 1,
+            ])
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        $clinic->refresh();
+        $this->assertSame('08:00:00', $clinic->daily_booking_opens_at);
+        $this->assertSame(1, (int) $clinic->daily_booking_opens_days_before);
+    }
+
+    public function test_daily_booking_opening_clock_time_fields_reject_invalid_input(): void
+    {
+        $user = User::factory()->create();
+        $doctor = Doctor::query()->create(['full_name' => 'Dr. Invalid', 'phone' => '+963900001106']);
+        $clinic = $doctor->clinics()->create([
+            'address_text' => 'Invalid Window Clinic',
+            'timezone' => 'Asia/Damascus',
+            'status' => 'active',
+        ]);
+
+        Livewire::actingAs($user)
+            ->test(EditClinic::class, ['record' => $clinic->getKey()])
+            ->fillForm([
+                'daily_booking_opens_at' => 'not-a-time',
+                'daily_booking_opens_days_before' => 1,
+            ])
+            ->call('save')
+            ->assertHasFormErrors(['daily_booking_opens_at']);
+
+        Livewire::actingAs($user)
+            ->test(EditClinic::class, ['record' => $clinic->getKey()])
+            ->fillForm([
+                'daily_booking_opens_at' => null,
+                'daily_booking_opens_days_before' => 2,
+            ])
+            ->call('save')
+            ->assertHasFormErrors(['daily_booking_opens_days_before']);
     }
 }

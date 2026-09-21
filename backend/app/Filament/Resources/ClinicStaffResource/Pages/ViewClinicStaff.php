@@ -13,4 +13,11 @@ class ViewClinicStaff extends ViewRecord
     {
         return 'Clinic Staff Details';
     }
+
+    protected function getHeaderActions(): array
+    {
+        return [
+            ClinicStaffResource::resetPasswordAction(),
+        ];
+    }
 }
