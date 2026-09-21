@@ -39,6 +39,17 @@ class PositionClaimServiceTest extends TestCase
         return new SessionPlacement($this->plannedStart, 15, $map, $claimedKeys);
     }
 
+    /**
+     * @param  list<int>  $claimedKeys  every key ever issued, live or vacated
+     * @param  list<int>  $liveClaimedKeys  keys still held by a live visit
+     */
+    private function placementWithVacancy(array $claimedKeys, array $liveClaimedKeys, int $capacity = 12): SessionPlacement
+    {
+        $map = (new PlacementMapBuilder(new DistributionCalculator))->build($capacity, 3);
+
+        return new SessionPlacement($this->plannedStart, 15, $map, $claimedKeys, $liveClaimedKeys);
+    }
+
     private function at(string $time): CarbonImmutable
     {
         return CarbonImmutable::parse("2026-08-25 {$time}:00");
@@ -442,5 +453,88 @@ class PositionClaimServiceTest extends TestCase
 
         $this->assertFalse($result->isPlaced());
         $this->assertSame(PlacementRefusal::NoForwardPositionAvailable, $result->refusal);
+    }
+
+    // ------------------------------ diagnostic: Anomaly 1 (vacated mid-queue position)
+
+    /**
+     * Diagnostic reproduction for the reported anomaly: positions 1-9 and 11
+     * are live, position 10 was cancelled while its nominal time (11:15) is
+     * still ahead of "now" (10:00). A genuine no-time-specified booking
+     * (route (c)) is made at that moment.
+     *
+     * Per the v7 §8.3 (proposed) vacated-position-reuse rule,
+     * `isPositionAvailableForForwardSearch()` treats position 10 as available
+     * because it is only in `claimedKeys`, not `liveClaimedKeys`, and the
+     * `nominalTimeFor(10)->lessThan($now)` guard does not skip it because
+     * 11:15 is not before 10:00. The forward loop therefore reaches position
+     * 10 and reuses its key with a freshly-issued queue number.
+     */
+    public function test_a_vacated_position_whose_nominal_time_is_still_future_is_reused(): void
+    {
+        $liveKeys = [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000, 11000];
+        $allKeys = [...$liveKeys, 10000];
+
+        $result = $this->service->claim(
+            $this->placementWithVacancy($allKeys, $liveKeys),
+            $this->at('10:00'),
+        );
+
+        $this->assertTrue($result->isPlaced());
+        $this->assertSame(PlacementRoute::ForwardSlotClaim, $result->route);
+        $this->assertSame(10, $result->position, 'The vacated position should be reused, not position 32/12/append.');
+        $this->assertSame(10000, $result->sortKey);
+        $this->assertNotSame(10, $result->queueNumber, 'Position 10 own number stays reserved by the cancelled visit.');
+    }
+
+    /**
+     * Counterpart: the vacated position's nominal time (09:30, position 3)
+     * has already passed relative to "now" (10:00). The
+     * `nominalTimeFor($position)->lessThan($now)` guard in
+     * `claimFirstForwardPosition()` skips it — same as it would skip any
+     * ordinary unclaimed-but-elapsed position — so it is NOT reused; the
+     * search continues to the next position whose nominal time has not
+     * elapsed and which is not already live-claimed.
+     */
+    public function test_a_vacated_position_whose_nominal_time_has_passed_is_not_reused(): void
+    {
+        $liveKeys = [1000, 2000, 4000, 5000, 6000, 7000, 8000, 9000, 10000, 11000];
+        $allKeys = [...$liveKeys, 3000];
+
+        $result = $this->service->claim(
+            $this->placementWithVacancy($allKeys, $liveKeys),
+            $this->at('10:00'),
+        );
+
+        $this->assertTrue($result->isPlaced());
+        $this->assertNotSame(3, $result->position, 'Position 3 (09:30) has already elapsed by 10:00 and must not be reused.');
+        $this->assertSame(12, $result->position, 'Every other position 1-11 is live-claimed, so the map is exhausted forward.');
+    }
+
+    // ------------------------------ diagnostic: Anomaly 2 (postponement to a specific time)
+
+    /**
+     * Diagnostic reproduction for the reported anomaly: postponing to a clock
+     * time that is not aligned to the session's consultation-duration grid
+     * (duration 15 min; target 09:22, 7 minutes past the 09:15 boundary).
+     *
+     * `SessionPlacement::positionAt()` buckets by
+     * `intdiv(elapsedMinutes, durationMinutes) + 1`, a floor division, so
+     * 09:22 resolves to position 2 (nominal 09:15) — the literal 09:22 is
+     * never preserved as the resulting Expected Time. This matches Spec
+     * §8.4 step 1's own wording for route (b): "the specific unclaimed slot
+     * that time maps to", not the literal time — see
+     * docs/SCHEDULING_ALGORITHM_SPECIFICATION.md line ~527. Postponement's
+     * `target_time` is confirmed (§8.5 note, same file, "routed through the
+     * identical mechanism") to go through this same bucketing, not a
+     * separate literal-time path.
+     */
+    public function test_a_requested_time_lands_on_its_grid_bucket_not_the_literal_clock_value(): void
+    {
+        $result = $this->service->claim($this->placement(), $this->at('08:00'), $this->at('09:22'));
+
+        $this->assertSame(PlacementRoute::DirectedSlotClaim, $result->route);
+        $this->assertSame(2, $result->position, '09:22 floors into position 2, whose nominal time is 09:15, not 09:22.');
+        $this->assertSame(2000, $result->sortKey);
     }
 }
