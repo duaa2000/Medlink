@@ -1,6 +1,6 @@
 # MedLink — Scheduling Algorithm Specification
 
-**Status:** Approved rules, documentation pass. **No UNRESOLVED item remains (§20.4).** **Version:** v6.4 — 2026-09-16
+**Status:** Approved rules through v6.5 and v7.1, documentation pass. **No UNRESOLVED item remains (§20.4).** **Version:** v6.5 — 2026-09-16, plus **v7.1 — 2026-09-20, approved and implemented** (session-completion timing, §15), with a **v7 redline still pending approval** (§22) for its three other, unrelated amendments. *(v7 note: the header previously read "v6.4" although §22's own top row was already v6.5 — corrected here as a non-behavioral fix; see the v7 change-log entry.)*
 **Approved algorithm:** Deterministic Stable Weighted Distribution with Booking-Time Numbering and Gap-Based Online Insertion
 
 This is the specification whose absence previously blocked all queue, distribution, and Expected-Time work under Booking Policy §20 and `CLAUDE.md` §7. Those blocks are lifted for every rule stated here as approved.
@@ -68,7 +68,7 @@ These hold without exception. Any implementation that violates one is wrong rega
 1. **One unified queue per session.** No separate Advance and Daily queues.
 2. **`booking_channel` never determines order.** It is classification and reporting only.
 3. **Booking origin and booking channel are independent.** Neither may be inferred from the other.
-4. **The planned session end is not a deadline.** A session runs until its appointments are done. Nothing auto-completes it, and no warning is required for passing the planned end.
+4. **The planned session end is not a deadline — for running long.** A session with outstanding work runs until its appointments are done, however far past the planned end that takes, and no warning is required for passing it. *(Amended 2026-09-20 — early completion now additionally requires the planned end to have passed; see §15.)*
 5. **`queue_number` is assigned at booking creation** wherever a numbered position can be claimed, and is **stable once assigned**. No later booking, insertion, cancellation, delay, or override may renumber it or anyone ahead of it. *(Amended in v5 — supersedes "assigned at the queue run.")*
 6. **Expected Time is derived, never authoritative.** It is not a source of truth for ordering, and neither is `appointment_time`.
 7. **Expected Time never moves earlier.** It may stay the same or move later. Nothing pulls an appointment forward.
@@ -144,6 +144,10 @@ The server is the sole authority for classification, capacity, ordering, and Exp
 **Schema implication — resolved in v5.** The original unique constraint `v_sv_cp_uq` on `visits` — `unique(session_visit_id, clinic_patient_id, is_active)` — independently prevented a single `clinic_patient_id` from holding two active visits in the same session, regardless of attendee name, and so blocked this section's intended behavior at the database level. v4 recorded that as a known, named gap and deferred the fix.
 
 **The fix is now specified.** The constraint is re-scoped to `(session_visit_id, clinic_patient_id, attendee_name_normalized, is_active)` as `v_sv_cp_an_uq`, backed by a persisted `visits.attendee_name_normalized` column carrying the normalized form defined above. Because MySQL permits multiple `NULL`s in a unique index — which would defeat the constraint entirely for self-bookings — **the application must always populate `attendee_name_normalized`**, substituting the account's own normalized registered name when `attendee_name` is `NULL`. `NULL` is never a wildcard and is never left in the column. See §20 for the migration.
+
+*(Note added 2026-09-12, v6.2: `v_sv_cp_an_uq` is actually scoped to `is_live`, not `is_active` — a generated column added by that revision's own migration so a cancelled row stops blocking re-booking the same attendee. This note is added retroactively here for consistency with the rest of this section's cross-references.)*
+
+> **Amendment 2026-09-20, Proposed v7 — pending approval — named side effect of widening `is_live` (§8.3, §20.1 R10).** `is_live` is shared between this constraint and the newly re-scoped `v_sv_sk_uq`. Widening its definition to also exclude `no_show` (currently it excludes only `cancelled`) means a `no_show` visit's attendee name **also** becomes available for a fresh booking by the same account in the same session — not only a cancelled visit's, as today. This is a deliberate, named consequence of R10, consistent with §11's framing that a no-show patient is not coming back, and is called out here explicitly so it is confirmed by the product owner rather than discovered later in QA.
 
 ---
 
@@ -460,6 +464,25 @@ An insertion between two neighbours takes an unused integer strictly between the
 
 **"Available slot," defined.** A slot is available if it is a position in the placement map (§6.3.2) — whether labelled Advance or Daily — that no active booking has yet claimed. This includes an Advance-labelled position nobody filled with an Advance booking: consistent with §6.1, unused Advance allocation flows to Daily use, so a Daily claim may take an unfilled Advance-labelled slot exactly as it would take a Daily-labelled one.
 
+> **Amendment 2026-09-20, Proposed v7 — pending approval. "Available" widened to include a vacated slot, for route (c) only.** Previously a position occupied by a `cancelled`, `no_show`, or same-day-postponed-away visit was **not** available — its internal key stayed "historically attached to that cancelled record" (§11) and only a fresh gap insertion (§8.5) or an unrelated unclaimed slot elsewhere could fill the operational gap it left. This is withdrawn **for route (c) only** — a no-time-specified booking, whether patient self-service or a staff addition with no time given. For route (c)'s forward search alone, a position also counts as available when:
+>
+> - it is an unclaimed placement-map position (unchanged), **or**
+> - it is a placement-map position within the **current session** whose only occupying visit is now `cancelled`, `no_show`, or was the source row of a same-day postponement (cancelled in place per §11a.1) — i.e. its occupying visit's `sort_key` is still set but the visit is no longer live.
+>
+> The forward, earliest-first search (route c, above) treats both kinds of candidate positions identically, in chronological order — there is no priority order between "never claimed" and "vacated"; whichever is earliest wins.
+>
+> **Route (a) gap insertion and route (b) staff-directed-time claims are unaffected.** A gap insertion still never reuses a vacated key (§11 is otherwise unchanged), and a staff-directed time that names a specific vacated slot is still handled as today (a gap insertion or a slot-claim per the existing routing decision) — this amendment only widens what route (c)'s *forward search* is permitted to consider.
+>
+> **The new booking claims the identical `sort_key`.** This is possible because `v_sv_sk_uq` (the unique index guarding `sort_key`) is re-scoped from `(session_visit_id, sort_key, is_active)` to `(session_visit_id, sort_key, is_live)` — see §20.1 R10 and §20.3 G5. The vacated visit's own row is left **completely untouched**: its own `sort_key`, `queue_number`, and status stay exactly as they are. "History is not reclaimed" continues to mean exactly what §11 already says — only the *position*, not the historical row, becomes claimable again.
+>
+> **Numbering — corrected during implementation.** The new booking does **not** take `queue_number = position`, even though it is an ordinary slot claim in every other respect. The vacated visit's own `queue_number` — equal to that same position number — remains permanently reserved (`v_sv_qn_uq`, still scoped to `is_active`, §20.3 G5), so the position's "natural" number is already taken and cannot be issued a second time. The new booking instead receives a **genuinely fresh number**, computed the same way §8.3.1's append-past-the-map already computes one: one past the highest canonical position ever claimed in the session (live or vacated), or one past the map's own size, whichever is larger. Its internal key and Expected Time are still the reused position's own (§12.1/§12.1a) — only the patient-facing number differs from the position number, which is new for this one case and stated here explicitly so it is not mistaken for the ordinary rule.
+>
+> **Expected Time** is computed the normal way for the position it claims (§12.1/§12.1a, or its v7 §12.2a successor). Nothing about §8.4 or §12 changes for this booking beyond widening which positions its forward search may consider and the numbering correction above.
+>
+> **This does not relax capacity or channel gating.** §7.7 and §18 are evaluated exactly as for any other route (c) booking — a Daily booking still may not claim a vacated Advance-labelled or Daily-labelled slot before the Daily window opens (invariant 16), and capacity is still checked under the session lock. This amendment only widens *where* the forward search is allowed to look; it never changes *whether* the resulting booking is permitted.
+>
+> **Worked example.** A 5-position session, all claimed: `#1 #2 #3 #4 #5`. Appointment `#3` is cancelled. A new patient books with no time specified. Under the pre-v7 rule, the forward search would find no unclaimed in-map position and (for staff) append past position 5, or (for a patient) be refused if the map is otherwise exhausted. Under this amendment, position 3 — the earliest vacated-or-unclaimed position — is available, and the new booking claims it directly: it receives a fresh `queue_number`, its Expected Time is position 3's ordinary Expected Time (subject to §12), and appointment `#3`'s own cancelled row, `sort_key`, and (now-superseded) `queue_number` are untouched.
+
 **Availability is not permission.** A position being unclaimed says only that it is *free*; it never says the requester may take it. Whether this booking may be created at all is decided earlier, at §4 step 3 (channel, §7.7) and step 4 (capacity, §18). In particular, a Daily-labelled position sitting unclaimed before the Daily window opens is **not** bookable by a patient and must not be presented as such (invariant 16).
 
 **Routing decision, evaluated in this order:**
@@ -501,12 +524,38 @@ This is the shared mechanism behind every ordinary booking: any patient booking,
 
 1. **Which slot:**
    - Patient booking, or staff route (c) — no time given: the **first unclaimed slot at-or-after the current moment** carrying a label the booking's channel may take, searching forward only. An unclaimed slot whose nominal time has already passed is skipped — no patient is ever given an Expected Time in the past.
-   - Staff route (b) — a time was given: the specific unclaimed slot that time maps to. **Corollary, amended 2026-09-16 (v6.4):** if that specific slot's nominal time has already passed by the time the request is made, the request is **refused outright** (`REQUESTED_TIME_IN_PAST`) rather than silently substituted with route (c)'s forward search, as this corollary read before v6.4. The caller named a specific clock time; confirming a different one without their knowledge is exactly what §11a.4 already forbids for postponement, and there is no principled reason booking should differ. A caller who wants "whenever" already has that option — omit the time and let route (c) run.
+   - Staff route (b) — a time was given: the specific unclaimed slot that time maps to. **Corollary, amended 2026-09-16 (v6.4), further amended below (v7, pending approval):** if that specific slot's nominal time has already passed by the time the request is made, the request is **refused outright** (`REQUESTED_TIME_IN_PAST`) rather than silently substituted with route (c)'s forward search, as this corollary read before v6.4. The caller named a specific clock time; confirming a different one without their knowledge is exactly what §11a.4 already forbids for postponement, and there is no principled reason booking should differ. A caller who wants "whenever" already has that option — omit the time and let route (c) run.
+>
+> **Amendment 2026-09-20, Proposed v7 — pending approval — schedule drift is not the same situation as a genuinely elapsed time, and gets a different answer.** The v6.4 rule above conflates two distinct cases under one hard refusal, and — confirmed against the current implementation during this drafting pass — the code does not even consistently apply it: `PositionClaimService::claimAtRequestedTime()` only refuses when the **literal requested clock value itself** is already before `now`; when the requested time is still `>= now` but the position it *maps to* (via §8.4's bucketing) carries a canonical nominal time already in the past — which happens whenever accumulated schedule drift has moved the real, adjusted slot later than the literal clock value the caller typed — the code today silently falls through to route (c)'s forward search instead of refusing, handing the caller a different position than the one they asked for without telling them. This is exactly the outcome the v6.4 text says must never happen, and it is a live bug in the current implementation, not merely a gap this amendment introduces. See §8.4a below for the corrected rule, which resolves both the specification gap and this implementation defect in one mechanism.
 2. That slot's internal ordering key is assigned to the new booking.
 3. No existing entry — Advance or Daily — is modified.
 4. **The booking receives its `queue_number` immediately** (§5), since a slot claim by definition takes a numbered position that nobody holds. *(Changed in v5: v1–v4 left a slot claim unassigned until call time, because numbering was batched at the queue run. It no longer is.)*
 
 This never arbitrarily reorders existing appointments, never renumbers anyone, and never replaces an already-assigned `queue_number` — it simply fills a position the map always allowed for exactly this purpose. Its capacity constraint is the applicable capacity in §18 and §6.1 — never the insertion cap, which does not apply here.
+
+### 8.4a Schedule-drift proposal — Proposed v7, pending approval
+
+*(New in v7 — proposed. Resolves the case the v6.4 amendment to §8.4/§8.5 conflated, and the implementation defect noted there.)*
+
+**Two situations, distinguished precisely — not by "is the typed time before now":**
+
+| Case | Test | Outcome |
+|---|---|---|
+| **1 — Schedule drift.** The named position exists; accumulated delay has simply moved its real, adjusted start later than the literal clock value the caller typed. | The requested time is **`>= now`**, but the position it maps to (§8.4's bucketing, or the neighbour pair for a gap insertion, §8.5) has an **effective** (delay-adjusted — §12, including any approved cascading model) start time that is already `< now`, or is already claimed such that honouring the literal time would require an unrequested gap insertion. | **Propose, then require explicit confirmation** — see below. Never created on the strength of the first request. |
+| **2 — Genuinely in the past.** The caller named a time that has already elapsed relative to real wall-clock time, independent of any drift. | The **literal requested clock time itself** is `< now`. | **Hard refusal, unchanged from v6.4** — `REQUESTED_TIME_IN_PAST` for a manual booking, `POSTPONE_TIME_IN_PAST` for a same-day postponement. Not proposed, not silently substituted. |
+
+The boundary is deliberately **not** "was the typed time before now" — a schedule-drift case (case 1) can itself involve a typed time that, taken literally, already looks late by the time the server responds; what distinguishes it from case 2 is that a real, not-yet-passed position exists nearby that the system can name as an alternative, rather than nothing being nameable at all.
+
+**Case 1 mechanism — propose, then explicit confirm, mirroring §18.4 and §11a.4's existing shape:**
+
+1. The server computes the nearest actually-available adjusted position or slot to the one the caller named, applying whatever delay model is currently approved (§12).
+2. The server returns this as a `proposed_alternative` (the adjusted clock time and the position/route it would use) and creates **nothing**.
+3. The booking or postponement is created only on a **second, explicit-confirmation request** naming that proposed alternative. An unconfirmed first request changes nothing, exactly as §18.4's over-capacity warning and §11a.4's postponement confirmation already work.
+4. On confirmation, the position is **recomputed under the session lock** at confirmation time, not trusted from the first request's view — identical in spirit to §18.4's "recomputed under lock" rule. If drift has moved further in the interim, the server may need to propose again rather than silently honour a now-stale alternative.
+
+**This governs both §8.4 route (b) and §8.5 gap insertion identically** — a staff-directed booking time and a same-day postponement's `target_time`/`shift_minutes`-derived time (routed through the identical mechanism per §8.5's existing note) receive the same case-1/case-2 treatment.
+
+**No new data-model concept.** No per-visit consultation-duration override is introduced by this section — `consultation_duration_minutes` remains the single session-level snapshot of §12.1/§20.1 R8. §8.5 step 4's existing automatic later-shifting of neighbours when an inserted appointment would otherwise land past a published Expected Time is **unaffected and requires no change** — it already honours an exact staff-typed time between two claimed neighbours by shifting the later one, which is a different mechanism from the drift-proposal above and needs no spec amendment, only regression-test coverage (§21.2).
 
 ### 8.5 Gap insertion (route a), and its cap
 
@@ -525,6 +574,8 @@ A clinic employee inserting a patient at a time that falls **between two appoint
 **On a 4th gap-insertion request between the same two neighbours:** the request is **rejected with a clear error** stating the gap is full. The employee must choose a different position — a different neighbour pair, or an available slot elsewhere (route b/c). The addition is not silently placed elsewhere and not force-allowed with a warning; it fails outright, distinctly from the over-capacity warning behavior in §9 and §18, which is a different situation (total capacity, not gap density) with a different rule.
 
 **Amendment 2026-09-16, v6.4 — an intended time that has already elapsed is refused, not silently inserted.** This section never previously compared the two neighbours' Expected Times to the current moment: an employee naming a time that fell between two already-elapsed neighbours (routine, once a session is well underway) still produced a gap insertion, whose Expected Time — derived from rank alone, per §12.1a, since a gap insertion owns no slot — could itself already be in the past. The rule is now the same one §8.4's route (b) corollary states above: an explicit intended time already elapsed by the time the request is made is **refused outright** (`REQUESTED_TIME_IN_PAST` for a manual booking, `POSTPONE_TIME_IN_PAST` for a same-day postponement's `target_time` or `shift_minutes`-derived time — `PostponementService` routes through this identical mechanism), never silently redirected or silently squeezed in regardless. The employee must name a time that has not yet elapsed, or omit the time and let §8.4's forward search decide.
+
+> **Amendment 2026-09-20, Proposed v7 — pending approval.** As with §8.4's route (b) corollary, this refusal is now split into the two cases §8.4a defines: a literal requested time already before `now` (case 2) is still refused outright exactly as above; an intended time that is not itself in the past but whose bracketing neighbours have drifted later than it (case 1, schedule drift) instead receives §8.4a's propose-then-confirm treatment, applying to a gap insertion's neighbour pair exactly as it applies to §8.4's slot.
 
 ---
 
@@ -566,8 +617,8 @@ Staff have exactly two actions for a late patient:
 | Event | Effect |
 |---|---|
 | **Cancellation before the appointment day** | Capacity is freed and becomes bookable again within the Advance scope. |
-| **Cancellation on the appointment day** | Advance capacity is **not** reopened. An operational gap is created, which staff may fill with a present patient per §8.3 routing. **The cancelled visit's own internal key is not reclaimed** — it remains historically attached to that cancelled record (§10 of the invariants), so it is not an "available slot" in the §8.3 sense. Filling the gap routes on the replacement's own merits: a gap insertion (§8.5, capped) if the desired time falls between two still-active claimed neighbours, or a slot claim (§8.4, uncapped) if it happens to match a genuinely unclaimed pattern position elsewhere. |
-| **No-show** | Recorded as such. The patient keeps their number. |
+| **Cancellation on the appointment day** | Advance capacity is **not** reopened. An operational gap is created, which staff may fill with a present patient per §8.3 routing. **The cancelled visit's own internal key is not reclaimed** — it remains historically attached to that cancelled record (§10 of the invariants). The vacated *position* is not an "available slot" for gap insertion (§8.5) or staff-directed-time claims (§8.4 route b) — filling the gap by one of those routes still proceeds on the replacement's own merits, exactly as before. **Proposed v7 — pending approval:** for route (c) alone (no time specified), the vacated position *is* now an available slot per §8.3's amended definition, and a forward-searching booking may claim it directly, at the identical `sort_key` — see §8.3. |
+| **No-show** | Recorded as such. The patient keeps their number. **Proposed v7 — pending approval:** a no-show's position is likewise treated as available for route (c) only, per §8.3's amended definition — same mechanism as a same-day cancellation, above. |
 
 **In every case:**
 - The cancelled or no-show patient **keeps their `queue_number`**; the sequence simply contains a gap. Cancellation is a status change, not a deletion.
@@ -703,7 +754,56 @@ slip          = actual_end − assumed_end        (only when positive)
 
 The comparison is driven by the **actual completion times of previous consultations**. This is the primary delay-detection mechanism, and it is the only mechanism needed for the ordinary case.
 
+> **Proposed v7 — pending approval. §12.2–§12.4 superseded by a per-appointment cascading model.** The flat-`Δ` mechanism these three sections describe (§12.2's slip measurement feeding one session-wide scalar, applied uniformly to every remaining appointment) is replaced by the recurrence in the new §12.2a below. §12.2's own definitions of `assumed_end`/`actual_end`/`slip` are **retained** — they remain the vocabulary the recurrence uses — but the outcome of a slip is no longer "add to the one shared `Δ`"; it is "this specific appointment's own effective finish time, which the next rank's `start()` takes a `max()` against." Read §12.2a immediately after this section; §12.3 and §12.4 as originally written describe the superseded model and are retained below only so a reader holding a pre-v7 copy can see what changed and why (per this document's own convention of tombstoning removed mechanisms rather than deleting them silently, e.g. §7.3, §7.5).
+
+### 12.2a The cascading recurrence — Proposed v7, pending approval
+
+*(New in v7 — proposed. Replaces the flat-`Δ` propagation of §12.3–§12.4 with a recurrence local to each appointment's rank, so that only the actual chain of affected appointments shifts, by exactly the overrun amount, and a later appointment with enough natural slack absorbs the delay and stops the cascade — without any special-cased "does this one need to move" branch.)*
+
+For appointment at rank `r` (1-indexed, the existing rank basis of §12.1a):
+
+```
+finish(r) = start(r) + D
+start(r)  = max( nominal_slot_time(r),      // §12.1 — the position's own promised clock time; absent (no term) for a keyless rank — §12.1a
+                  effective_finish(r − 1) )  // the cascading term, new in v7
+```
+
+**Corrected during implementation: no explicit "previously published" term is needed, and none is added.** An earlier draft of this section carried a third term, `previously_published_expected_time(r)`, to state the never-earlier rule (§12.6) explicitly inside the formula. It is withdrawn as redundant, for exactly the reason §12.4 already gives for the pre-v7 flat model: every term below is structurally non-decreasing for a fixed booking — `nominal_slot_time(r)` cannot decrease (a position never moves, `D` and the flat pause/resume/pre-start delay are frozen or monotonic), and `effective_finish(r − 1)` cannot decrease either (`ended_at` is fixed once written, the live `now` term only grows, and `finish(r − 1)` cannot decrease by the same argument one rank earlier). A `max()` of non-decreasing terms is itself non-decreasing, by induction over every rank in turn — so no stored "last shown" value is needed, consistent with §20.2 F5.
+
+`effective_finish(r − 1)`, evaluated in priority order:
+
+1. **`visits.ended_at`** for appointment `r − 1`, if it has actually completed. This is real, authoritative data already stored per-visit — no new column is required.
+2. **The live value, if appointment `r − 1` is the current `in_progress` visit** (the "at most one current patient" invariant, `docs/OPERATIONAL_MODEL_EXAMINE_NOW.md` §3) **and `now` already exceeds its own `finish(r − 1)`:** the term is `now`, reported to the exact minute, with no flooring. *(Confirmable default, not a silent decision: §12.3a's 5-minute floor is a pre-start-specific, patient-facing rounding choice, not a general rule for every delay signal — this recurrence defaults to exact-minute reporting for a live in-progress overrun. If the product owner wants the same 5-minute floor applied here for UI consistency, that is a one-line change to this rule, but it should be a deliberate choice, not inherited by assumption.)* This term is derived on read, nothing is written, and it is monotonically non-decreasing because it is driven only by the passage of real time — structurally identical in spirit to §12.3a's pre-start mechanism, applied to a running consultation instead of an unstarted session.
+3. **Otherwise, `finish(r − 1)` computed recursively** by this same formula — appointment `r − 1` has not started yet, so its own finish is itself a projection.
+
+**Why this satisfies the request exactly.** Because `start(r)` takes a `max()` against `nominal_slot_time(r)`, an appointment with a wide natural gap ahead of it (an unclaimed intervening position, or simply generous natural spacing) absorbs lateness automatically and silently stops the cascade — this falls out of the recurrence, not from an explicit branch. A large enough delay still reaches past several naturally-slack positions exactly as far as the arithmetic carries it, without any special-cased "how far does this reach" logic.
+
+**Composition with §12.1a — refined during implementation.** §12.1a's `slot_time(p)` term is retained verbatim as this recurrence's `nominal_slot_time(r)` term. Its `rank_time(r)` term, however, is **not** reproduced by a distinct formula or by treating case 3 above as special — it is reproduced by applying `finish(r) = start(r) + D` **uniformly to every rank, whether or not anyone is actually running late**. A rank with no `nominal_slot_time` of its own (a gap insertion or an appended key, §12.1a's "no slot basis" case) has `start(r)` equal to pure `effective_finish(r − 1)`, and it still consumes one full `D` passing through the chain to the next rank — purely arithmetically, with nobody late at all — exactly as §12.1a's old `rank_time` term did. Running this one recurrence for every rank already produces §12.1a's reconciliation as the special case where nothing is late; §12.1a's own formula is superseded by this section rather than kept as a second, parallel mechanism.
+
+**Worked example — the approved reference case.** `D = 15` minutes.
+
+| Event | Result |
+|---|---|
+| A consultation nominally `10:00–10:15` actually finishes at `10:25` (10 minutes of slip). | `effective_finish` for that rank is `10:25`. |
+| Next claimed appointment's own nominal slot is `10:15`. | Cascades to `10:25`: `max(10:15, 10:25) = 10:25`. |
+| *Alternatively*, the next claimed appointment's own nominal slot was already `10:30` (an unclaimed position sat between them). | **Does not move**: `max(10:30, 10:25) = 10:30`, and nothing after it moves either — the cascade is fully absorbed here. |
+| The shifted `10:25` appointment then finishes on time at `10:40`, and the following claimed appointment's nominal slot is `11:00`. | **Does not move**: `max(11:00, 10:40) = 11:00` — the cascade was already fully absorbed at the previous step. |
+
+**Emergency and interruption — reconciled explicitly, not defaulted silently:**
+
+- **§14.1 (emergency outside the primary queue).** The emergency's consumed time is modeled as extending `effective_finish` of whichever rank `k` immediately precedes the next normal rank — i.e., an anonymous, zero-rank interstitial episode inserted between rank `k` and `k+1` that simply pushes rank `k`'s `effective_finish` later by the emergency's duration. This composes correctly because `effective_finish` is already "whatever real time the room actually became free," independent of who occupied it — no separate rule is needed for "occupied by an emergency" versus "occupied by the queue's own next patient."
+- **§14.2 (pause/resume interruption) — kept as a flat, global term, not folded into per-rank cascading.** Justification, stated explicitly rather than defaulted: an interruption is clinic-wide dead time, not a property of any single appointment's own slip, so attributing it to one rank's `effective_finish` would misrepresent its cause. It is instead added uniformly to every rank's `nominal_slot_time` term: `nominal_slot_time(r) → nominal_slot_time(r) + Δ_pause`, where `Δ_pause` is the sum of completed interruption durations (`resumed_at − paused_at`, §14.2, unchanged) for the session so far. This preserves §14.2's existing semantics exactly (every appointment after an interruption moves later by its full duration, none moves earlier) while every other source of delay becomes per-rank. This is why `session_visits.accumulated_delay_seconds` is **not** fully retired — see §20.1 R11.
+- **§12.3a (pre-start delay) — the base case for rank 1.** `effective_finish(0) = max(actual_started_at, the live pre-start-delay-derived value while the session remains unstarted)`. The existing freeze-at-Start behavior (freeze at the last floor-5 value shown; residual absorbed as ordinary slip, §12.3a) composes directly as the seed of this recursion with no special-casing — confirmed by re-reading `SessionDelayService`'s existing pure methods, none of which need to change.
+
+**Compliance with what must remain true, verified:**
+- **§12.6, never-earlier** — preserved structurally: `max()` against `previously_published_expected_time(r)` is retained as a term, unchanged in role and unchanged in effect.
+- **§12.7 rule 1/3, no ties and minimum-`D` separation** — the `+D` step in `finish(r) = start(r) + D` preserves this for consecutive ranks by construction. For a gap-inserted key (rank-only, §12.1a's "no slot basis" case) and for a §8.3.1 append-past-the-map key (also rank-only), the same recurrence applies with the slot term simply absent — identical reasoning to today, unaffected by this change.
+- **§12.7 rule 7/8, ordering authority** — this recurrence produces only a **derived time** from the existing rank/`sort_key` ordering; it never writes `sort_key`, never reorders, and must never be read as implying a re-ordering. Stated here as an explicit non-goal.
+- **§18.3 (`is_over_capacity`, write-once) and §17 (idempotency/row-lock contract)** — untouched. This change is purely to Expected-Time derivation and does not touch capacity, ordering, or booking-creation locking.
+
 ### 12.3 Accumulating operational delay
+
+> **Proposed v7 — pending approval: superseded by §12.2a for ordinary consultation slip.** Retained below as the record of the pre-v7 model. Under v7, `Δ` in the sense below is **narrowed** to carry only the §14.2 pause/resume contribution and the §12.3a frozen pre-start seed (see §12.2a's "kept as a flat, global term" note and §20.1 R11) — ordinary per-consultation slip no longer accumulates into a single scalar; it is expressed per-rank by §12.2a's recurrence instead.
 
 Operational delay `Δ` accumulates whenever a consultation finishes later than the schedule assumed:
 
@@ -762,6 +862,8 @@ Thereafter `Δ` grows only through §12.3's ordinary sources. The pre-start comp
 **Rejected alternative, recorded so it is not reintroduced.** Freezing `Δ` at the *exact* elapsed interval (7 minutes) was considered and **not** adopted: it would move every published Expected Time at the moment of starting, for no gain the slip mechanism does not already provide. Resetting `Δ` to zero at Start was also considered and **rejected outright** — it would move published times *earlier*, violating §12.6.
 
 ### 12.4 Propagation to later appointments
+
+> **Proposed v7 — pending approval: superseded by §12.2a.** The flat propagation below (`initial_expected_time + Δ`, uniform across every remaining appointment) is replaced by §12.2a's per-rank recurrence. The monotonicity reasoning in this section (both inputs to the `max()` are non-decreasing, so the `max()` is structural rather than requiring stored state) **still holds** under v7 — §12.2a's compliance notes restate why — and the "no `published_expected_time` column" conclusion is unchanged (§20.2 F5 stands). Retained below as the record of the pre-v7 model.
 
 For every appointment not yet seen:
 
@@ -853,6 +955,8 @@ When a patient outside the primary queue is treated:
 - That delay reaches later appointments through the **next normal completion** (§12.2), not through an immediate second recalculation (§12.5).
 - No existing `queue_number` changes. No one is renumbered or reordered.
 
+> **Proposed v7 — pending approval.** Under §12.2a's cascading model, this is expressed precisely as: the emergency consultation extends `effective_finish` of whichever rank immediately precedes the next normal rank, exactly as an ordinary in-queue consultation's own overrun would. See §12.2a's reconciliation note.
+
 ### 14.2 External interruption that stops consultations
 
 *(Revised again 2026-08-22 — this reverses the prior revision on the same date, which required manual entry. See the change-log note in §22 for why.)* When consultations stop for a period — an emergency outside the clinic, or any external cause — the interruption is bounded by two events the clinic employee already performs deliberately: pressing **pause**, and later pressing **resume** (§7 of `STAFF_API_DOCS.md`'s session lifecycle). **The interruption's duration is computed automatically as the elapsed time between the pause action and the resume action.** This is not an estimate or an inference from unrelated appointment data — it is a direct measurement of two explicit, staff-initiated timestamps that already exist as operational events, not a number typed in by the employee and not a guess derived from the general delay-detection mechanism in §12.2.
@@ -865,18 +969,33 @@ When a patient outside the primary queue is treated:
 
 **Persistence — resolved in v5.** The two source timestamps are recorded on the existing `session_adjustments` table: a pause writes a row with `action = 'pause'` and `occurred_at`, and the matching resume sets `resolved_at` on that same row. The duration is `resolved_at − occurred_at`, derived on demand and never stored as a separate value. No `paused_at`/`resumed_at` columns are added to the session. See §20.
 
+> **Proposed v7 — pending approval.** This mechanism, and its write to `Δ` (`session_visits.accumulated_delay_seconds`), is **retained as-is** under §12.2a's cascading model — it remains the one source that still adds a flat, session-wide term (applied to every rank's `nominal_slot_time`), rather than being expressed per-rank like ordinary consultation slip. See §12.2a's explicit justification for keeping this source flat, and §20.1 R11.
+
 ---
 
-## 15. Session Continuation After the Planned End
+## 15. Session Continuation After the Planned End, and Completion Timing
 
 The session **continues until all its appointments are complete**, even after the planned end time has passed.
 
-- The planned end is a reference, never a deadline.
-- Nothing auto-completes, auto-cancels, or auto-closes a session for passing it.
-- No booking is refused merely because the planned end has passed.
+- The planned end is a reference, never a deadline **for running long**.
+- Nothing auto-cancels or auto-closes a session for passing it, and no booking is refused merely because it has passed.
 - **No warning is required** for exceeding the planned end. A "past planned end" indicator is informational only and blocks nothing.
 
 The operational controls are simply: how many appointments the day allows, and how many are actually booked.
+
+> **Amended 2026-09-20 — early completion now also waits for the planned end.** Every statement above governs a session **running long** and is unchanged. It previously also read "nothing auto-completes... for passing the planned end" in a way that was read, and documented elsewhere (`STAFF_API_DOCS.md` §7.5), as covering the opposite direction too: a session whose appointments finished **before** the planned end completed immediately, "not the clock... even hours before its scheduled end." That half is withdrawn by explicit product-owner decision. **Session completion now requires all three of the following, not two:**
+>
+> 1. The session has, and has always had, at least one appointment (unchanged).
+> 2. No appointment remains in a non-terminal state — `booked`, `called`, `in_progress`, `deferred` (unchanged).
+> 3. **`now >= session.end_time`, the planned end** (new).
+>
+> A session whose work finishes early **waits** — it stays `open` (or `paused`) with every appointment terminal until the planned end arrives, at which point it completes without any further staff action. A session whose work is not yet done still behaves exactly as before: it runs past the planned end for as long as it takes, with no deadline, no refusal, and no warning. Only the "completes regardless of the clock" half of the old rule is reversed; "never a hard deadline" is not.
+>
+> **Mechanism.** The derivation still runs inside the same transaction as the triggering appointment write, under the session's row lock (`SessionLifecycleService::completeIfFinished()`), which now checks condition 3 in addition to 1 and 2 — this alone is sufficient whenever the planned end has already passed by the time the last appointment turns terminal, exactly as today. It is **not** sufficient when every appointment is already terminal *before* the planned end arrives, since nothing appointment-shaped happens at the moment the clock later catches up to re-trigger the check. A periodic sweep (`sessions:complete-finished`, every minute) covers that case by re-running the identical derivation against `open` sessions with no non-terminal appointment remaining — it is a second **trigger**, not a second **rule**: the three conditions above are the only test, evaluated the same way regardless of which trigger asked.
+>
+> **A new appointment added while a session is "waiting on the clock" reopens condition 2 immediately**, exactly as it would at any other time — condition 2 is recomputed from live data on every evaluation, never cached, so staff adding a walk-in after the planned end (§9, §7.4) correctly keeps the session open until that appointment is also resolved.
+>
+> **Paused sessions.** Condition-1/2 eligibility is unchanged — `completeIfFinished()` still runs against `open` or `paused` sessions alike, so a paused session whose appointments are all terminal and whose planned end has already passed still completes the next time anything re-evaluates it. The periodic sweep, however, is scoped to `open` sessions **only** — a paused session is not swept by the clock. This is a deliberate, narrower choice for the new trigger than for the existing mutation-triggered one: pausing means "temporarily not running," not "finished." `resume()` does not itself call the derivation — it only returns the session to `open`, making it eligible for the sweep again — so such a session completes on the very next tick after being resumed, not at the instant of resuming, and never while still paused.
 
 ---
 
@@ -1065,6 +1184,8 @@ This section states **what the data model must support**. It does not write migr
 | 7 | **Accumulated delay** on the session, seeded by the frozen Pre-Start Delay and grown by slip and interruption. | §12.3, §12.3a |
 | 8 | **Consultation duration snapshot** on the session, so `D` cannot shift mid-session. | §12.1 |
 | 9 | `visits.is_over_capacity` — retained, written exactly once at creation, never updated thereafter. | §18.3 |
+| R10 | *(Proposed v7 — pending approval.)* **`v_sv_sk_uq` re-scoped** from `(session_visit_id, sort_key, is_active)` to `(session_visit_id, sort_key, is_live)`, and **`is_live`'s generated-column definition widened** from `IF(deleted_at IS NULL AND status <> 'cancelled', 1, NULL)` to also exclude `no_show` — so a `cancelled`, `no_show`, or same-day-postponed-away (cancelled-in-place) visit no longer blocks a live replacement from claiming its exact `sort_key`. | §8.3 (v7 amendment) |
+| R11 | *(Proposed v7 — pending approval.)* **`session_visits.accumulated_delay_seconds`'s meaning is narrowed**, with no DDL change: it carries only the §14.2 pause/resume contribution and the §12.3a frozen pre-start seed. Ordinary per-consultation slip is computed on read from `visits.started_at`/`ended_at` via §12.2a and is no longer written into this column. | §12.2a |
 
 ### 20.2 Forbidden — must not be added
 
@@ -1089,6 +1210,7 @@ These are decisions *against* storage, recorded so they are not introduced later
 | G4 | **Total Appointment Capacity is mandatory.** `max_patients` is `NOT NULL` with a default on both `schedule_templates` and `session_visits`. An unlimited session has no placement map (§6.3.2), so the state is removed rather than special-cased, and no layer may reintroduce it by allowing a null. *(Added in v6.)* |
 | G2 | `visits.is_over_capacity` is **write-once**. No update path, no admin edit, no backfill, no repair job may alter it after creation (§18.3). |
 | G3 | The session's consultation-duration snapshot is **write-once** for the same reason (§12.1). |
+| G5 | *(Proposed v7 — pending approval.)* **`v_sv_qn_uq` (the `queue_number` uniqueness constraint) must NOT be re-scoped to `is_live`.** It stays scoped to `is_active`, so a `cancelled`/`no_show`/postponed-away visit keeps exclusive, permanent claim to its own `queue_number` (§11, invariant 10) even after R10 lets a live replacement reuse its `sort_key`. A future editor must not "fix" `v_sv_qn_uq` into consistency with the re-scoped `v_sv_sk_uq` — the two constraints are deliberately scoped differently, for different reasons. |
 
 ### 20.4 UNRESOLVED — none
 
@@ -1116,7 +1238,7 @@ Sections outside this specification may still carry their own open questions —
 - Daily Capacity equals `C − A` measured at window-open, not `C − Q`.
 - Unused Advance allocation becomes available to Daily.
 - `Q` is enforced as a ceiling on Advance bookings.
-- Exactly one Advance appointment is placed at the session midpoint; zero Advance appointments means every appointment is Daily.
+- Exactly one Advance appointment is placed at the session midpoint; zero Advance appointments means every appointment is Daily. *(Confirmed already correctly implemented, v7 drafting pass: `DistributionCalculator::distribute()`'s `allDaily()` branch fires exactly when `$advanceCount === 0`. No specification or code change proposed — recommend confirming this scenario has explicit regression coverage so Decisions 1–3's changes cannot silently break it.)*
 - **The placement map is stable across arrivals:** booking the 1st, 2nd, and *n*th Advance appointment into a session never changes any earlier booking's position or number. *(This is the test that would have caught the naive "recompute from live `A`" implementation.)*
 - **The map reserves nothing:** a Daily booking made after the window opens may claim an unfilled Advance-labelled position.
 - **No queue run exists:** there is no scheduled command, no queue-run job, and no schedule entry that assigns numbers. Assert this structurally, not only behaviourally.
@@ -1164,6 +1286,15 @@ Sections outside this specification may still carry their own open questions —
 - Consecutive Expected Times are never closer together than the governing consultation duration.
 - A recalculation never changes queue order, `queue_number`, or the internal ordering key — only the derived time values.
 
+> **Proposed v7 — pending approval. New scenarios for the §12.2a cascading model, folded into this same monotonicity suite rather than tested in isolation** (consistent with how §21.12's postponement scenarios are already folded in here):
+> - **Ordinary cascade:** a consultation's slip propagates to the immediately following claimed appointment when that appointment's own nominal slot is earlier than the new `effective_finish` — reproduce the §12.2a worked example's first row exactly.
+> - **Full absorption by a natural gap:** a later appointment whose own nominal slot already exceeds the incoming `effective_finish` does not move, and nothing after it moves either — reproduce the worked example's second and third rows exactly, including the "cascade fully absorbed two steps later" case.
+> - **Delay large enough to reach a non-consecutive appointment:** a slip large enough that `effective_finish` still exceeds a nominal slot two or more naturally-slack positions ahead reaches exactly that far, with no explicit "how far" branch in the implementation — property-test across a range of slip sizes and gap widths.
+> - **Live in-progress overrun before completion:** reading Expected Time for the rank after the current `in_progress` visit, while that visit is still running past its own `finish()`, reflects the live `now`-based term (§12.2a case 2) without waiting for completion — and stops reflecting it (freezing to the real `ended_at`) the instant the visit actually completes.
+> - **Interaction with a gap-inserted key:** a gap-inserted appointment (rank-only, no slot term) still participates in the cascade correctly as both a predecessor and a successor rank.
+> - **Interaction with the §8.3.1 append-past-the-map case:** an appended key (rank-only) is likewise a correct participant in both directions.
+> - **Interaction with pause/resume:** an interruption's flat contribution (§14.2, unchanged) composes correctly with the per-rank cascade — assert the two sources are additive and neither masks the other.
+
 ### 21.5 Late patients and out-of-turn consultation
 - A late patient keeps their number, is internally represented as `deferred`, and is not auto-moved or auto-marked no-show.
 - The Staff API exposes `deferred` directly; the Patient API exposes a safe representation (e.g. "late"), never the raw internal term.
@@ -1183,9 +1314,15 @@ Sections outside this specification may still carry their own open questions —
 - **No session-level over-capacity boolean exists** (§20 F2).
 - Capacity is origin-independent: bookings by patient, secretary, mobile, and web each count exactly one.
 
-### 21.7 Session continuation
-- A session past its planned end continues accepting work and completing appointments.
-- Nothing auto-completes or auto-cancels it, and no warning is emitted.
+### 21.7 Session continuation and completion timing
+*(Amended 2026-09-20.)*
+- A session past its planned end with outstanding work continues accepting work and completing appointments; nothing auto-cancels it, and no warning is emitted.
+- All appointments turning terminal **before** the planned end leaves the session `open` (or `paused`), not `completed` — immediately after the last one resolves.
+- The same session completes automatically once the clock reaches the planned end, via the periodic sweep, with no further appointment activity.
+- All appointments turning terminal **at or after** the planned end has already passed completes the session immediately, in the same transaction — no sweep needed.
+- A walk-in added while a session is waiting on the clock (all-terminal, planned end not yet reached) reopens condition 2 and correctly keeps the session open until it too resolves.
+- An empty session (never booked) is never completed, regardless of the clock — unchanged.
+- A `paused` session with all-terminal appointments and an elapsed planned end still completes the next time the mutation-triggered path evaluates it (e.g. on resume), but is not itself swept by the periodic clock trigger.
 
 ### 21.8 Idempotency and concurrency
 - A replayed idempotency key returns the original booking, not a duplicate.
@@ -1260,6 +1397,28 @@ Sections outside this specification may still carry their own open questions —
 - The floor above applies **only** to a key with no map slot (a beyond-map append, or a gap insertion created before this amendment). An ordinary in-map slot claim (routes b/c) still publishes its true nominal schedule time even when that time is earlier than "now" and the session has not been started — assert this does **not** get floored, so a not-yet-started session's queue still reads as its planned schedule rather than as a live clock.
 - The floor never causes a `SessionQueueRecalculated` event to be suppressed for a genuine `Δ` change: two reads of the same floored key at the same real moment, taken before and after `accumulated_delay_seconds` increases, still differ once the increase pushes the rank-derived time past the floor.
 
+### 21.15 Vacated-slot reuse for route (c) (§8.3, §11) — Proposed v7
+
+*(New in v7 — proposed.)*
+- A no-time-specified booking (route c, patient or staff) claims a vacated position — `cancelled`, `no_show`, or same-day-postponed-away source — when it is the earliest available candidate, ahead of any position past the map.
+- The claiming booking receives the **identical `sort_key`** the vacated position held, and its own fresh `queue_number` and ordinary Expected Time.
+- The vacated visit's own row — its `status`, `sort_key`, and `queue_number` — is **completely unchanged** after the new booking is created; assert this by re-reading the vacated row.
+- Route (a) gap insertion and route (b) staff-directed-time claims are **not** affected — assert a gap insertion never lands on a vacated key, and a staff-directed time naming a vacated slot's clock time still routes exactly as before this amendment (or per §8.4a if drift applies).
+- §7.7/§18 gating is unaffected: a Daily booking still cannot claim a vacated Advance-labelled or Daily-labelled slot before the Daily window opens, and capacity is evaluated under the session lock exactly as for any other route (c) booking.
+- A `no_show` visit's attendee name becomes available for a fresh same-account, same-session booking (the named side effect of widening `is_live`, §4.1) — assert this explicitly, since it is a new, deliberate behavior change beyond the position-reuse itself.
+- `v_sv_qn_uq` still prevents two live visits from sharing a `queue_number` — the vacated visit's old number is never reissued to anyone (§20.3 G5).
+
+### 21.16 Schedule-drift proposal (§8.4a) — Proposed v7
+
+*(New in v7 — proposed.)*
+- A staff-directed booking whose literal requested time is already before `now` is refused outright with `REQUESTED_TIME_IN_PAST` — case 2, unchanged from v6.4.
+- A staff-directed booking whose requested time is `>= now` but whose mapped position's delay-adjusted start has already passed returns a `proposed_alternative` and creates nothing — case 1.
+- The same case-1/case-2 split applies identically to a same-day postponement's `target_time`/`shift_minutes`-derived time (`POSTPONE_TIME_IN_PAST` for case 2).
+- A case-1 proposal is never created without a second, explicit confirmation naming the proposed alternative.
+- On confirmation, the position is recomputed under the session lock; a proposal that has gone stale by the time of confirmation is not silently honoured.
+- A gap-insertion request whose neighbour pair has drifted (§8.5) receives the same case-1 proposal treatment, not a hard refusal.
+- §8.5 step 4's existing automatic later-shifting of neighbours for an exact staff-typed time between two claimed appointments is unaffected — add a scenario naming this explicitly, confirming no regression from this amendment.
+
 ### 21.9 Duplicate-attendee check (§4.1)
 - One account may hold two active bookings in the same session for two different attendees.
 - One account requesting a second booking for the **same** attendee (by normalized name) in the **same** session is rejected.
@@ -1273,6 +1432,8 @@ Sections outside this specification may still carry their own open questions —
 
 | Version | Date | Change |
 |---|---|---|
+| **v7.1** | **2026-09-20** | **Session completion now also requires the planned end to have passed (§15, invariant 4, §21.7) — approved and implemented, not a draft.** Reverses one half of a previously deliberate, tested design point: a session whose appointments all finish before the planned end no longer completes immediately — it waits until the planned end arrives. The other half is unchanged: a session with outstanding work still never auto-closes, refuses bookings, or warns for running past its planned end. Completion is now three conditions, not two — the existing "at least one appointment" and "no non-terminal appointment" tests, plus `now >= session.end_time` — evaluated identically regardless of which of two triggers asks: the existing mutation-triggered re-check (inside the same transaction as the appointment write that makes the last one terminal, sufficient whenever the planned end has already passed by then) and a new periodic sweep, `sessions:complete-finished` (every minute, `open` sessions only, not `paused`), needed only for the case where every appointment is already terminal before the planned end arrives and nothing further touches the session to re-trigger the check. No schema change — `session.end_time` already exists and is compared in the clinic's timezone via the existing `SessionSchedule::plannedEndAt()`. `STAFF_API_DOCS.md` §7.5 updated to match. |
+| **v7** | **2026-09-20** | **DRAFT — pending product-owner sign-off. Not yet approved.** Three behavioral amendments drafted for review, all clinic-stakeholder-requested: **(1) §8.3 "Available slot" widened for route (c) only** to include a position vacated by a `cancelled`, `no_show`, or same-day-postponed-away visit, at the identical `sort_key` — requires re-scoping `v_sv_sk_uq` to the existing `is_live` generated column (widened to also exclude `no_show`) rather than `is_active`; `v_sv_qn_uq` explicitly stays on `is_active` (new §20.3 G5) so a vacated visit never loses exclusive claim to its own `queue_number`. Named side effect: widening `is_live` also frees a `no_show` visit's attendee name for re-booking by the same account (§4.1). **(2) §12.2–§12.4's flat, session-wide delay scalar replaced by a new §12.2a per-rank cascading recurrence** — only the actual chain of affected appointments shifts, by exactly the overrun, and a naturally-slack later appointment absorbs delay and stops the cascade with no special-cased distance logic; a live in-progress overrun is now visible before completion, to the exact minute; pause/resume interruption is deliberately kept as a flat, global term (justified explicitly) rather than folded per-rank, so `accumulated_delay_seconds` is narrowed in meaning (no DDL change) rather than fully retired. **(3) New §8.4a** distinguishes a genuinely-elapsed requested time (still a hard `REQUESTED_TIME_IN_PAST`/`POSTPONE_TIME_IN_PAST` refusal) from schedule drift moving a named position's real slot later than its literal clock value (now a propose-then-explicit-confirm flow, never a silent substitution) — this also closes a confirmed pre-existing implementation defect where `PositionClaimService::claimAtRequestedTime()` already silently substituted a different slot in exactly the drift case. **No change proposed for the zero-Advance-appointments case** (§6.3) — confirmed already correctly implemented. New acceptance suites §21.15, §21.16, and additions to §21.4's monotonicity suite. Full implementation plan and open-questions list: `docs/SCHEDULING_V7_IMPLEMENTATION_PLAN.md`. This entry, and every "Proposed v7 — pending approval" annotation throughout this document, remain in force only once the product owner signs off; until then the v6.5 text they annotate is what governs. |
 | **v6.5** | **2026-09-16** | **§7.1 amended — the Daily-window opening may be stated as a fixed clock time.** Additive: nothing in v6.4 changes meaning, and no other rule moves. Until now the employee's §7.1 choice could only be stored as `daily_booking_opens_minutes_before`, an offset from *that session's* planned start — which cannot express "the window opens at 08:00 every working day", because one stored offset lands at a different clock time on every day whose session starts at a different hour. §7.1 now records **two equivalent shapes** for the same choice, with `clinics.daily_booking_opens_at` + `daily_booking_opens_days_before` (`0` that morning, `1` the evening before) as the second, and states the precedence: **the clock time is the authority when set, the offset governs when it is `null`, and with neither set an enabled window still has no opening moment and is treated as not yet open.** The `null` default is what makes this change invisible to every clinic already configured. One additive, reversible migration on `clinics`; **§20.2's prohibitions are untouched** — nothing here stores a released-capacity marker, a position map, or an Expected Time. The boundary §2 uses to classify `advance` versus `daily`, and the value published as `daily_booking_opening_time`, both follow whichever shape governs. §7.2's closing triggers are unchanged. |
 | v1 | 2026-08-22 | Initial specification. Approves *Deterministic Stable Weighted Distribution with Gap-Based Online Insertion*. Defines Daily Capacity as `C − A` measured at window-open, superseding the earlier `C − Q` derivation. Daily-window opening is clinic-configured (one day before or same day). Expected Time calculation, delay accumulation, and the never-earlier invariant documented in full. Booking cutoff dropped. Idempotency retained. No schema changes specified. |
 | v2 | 2026-08-22 | **Queue-run boundary moved from Daily-window close to session start** (§7.3) — the Daily window's state no longer determines when numbers are assigned; it independently governs only when Daily bookings are accepted (§7.1–§7.2). **Two insertion mechanisms formally separated**: post-start Daily claims against the pre-computed distribution pattern (§8.4, no cap, bounded by Daily Capacity) versus staff-directed gap-based insertion (§8.5, capped at 3 per gap, 4th request rejected — supersedes the earlier "no cap" decision I1). §12.7 rewritten: Expected Time may never tie between two appointments (withdraws the earlier "may share" wording), must be sequential and duration-separated, and a recalculation may never silently reorder the queue. §14.2 revised: interruption duration is staff-specified, not automatically calculated, and applies exactly once. §6.3 distribution function given its full required-input list (`S`, `E`, `D`, `A`, `DC`, ratio), with `E` informational rather than spacing-driving, plus the one-Advance and zero-Advance special cases. §17 Idempotency-Key contract fully specified (header, scope, same/different-payload behavior, 24-hour retention). §7.2 midpoint confirmed to use planned, not actual, session duration. §5 patient-facing copy for an unassigned queue number specified exactly. Late-patient API visibility split: Staff API exposes `deferred`, Patient API exposes a safe equivalent. Queue-run execution model set to scheduled-primary, lazy-fallback-only. Remaining UNRESOLVED narrowed to the general-case distribution accumulator and the internal-key gap width; three further items reclassified from "unresolved policy question" to "persistence excluded from this pass by direction." No schema changes specified. |

@@ -61,6 +61,11 @@ class PostponeSessionRequest extends FormRequest
             // booking is created in the target and may exceed its capacity.
             'confirm_over_capacity' => ['sometimes', 'boolean'],
 
+            // §8.4a (v7, proposed) — same-day path only: accepts the
+            // alternative proposed when target_time/shift_minutes has been
+            // overtaken by schedule drift.
+            'confirm_schedule_drift' => ['sometimes', 'boolean'],
+
             // Nothing about placement, numbering or capacity state is
             // client-supplied. Rejected rather than ignored so a client that
             // tries learns immediately (CLAUDE.md §9).

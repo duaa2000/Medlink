@@ -80,6 +80,26 @@ enum ApiErrorCode: string
      */
     case POSTPONE_TIME_IN_PAST = 'POSTPONE_TIME_IN_PAST';
 
+    /**
+     * Scheduling Spec §8.4a (v7, proposed) — a staff-directed booking's
+     * requested time is itself still in the future, but accumulated schedule
+     * drift has moved that position's real slot later than the literal clock
+     * value typed. Not a refusal: the response carries the nearest actually
+     * available alternative, and the same request with `confirm_schedule_drift`
+     * succeeds against it. Distinct from REQUESTED_TIME_IN_PAST, which is for a
+     * requested time that is itself already before `now`.
+     */
+    case SCHEDULE_DRIFT_CONFIRMATION_REQUIRED = 'SCHEDULE_DRIFT_CONFIRMATION_REQUIRED';
+
+    /**
+     * Same situation as SCHEDULE_DRIFT_CONFIRMATION_REQUIRED, kept as its own
+     * code within the postponement error family — alongside
+     * POSTPONE_CONFIRMATION_REQUIRED and POSTPONE_TIME_IN_PAST — so a client
+     * branching on postponement outcomes does not also need to recognise a
+     * booking-shaped code.
+     */
+    case POSTPONE_SCHEDULE_DRIFT_CONFIRMATION_REQUIRED = 'POSTPONE_SCHEDULE_DRIFT_CONFIRMATION_REQUIRED';
+
     case RATE_LIMITED = 'RATE_LIMITED';
     case SCHEDULING_RULE_NOT_SPECIFIED = 'SCHEDULING_RULE_NOT_SPECIFIED';
     case SERVER_ERROR = 'SERVER_ERROR';
@@ -112,6 +132,8 @@ enum ApiErrorCode: string
             self::POSTPONE_CONFIRMATION_REQUIRED,
             self::POSTPONE_WOULD_MOVE_EARLIER,
             self::VISIT_ALREADY_FINISHED,
+            self::SCHEDULE_DRIFT_CONFIRMATION_REQUIRED,
+            self::POSTPONE_SCHEDULE_DRIFT_CONFIRMATION_REQUIRED,
             self::POSTPONE_TIME_IN_PAST => 409,
             self::REQUESTED_TIME_IN_PAST => 422,
             self::RATE_LIMITED => 429,

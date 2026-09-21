@@ -45,6 +45,10 @@ class StoreSessionVisitRequest extends FormRequest
             // booking proceeds only once this is explicitly true.
             'confirm_over_capacity' => ['sometimes', 'boolean'],
 
+            // §8.4a (v7, proposed): accepts the alternative slot proposed when
+            // requested_time has been overtaken by schedule drift.
+            'confirm_schedule_drift' => ['sometimes', 'boolean'],
+
             'clinic_id' => ['prohibited'],
             'session_visit_id' => ['prohibited'],
             'queue_number' => ['prohibited'],

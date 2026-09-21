@@ -233,6 +233,7 @@ class SessionController extends Controller
             bookedByStaff: $request->user(),
             requestedTime: $requestedTime,
             confirmOverCapacity: $request->boolean('confirm_over_capacity'),
+            confirmScheduleDrift: $request->boolean('confirm_schedule_drift'),
         ));
 
         return ApiResponse::created(
@@ -334,6 +335,7 @@ class SessionController extends Controller
             shiftMinutes: isset($validated['shift_minutes']) ? (int) $validated['shift_minutes'] : null,
             confirm: $request->boolean('confirm'),
             confirmOverCapacity: $request->boolean('confirm_over_capacity'),
+            confirmScheduleDrift: $request->boolean('confirm_schedule_drift'),
         ));
 
         return ApiResponse::success([

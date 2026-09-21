@@ -23,6 +23,11 @@ final class BookingRequest
         public readonly ?ClinicStaff $bookedByStaff = null,
         public readonly ?CarbonImmutable $requestedTime = null,
         public readonly bool $confirmOverCapacity = false,
+        // Spec §8.4a (v7, proposed): accepts the alternative slot proposed for
+        // a $requestedTime overtaken by schedule drift. Meaningless without a
+        // $requestedTime, and ignored unless a prior request already returned
+        // ScheduleDriftConfirmationRequiredException for this exact request.
+        public readonly bool $confirmScheduleDrift = false,
     ) {}
 
     /**

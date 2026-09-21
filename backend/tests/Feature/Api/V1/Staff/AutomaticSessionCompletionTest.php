@@ -15,19 +15,35 @@ use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
 /**
- * A session completes itself, and only when nothing is left to work.
+ * A session completes itself, and only when nothing is left to work **and**
+ * the planned end has passed.
  *
  * There is no manual completion. The rule is entirely derived from appointment
- * state, which removes the possibility of a staff member closing a day while a
- * patient is still waiting — including a `deferred` patient, who by Scheduling
- * Spec §10 is present in the waiting room expecting to be seen.
+ * state and the clock, which removes both the possibility of a staff member
+ * closing a day while a patient is still waiting — including a `deferred`
+ * patient, who by Scheduling Spec §10 is present in the waiting room expecting
+ * to be seen — and the possibility of a day appearing "finished" to a patient
+ * before its scheduled end has actually arrived.
  *
- * The planned `end_time` plays no part (Spec §15): a session runs past it for as
- * long as its appointments need.
+ * **Amended 2026-09-20 (Spec §15).** The planned `end_time` previously played
+ * no part at all (Spec §15's original text). It now governs one direction
+ * only: a session whose work finishes *before* the planned end **waits**
+ * rather than completing immediately; a session with work still outstanding
+ * *after* the planned end still never auto-closes, exactly as before. Two
+ * triggers feed the identical four-condition derivation — the appointment
+ * write that makes the last appointment terminal (unchanged in shape), and a
+ * new periodic sweep (`sessions:complete-finished`) for the case where every
+ * appointment is already terminal before the clock catches up.
  */
 class AutomaticSessionCompletionTest extends TestCase
 {
     use RefreshDatabase;
+
+    protected function tearDown(): void
+    {
+        Carbon::setTestNow();
+        parent::tearDown();
+    }
 
     private function actingAsStaff(?ClinicStaff $staff = null): ClinicStaff
     {
@@ -46,6 +62,47 @@ class AutomaticSessionCompletionTest extends TestCase
     private function setStatus(Visit $visit, string $status): TestResponse
     {
         return $this->patchJson("/api/v1/staff/visits/{$visit->id}/status", ['status' => $status]);
+    }
+
+    /**
+     * Freezes the clock at a clinic-local wall-clock time today.
+     */
+    private function freezeClinicTimeAt(ClinicStaff $staff, string $time): void
+    {
+        $timezone = $staff->clinic->timezone ?: config('app.timezone');
+
+        Carbon::setTestNow(Carbon::parse(
+            Carbon::today($timezone)->toDateString().' '.$time,
+            $timezone,
+        ));
+    }
+
+    /**
+     * A session dated today (clinic-local) with an explicit `end_time`, so
+     * tests can place the planned end before or after whatever moment they
+     * freeze the clock at.
+     */
+    private function sessionEndingAt(ClinicStaff $staff, string $endTime): SessionVisit
+    {
+        $timezone = $staff->clinic->timezone ?: config('app.timezone');
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+
+        $session->forceFill([
+            'session_date' => Carbon::today($timezone)->toDateString(),
+            'start_time' => '08:00:00',
+            'end_time' => $endTime,
+        ])->save();
+
+        return $session->fresh();
+    }
+
+    private function runCompletionSweep(): void
+    {
+        // Via Artisan::call(), not by instantiating CompleteFinishedSessions
+        // and calling handle() directly — a Command's I/O (Command::$output)
+        // is only wired up by Artisan's own run() machinery, and $this->info()
+        // fails against a null output otherwise.
+        $this->artisan('sessions:complete-finished')->assertExitCode(0);
     }
 
     // ------------------------------------------------ the state sets are explicit
@@ -77,10 +134,18 @@ class AutomaticSessionCompletionTest extends TestCase
 
     // -------------------------------------------------------- automatic completion
 
-    public function test_completing_the_last_appointment_completes_the_session(): void
+    /**
+     * The ordinary case, unchanged in shape: the planned end has already
+     * passed by the time the last appointment turns terminal, so the existing
+     * appointment-triggered path completes the session immediately, in the
+     * same transaction — no sweep needed.
+     */
+    public function test_completing_the_last_appointment_after_the_planned_end_completes_immediately(): void
     {
         $staff = $this->actingAsStaff();
-        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $session = $this->sessionEndingAt($staff, '09:00:00');
+        $this->freezeClinicTimeAt($staff, '10:00:00');
+
         $visit = Visit::factory()->forSession($session)->inProgress()->create();
 
         $this->setStatus($visit, 'completed')
@@ -88,6 +153,85 @@ class AutomaticSessionCompletionTest extends TestCase
             ->assertJsonPath('data.session.status', 'completed');
 
         $this->assertSame('completed', $session->fresh()->status);
+    }
+
+    /**
+     * §15 (amended) — the reversal itself. All work finishes before the
+     * planned end: the session waits rather than completing immediately.
+     */
+    public function test_completing_the_last_appointment_before_the_planned_end_leaves_the_session_open(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = $this->sessionEndingAt($staff, '23:59:00');
+        $this->freezeClinicTimeAt($staff, '10:00:00');
+
+        $visit = Visit::factory()->forSession($session)->inProgress()->create();
+
+        $this->setStatus($visit, 'completed')
+            ->assertOk()
+            ->assertJsonPath('data.session.status', 'open');
+
+        $this->assertSame('open', $session->fresh()->status);
+    }
+
+    /**
+     * The session from the previous scenario, once the clock catches up with
+     * no further appointment activity: only the periodic sweep can complete
+     * it, since nothing appointment-shaped happens at the moment the planned
+     * end arrives.
+     */
+    public function test_the_periodic_sweep_completes_a_session_once_the_clock_catches_up(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = $this->sessionEndingAt($staff, '10:30:00');
+        $this->freezeClinicTimeAt($staff, '10:00:00');
+
+        $visit = Visit::factory()->forSession($session)->inProgress()->create();
+        $this->setStatus($visit, 'completed')->assertOk();
+        $this->assertSame('open', $session->fresh()->status, 'Still waiting on the clock.');
+
+        // The clock catches up. Nothing appointment-shaped happens — only the
+        // sweep can notice.
+        $this->freezeClinicTimeAt($staff, '10:31:00');
+
+        $this->runCompletionSweep();
+
+        $this->assertSame('completed', $session->fresh()->status);
+    }
+
+    /**
+     * §9/§7.4 — staff may add a walk-in at any time, including while a
+     * session is sitting in the "waiting on the clock" state. This must fall
+     * out of live recomputation, not a cached "waiting" flag: adding the
+     * booking reopens the non-terminal condition immediately, and the sweep
+     * must not complete the session while it is pending.
+     */
+    public function test_a_walk_in_added_while_waiting_on_the_clock_reopens_the_session(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = $this->sessionEndingAt($staff, '10:30:00');
+        $this->freezeClinicTimeAt($staff, '10:00:00');
+
+        $visit = Visit::factory()->forSession($session)->inProgress()->create();
+        $this->setStatus($visit, 'completed')->assertOk();
+        $this->assertSame('open', $session->fresh()->status);
+
+        // The clock catches up, but a new walk-in is added before the sweep
+        // runs. Created directly rather than through the booking endpoint,
+        // which is exercised elsewhere (StaffBookingTest) — the point here is
+        // condition 2 being recomputed live from whatever visits now exist,
+        // not the booking-channel machinery that creates one.
+        $this->freezeClinicTimeAt($staff, '10:31:00');
+
+        Visit::factory()->forSession($session)->create(); // booked
+
+        $this->runCompletionSweep();
+
+        $this->assertSame(
+            'open',
+            $session->fresh()->status,
+            'A new non-terminal appointment must keep the session open even though the planned end has passed.'
+        );
     }
 
     public function test_a_session_stays_open_while_any_appointment_is_still_waiting(): void
@@ -106,13 +250,17 @@ class AutomaticSessionCompletionTest extends TestCase
     }
 
     /**
-     * Each non-terminal state must independently hold the session open.
+     * Each non-terminal state must independently hold the session open,
+     * regardless of the clock — condition 2 (an outstanding appointment) is
+     * checked, and fails, before condition 4 (the planned end) is ever
+     * evaluated.
      */
     public function test_no_single_non_terminal_appointment_permits_completion(): void
     {
         foreach (VisitStatus::nonTerminal() as $holdingStatus) {
             $staff = $this->actingAsStaff();
-            $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+            $session = $this->sessionEndingAt($staff, '09:00:00');
+            $this->freezeClinicTimeAt($staff, '10:00:00');
 
             $finished = Visit::factory()->forSession($session)->inProgress()->create();
             $holder = Visit::factory()->forSession($session)->create();
@@ -130,10 +278,29 @@ class AutomaticSessionCompletionTest extends TestCase
         }
     }
 
-    public function test_a_no_show_is_terminal_and_permits_completion(): void
+    /**
+     * Unchanged by this amendment: a session past its planned end with work
+     * still outstanding never auto-completes — that half of §15 stands.
+     */
+    public function test_a_session_past_its_planned_end_is_not_auto_completed_while_work_remains(): void
     {
         $staff = $this->actingAsStaff();
-        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $session = $this->sessionEndingAt($staff, '00:01:00');
+        $this->freezeClinicTimeAt($staff, '10:00:00');
+
+        $finished = Visit::factory()->forSession($session)->inProgress()->create();
+        Visit::factory()->forSession($session)->create();
+
+        $this->setStatus($finished, 'completed')->assertOk();
+
+        $this->assertSame('open', $session->fresh()->status);
+    }
+
+    public function test_a_no_show_is_terminal_and_permits_completion_after_the_planned_end(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = $this->sessionEndingAt($staff, '09:00:00');
+        $this->freezeClinicTimeAt($staff, '10:00:00');
 
         $finished = Visit::factory()->forSession($session)->inProgress()->create();
         $absent = Visit::factory()->forSession($session)->create();
@@ -145,10 +312,12 @@ class AutomaticSessionCompletionTest extends TestCase
         $this->assertSame('completed', $session->fresh()->status);
     }
 
-    public function test_cancelling_the_last_outstanding_appointment_completes_the_session(): void
+    public function test_cancelling_the_last_outstanding_appointment_after_the_planned_end_completes_the_session(): void
     {
         $staff = $this->actingAsStaff();
-        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $session = $this->sessionEndingAt($staff, '09:00:00');
+        $this->freezeClinicTimeAt($staff, '10:00:00');
+
         $visit = Visit::factory()->forSession($session)->create();
 
         $this->postJson("/api/v1/staff/visits/{$visit->id}/cancel", [
@@ -160,70 +329,64 @@ class AutomaticSessionCompletionTest extends TestCase
         $this->assertSame('completed', $session->fresh()->status);
     }
 
-    public function test_a_paused_session_still_completes_when_its_work_is_done(): void
+    /**
+     * Eligibility (`open` or `paused`) is unchanged by this amendment: a
+     * paused session whose work is done still completes via the ordinary
+     * appointment-triggered path once the planned end has passed.
+     */
+    public function test_a_paused_session_still_completes_when_its_work_is_done_after_the_planned_end(): void
     {
         $staff = $this->actingAsStaff();
-        $session = SessionVisit::factory()->forClinic($staff->clinic)->paused()->create();
+        $session = $this->sessionEndingAt($staff, '09:00:00');
+        $session->forceFill(['status' => 'paused'])->save();
+        $this->freezeClinicTimeAt($staff, '10:00:00');
+
         $visit = Visit::factory()->forSession($session)->inProgress()->create();
 
         $this->setStatus($visit, 'completed')->assertOk();
 
         $this->assertSame('completed', $session->fresh()->status);
+    }
+
+    /**
+     * Deliberate, conservative scope decision for the *new* trigger only: the
+     * periodic sweep never sweeps a `paused` session, even one that is
+     * otherwise fully eligible (all-terminal, planned end elapsed) — pausing
+     * means "temporarily not running," not "finished." Such a session
+     * completes the next time it is touched (e.g. on resume), not on a tick.
+     */
+    public function test_the_periodic_sweep_never_completes_a_paused_session(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = $this->sessionEndingAt($staff, '09:00:00');
+        $session->forceFill(['status' => 'paused'])->save();
+        Visit::factory()->forSession($session)->completed()->create();
+        $this->freezeClinicTimeAt($staff, '10:00:00');
+
+        $this->runCompletionSweep();
+
+        $this->assertSame('paused', $session->fresh()->status);
     }
 
     public function test_an_empty_session_is_never_completed(): void
     {
         // Nothing to finish, so "no appointments remaining" must not be read as
         // "the day is over" — otherwise every unbooked future session would close.
+        // Unaffected by the clock: condition 2 (at least one appointment) is
+        // checked before condition 4 (the planned end) either way.
         $staff = $this->actingAsStaff();
-        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $session = $this->sessionEndingAt($staff, '09:00:00');
+        $this->freezeClinicTimeAt($staff, '10:00:00');
 
         $this->assertFalse(app(SessionLifecycleService::class)->completeIfFinished($session));
-        $this->assertSame('open', $session->fresh()->status);
-    }
-
-    public function test_completion_does_not_wait_for_the_planned_end_time(): void
-    {
-        // Spec §15: the planned end is a reference, never a deadline — in either
-        // direction. A session whose work is done completes immediately, long
-        // before its scheduled end.
-        $staff = $this->actingAsStaff();
-
-        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
-        $session->forceFill([
-            'session_date' => Carbon::today()->toDateString(),
-            'end_time' => '23:59:00',
-        ])->save();
-
-        $visit = Visit::factory()->forSession($session)->inProgress()->create();
-
-        $this->setStatus($visit, 'completed')->assertOk();
-
-        $this->assertSame('completed', $session->fresh()->status);
-    }
-
-    public function test_a_session_past_its_planned_end_is_not_auto_completed_while_work_remains(): void
-    {
-        $staff = $this->actingAsStaff();
-
-        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
-        $session->forceFill([
-            'session_date' => Carbon::today()->toDateString(),
-            'end_time' => '00:01:00',
-        ])->save();
-
-        $finished = Visit::factory()->forSession($session)->inProgress()->create();
-        Visit::factory()->forSession($session)->create();
-
-        $this->setStatus($finished, 'completed')->assertOk();
-
         $this->assertSame('open', $session->fresh()->status);
     }
 
     public function test_completion_is_idempotent_and_never_reopens_a_session(): void
     {
         $staff = $this->actingAsStaff();
-        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $session = $this->sessionEndingAt($staff, '09:00:00');
+        $this->freezeClinicTimeAt($staff, '10:00:00');
         $visit = Visit::factory()->forSession($session)->inProgress()->create();
 
         $this->setStatus($visit, 'completed')->assertOk();
@@ -249,7 +412,8 @@ class AutomaticSessionCompletionTest extends TestCase
     public function test_automatic_completion_renumbers_nobody(): void
     {
         $staff = $this->actingAsStaff();
-        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $session = $this->sessionEndingAt($staff, '09:00:00');
+        $this->freezeClinicTimeAt($staff, '10:00:00');
 
         $first = Visit::factory()->forSession($session)->completed()->create();
         $second = Visit::factory()->forSession($session)->inProgress()->create();
@@ -267,9 +431,11 @@ class AutomaticSessionCompletionTest extends TestCase
     {
         $staff = $this->actingAsStaff();
 
+        $finishing = $this->sessionEndingAt($staff, '09:00:00');
+        $this->freezeClinicTimeAt($staff, '10:00:00');
+
         // Distinct dates: UNIQUE(clinic_id, session_date, start_time) forbids two
         // sessions at the same clinic, date and time.
-        $finishing = SessionVisit::factory()->forClinic($staff->clinic)->create();
         $other = SessionVisit::factory()->forClinic($staff->clinic)
             ->onDate(Carbon::parse($finishing->session_date)->addWeek()->toDateString())
             ->create();
@@ -286,7 +452,8 @@ class AutomaticSessionCompletionTest extends TestCase
     public function test_the_final_appointment_keeps_its_recorded_outcome(): void
     {
         $staff = $this->actingAsStaff();
-        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $session = $this->sessionEndingAt($staff, '09:00:00');
+        $this->freezeClinicTimeAt($staff, '10:00:00');
         $visit = Visit::factory()->forSession($session)->inProgress()->create();
 
         $response = $this->setStatus($visit, 'completed')->assertOk();

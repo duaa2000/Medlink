@@ -39,6 +39,13 @@ class PositionClaimService
      *                                   forward search (§8.4 route (c)). Defaults to
      *                                   Daily because Daily may take any unclaimed
      *                                   position — the permissive case, not a fudge.
+     * @param  bool  $confirmProposedAlternative  Spec §8.4a (v7, proposed). When
+     *                                             the requested time has been
+     *                                             overtaken by schedule drift
+     *                                             (below), the first call returns
+     *                                             a proposal rather than placing
+     *                                             anything; the caller re-invokes
+     *                                             with this set to accept it.
      */
     public function claim(
         SessionPlacement $placement,
@@ -46,9 +53,10 @@ class PositionClaimService
         ?CarbonImmutable $requestedTime = null,
         bool $mayExtendBeyondMap = false,
         BookingChannel $channel = BookingChannel::Daily,
+        bool $confirmProposedAlternative = false,
     ): PlacementResult {
         if ($requestedTime !== null) {
-            $directed = $this->claimAtRequestedTime($placement, $now, $requestedTime);
+            $directed = $this->claimAtRequestedTime($placement, $now, $requestedTime, $channel, $confirmProposedAlternative);
 
             if ($directed !== null) {
                 return $directed;
@@ -88,19 +96,39 @@ class PositionClaimService
      */
     private function appendBeyondMap(SessionPlacement $placement): PlacementResult
     {
-        $highestClaimedPosition = 0;
-
-        foreach ($placement->claimedKeys as $key) {
-            $highestClaimedPosition = max($highestClaimedPosition, intdiv($key, SessionPlacement::KEY_STEP));
-        }
-
-        $position = max($placement->positionCount(), $highestClaimedPosition) + 1;
+        $position = $this->nextFreshQueueNumber($placement);
 
         return PlacementResult::slotClaim(
             PlacementRoute::ForwardSlotClaim,
             $position,
             $placement->keyFor($position),
         );
+    }
+
+    /**
+     * The lowest queue-number-shaped integer no canonical position has ever
+     * taken in this session — live or vacated. Every canonical key ever issued
+     * (`claimedKeys`, a multiple of `KEY_STEP`) took its own position number as
+     * its `queue_number` (§5, §8.4 step 4), so the highest such position is
+     * exactly the highest number ever issued this way; one past it, or one past
+     * the map's own size if that is larger, has never been used.
+     *
+     * Shared by two callers that need a genuinely fresh number for a position
+     * that is not itself fresh in the ordinary sense: §8.3.1's append past the
+     * map (the position itself is fresh, so it doubles as the number), and v7
+     * §8.3 (proposed)'s vacated-position reuse (the position is *not* fresh —
+     * its own number is permanently held by the visit that vacated it,
+     * `v_sv_qn_uq` — only the freshly-computed number here is).
+     */
+    private function nextFreshQueueNumber(SessionPlacement $placement): int
+    {
+        $highestClaimedPosition = 0;
+
+        foreach ($placement->claimedKeys as $key) {
+            $highestClaimedPosition = max($highestClaimedPosition, intdiv($key, SessionPlacement::KEY_STEP));
+        }
+
+        return max($placement->positionCount(), $highestClaimedPosition) + 1;
     }
 
     /**
@@ -121,6 +149,8 @@ class PositionClaimService
         SessionPlacement $placement,
         CarbonImmutable $now,
         CarbonImmutable $requestedTime,
+        BookingChannel $channel,
+        bool $confirmProposedAlternative,
     ): ?PlacementResult {
         $position = $placement->positionAt($requestedTime);
 
@@ -136,10 +166,34 @@ class PositionClaimService
             return $this->insertIntoGapAfter($placement, $position);
         }
 
-        // Spec §8.4 step 1, route (b) corollary: an unclaimed position whose
-        // nominal time has already passed is not taken. Doing so would publish
-        // an Expected Time in the past. Fall back to the forward search.
+        // Spec §8.4a (v7, proposed): the requested clock time itself is not in
+        // the past — the caller already checked that before reaching this
+        // service (BookingService::assertRequestedTimeNotInPast() and its
+        // PostponementService equivalent) — but this *position's* own nominal
+        // time has already elapsed because accumulated schedule drift has
+        // moved the real slot later than the literal value typed. This is
+        // schedule drift, not a genuinely elapsed request, and it must never be
+        // silently substituted (the pre-v7 defect this closes): propose the
+        // nearest real alternative and require explicit confirmation.
         if ($placement->nominalTimeFor($position)->lessThan($now)) {
+            if (! $confirmProposedAlternative) {
+                $alternative = $this->claimFirstForwardPosition($placement, $now, $channel);
+
+                // Nothing to propose — the session is genuinely exhausted going
+                // forward too. Let the caller's own fallback (forward search,
+                // then append-past-the-map for staff) run and report whatever
+                // it finds, rather than wrapping an empty proposal.
+                if (! $alternative->isPlaced()) {
+                    return null;
+                }
+
+                return PlacementResult::proposedAlternative($alternative);
+            }
+
+            // Confirmed: the caller accepted the alternative that would be
+            // computed below, so fall through to the same forward search that
+            // computed it — recomputed here, under whatever lock the caller
+            // holds, never trusted from an earlier, possibly-stale read.
             return null;
         }
 
@@ -159,6 +213,13 @@ class PositionClaimService
      * the placement map exists: without it an Advance booking takes position 1,
      * then 2, then 3, and Advance clusters at the front of the session —
      * exactly what §6.3.2 and invariant 11 exist to prevent.
+     *
+     * **v7 §8.3 (proposed): "unclaimed" here includes a vacated position.** A
+     * position whose only occupant is now `cancelled`, `no_show`, or was the
+     * source row of a same-day postponement is treated as available for this
+     * search alone — `isPositionAvailableForForwardSearch()`, not
+     * `isPositionClaimed()`. Route (a) and route (b) are untouched; they still
+     * use `isPositionClaimed()` and so still see a vacated position as taken.
      */
     private function claimFirstForwardPosition(
         SessionPlacement $placement,
@@ -166,7 +227,7 @@ class PositionClaimService
         BookingChannel $channel,
     ): PlacementResult {
         for ($position = 1; $position <= $placement->positionCount(); $position++) {
-            if ($placement->isPositionClaimed($position)) {
+            if (! $placement->isPositionAvailableForForwardSearch($position)) {
                 continue;
             }
 
@@ -176,6 +237,20 @@ class PositionClaimService
 
             if ($placement->nominalTimeFor($position)->lessThan($now)) {
                 continue;
+            }
+
+            if ($placement->isPositionClaimed($position)) {
+                // v7 §8.3 (proposed): available for the forward search (above)
+                // but still "claimed" in the ordinary sense — a vacated
+                // position. Its own number stays permanently reserved by the
+                // visit that vacated it, so this booking takes the position's
+                // key and clock time with a genuinely fresh number instead.
+                return PlacementResult::slotClaim(
+                    PlacementRoute::ForwardSlotClaim,
+                    $position,
+                    $placement->keyFor($position),
+                    $this->nextFreshQueueNumber($placement),
+                );
             }
 
             return PlacementResult::slotClaim(

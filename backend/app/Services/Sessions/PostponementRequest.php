@@ -33,6 +33,10 @@ final class PostponementRequest
         public readonly ?int $shiftMinutes = null,
         public readonly bool $confirm = false,
         public readonly bool $confirmOverCapacity = false,
+        // Spec §8.4a (v7, proposed), same-day path only — accepts the
+        // alternative proposed for a target_time/shift_minutes-derived time
+        // overtaken by schedule drift.
+        public readonly bool $confirmScheduleDrift = false,
     ) {}
 
     public function isGroup(): bool

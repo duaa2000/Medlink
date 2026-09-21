@@ -763,6 +763,11 @@ class PostponementTest extends TestCase
      * before it, `v_sv_cp_an_uq` counted cancelled rows, so this produced a
      * unique-constraint violation — a 500 — where the service had already
      * decided the booking was allowed.
+     *
+     * Also now exercises v7 §8.3 (proposed) — vacated-slot reuse for route
+     * (c) — since a second no-time booking for the same attendee lands
+     * exactly on the position the cancelled visit vacated. Fuller coverage of
+     * that behavior lives in `tests/Feature/Booking/VacatedSlotReuseTest.php`.
      */
     public function test_a_cancelled_appointment_can_be_rebooked_in_the_same_session(): void
     {
@@ -795,8 +800,21 @@ class PostponementTest extends TestCase
         $this->assertNotSame((int) $first->id, (int) $second->id);
         $this->assertSame('booked', $second->status);
 
-        // The cancelled row still reserves its key, so the new booking took a
-        // different position rather than inheriting the vacated one.
-        $this->assertNotSame((int) $first->sort_key, (int) $second->sort_key);
+        // v7 §8.3 (proposed, this session's own scheduling-v7 work): a
+        // no-time route (c) booking now claims a position vacated by a
+        // cancelled visit at that position's identical internal key, rather
+        // than being routed past it — this is no longer "a different
+        // position" as it was pre-v7. The vacated row's own key is untouched.
+        $this->assertSame((int) $first->sort_key, (int) $second->sort_key);
+
+        // The vacated visit's own queue_number stays permanently reserved
+        // (v_sv_qn_uq, still scoped to is_active) — the replacement gets a
+        // genuinely fresh one instead, never the number the position would
+        // ordinarily carry.
+        $this->assertNotSame((int) $first->queue_number, (int) $second->queue_number);
+
+        // The cancelled row itself is completely untouched.
+        $this->assertSame('cancelled', $first->fresh()->status);
+        $this->assertSame((int) $first->sort_key, (int) $first->fresh()->sort_key);
     }
 }
