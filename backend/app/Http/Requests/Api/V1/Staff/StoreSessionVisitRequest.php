@@ -4,6 +4,7 @@ namespace App\Http\Requests\Api\V1\Staff;
 
 use App\Models\SessionVisit;
 use App\Models\Visit;
+use App\Rules\SyrianMobileNumber;
 use Illuminate\Foundation\Http\FormRequest;
 
 /**
@@ -31,7 +32,7 @@ class StoreSessionVisitRequest extends FormRequest
         return [
             // Booking Policy §24: the phone is the identity. A known one reuses
             // the existing patient; an unknown one creates a record.
-            'phone' => ['required', 'string', 'max:20'],
+            'phone' => ['required', 'string', new SyrianMobileNumber()],
 
             // The name goes on the booking, never onto the patient's account
             // (§24) — a clinic cannot rename someone by booking for them.

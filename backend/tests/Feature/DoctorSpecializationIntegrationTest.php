@@ -33,14 +33,14 @@ class DoctorSpecializationIntegrationTest extends TestCase
             ->test(CreateDoctor::class)
             ->fillForm([
                 'full_name' => 'Dr. Persist Test',
-                'phone' => '+963900001000',
+                'phone' => '0900001000',
                 'specialization_id' => $specialization->id,
                 'status' => 'inactive',
             ])
             ->call('create')
             ->assertHasNoFormErrors();
 
-        $doctor = Doctor::query()->where('phone', '+963900001000')->firstOrFail();
+        $doctor = Doctor::query()->where('phone', '0900001000')->firstOrFail();
 
         $this->assertSame($specialization->id, $doctor->specialization_id);
         $this->assertSame('inactive', $doctor->status);

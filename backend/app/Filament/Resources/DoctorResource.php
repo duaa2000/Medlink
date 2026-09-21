@@ -5,6 +5,7 @@ namespace App\Filament\Resources;
 use App\Filament\Resources\DoctorResource\Pages;
 use App\Models\Doctor;
 use App\Models\Specialization;
+use App\Rules\SyrianMobileNumber;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\Select;
@@ -36,7 +37,8 @@ class DoctorResource extends Resource
                 TextInput::make('phone')
                     ->required()
                     ->tel()
-                    ->maxLength(20),
+                    ->maxLength(20)
+                    ->rules([new SyrianMobileNumber()]),
                 TextInput::make('email')
                     ->email()
                     ->nullable()

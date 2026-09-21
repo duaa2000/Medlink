@@ -4,6 +4,7 @@ namespace App\Filament\Resources;
 
 use App\Filament\Resources\PatientResource\Pages;
 use App\Models\Patient;
+use App\Rules\SyrianMobileNumber;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
@@ -25,7 +26,7 @@ class PatientResource extends Resource
         return $schema
             ->components([
                 TextInput::make('full_name')->required()->maxLength(255),
-                TextInput::make('phone')->required()->tel()->maxLength(20),
+                TextInput::make('phone')->required()->tel()->maxLength(20)->rules([new SyrianMobileNumber()]),
                 DatePicker::make('date_of_birth')->nullable(),
                 Select::make('gender')
                     ->options([

@@ -5,6 +5,7 @@ namespace App\Filament\Resources;
 use App\Filament\Resources\ClinicStaffResource\Pages;
 use App\Models\Clinic;
 use App\Models\ClinicStaff;
+use App\Rules\SyrianMobileNumber;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
@@ -41,7 +42,7 @@ class ClinicStaffResource extends Resource
                 ])
                 ->required(),
             TextInput::make('full_name')->required()->maxLength(150),
-            TextInput::make('phone')->required()->tel()->maxLength(20),
+            TextInput::make('phone')->required()->tel()->maxLength(20)->rules([new SyrianMobileNumber()]),
             TextInput::make('password')
                 ->password()
                 ->required($passwordRequired)

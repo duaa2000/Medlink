@@ -41,7 +41,7 @@ class LegacyAuthContractTest extends TestCase
     public function test_request_otp_returns_exactly_its_three_keys(): void
     {
         $response = $this->postJson('/api/patient/auth/request-otp', [
-            'phone' => '+963991110001',
+            'phone' => '0900000101',
             'full_name' => 'Test Patient',
         ]);
 
@@ -59,12 +59,12 @@ class LegacyAuthContractTest extends TestCase
     public function test_verify_otp_returns_token_pair_plus_patient_and_keeps_duplicated_token_key(): void
     {
         $requested = $this->postJson('/api/patient/auth/request-otp', [
-            'phone' => '+963991110002',
+            'phone' => '0900000102',
             'full_name' => 'Test Patient',
         ])->assertOk();
 
         $response = $this->postJson('/api/patient/auth/verify-otp', [
-            'phone' => '+963991110002',
+            'phone' => '0900000102',
             'code' => $requested->json('debug_otp'),
         ]);
 

@@ -68,7 +68,7 @@ class ClinicStaffManagementTest extends TestCase
                 'clinic_id' => $clinic->id,
                 'role' => 'secretary',
                 'full_name' => 'Layla Secretary',
-                'phone' => '+963912340000',
+                'phone' => '0912340000',
                 'password' => 'Secret789!',
                 'password_confirmation' => 'Secret789!',
                 'status' => 'active',
@@ -76,7 +76,7 @@ class ClinicStaffManagementTest extends TestCase
             ->call('create')
             ->assertHasNoFormErrors();
 
-        $staff = ClinicStaff::query()->where('phone', '+963912340000')->firstOrFail();
+        $staff = ClinicStaff::query()->where('phone', '0912340000')->firstOrFail();
 
         $this->assertSame($clinic->id, $staff->clinic_id);
         $this->assertSame($doctor->id, $staff->doctor_id);
@@ -96,7 +96,7 @@ class ClinicStaffManagementTest extends TestCase
                 'clinic_id' => $bogusClinicId,
                 'role' => 'secretary',
                 'full_name' => 'Ghost Secretary',
-                'phone' => '+963912349999',
+                'phone' => '0912349999',
                 'password' => 'Secret000!',
                 'password_confirmation' => 'Secret000!',
                 'status' => 'active',
@@ -104,7 +104,7 @@ class ClinicStaffManagementTest extends TestCase
             ->call('create')
             ->assertHasFormErrors(['clinic_id']);
 
-        $this->assertDatabaseMissing('clinic_staff', ['phone' => '+963912349999']);
+        $this->assertDatabaseMissing('clinic_staff', ['phone' => '0912349999']);
     }
 
     public function test_clinic_staff_account_can_be_created_from_selected_clinic_context(): void

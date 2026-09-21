@@ -36,17 +36,17 @@ class PatientAuthArchitectureTest extends TestCase
     public function test_new_patient_can_request_otp_and_it_is_hashed(): void
     {
         $response = $this->postJson('/api/patient/auth/request-otp', [
-            'phone' => '+966500000001',
+            'phone' => '0900000001',
             'full_name' => 'Test Patient',
         ]);
 
         $response->assertOk();
         $this->assertDatabaseHas('patients', [
-            'phone' => '+966500000001',
+            'phone' => '0900000001',
             'full_name' => 'Test Patient',
         ]);
 
-        $patient = Patient::query()->where('phone', '+966500000001')->firstOrFail();
+        $patient = Patient::query()->where('phone', '0900000001')->firstOrFail();
         $this->assertNull($patient->phone_verified_at);
         $this->assertDatabaseHas('otp_codes', ['patient_id' => $patient->id]);
         $this->assertNotEquals('123456', OtpCode::query()->where('patient_id', $patient->id)->first()->code_hash);
@@ -55,7 +55,7 @@ class PatientAuthArchitectureTest extends TestCase
     public function test_valid_api_otp_returns_sanctum_token_and_patient_is_verified(): void
     {
         $patient = Patient::factory()->create([
-            'phone' => '+966500000002',
+            'phone' => '0900000002',
             'phone_verified_at' => null,
         ]);
 
@@ -69,7 +69,7 @@ class PatientAuthArchitectureTest extends TestCase
         ]);
 
         $response = $this->postJson('/api/patient/auth/verify-otp', [
-            'phone' => '+966500000002',
+            'phone' => '0900000002',
             'code' => '123456',
         ]);
 
@@ -85,7 +85,7 @@ class PatientAuthArchitectureTest extends TestCase
     public function test_web_session_auth_uses_patient_web_guard_without_api_token(): void
     {
         $patient = Patient::factory()->create([
-            'phone' => '+966500000003',
+            'phone' => '0900000003',
             'phone_verified_at' => null,
         ]);
 
@@ -99,7 +99,7 @@ class PatientAuthArchitectureTest extends TestCase
         ]);
 
         $response = $this->from('/patient/login')->post('/patient/login/verify-otp', [
-            'phone' => '+966500000003',
+            'phone' => '0900000003',
             'code' => '654321',
         ]);
 
@@ -111,7 +111,7 @@ class PatientAuthArchitectureTest extends TestCase
     public function test_patient_otp_verification_returns_access_and_refresh_tokens_and_persists_hash(): void
     {
         $patient = Patient::factory()->create([
-            'phone' => '+966500000004',
+            'phone' => '0900000004',
             'phone_verified_at' => null,
         ]);
 
@@ -125,7 +125,7 @@ class PatientAuthArchitectureTest extends TestCase
         ]);
 
         $response = $this->postJson('/api/patient/auth/verify-otp', [
-            'phone' => '+966500000004',
+            'phone' => '0900000004',
             'code' => '222222',
         ]);
 
@@ -153,7 +153,7 @@ class PatientAuthArchitectureTest extends TestCase
     public function test_refresh_endpoint_rotates_tokens_and_revokes_previous_refresh(): void
     {
         $patient = Patient::factory()->create([
-            'phone' => '+966500000005',
+            'phone' => '0900000005',
             'phone_verified_at' => now(),
         ]);
 
@@ -185,7 +185,7 @@ class PatientAuthArchitectureTest extends TestCase
     public function test_logout_revokes_current_access_and_refresh_tokens(): void
     {
         $patient = Patient::factory()->create([
-            'phone' => '+966500000006',
+            'phone' => '0900000006',
             'phone_verified_at' => now(),
         ]);
 
