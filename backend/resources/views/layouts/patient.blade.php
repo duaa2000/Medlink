@@ -84,6 +84,9 @@
     @auth('patient_web')
         <script src="{{ \App\Support\StaticAsset::url('js/patient/notifications-toast.js') }}"></script>
         <script src="{{ \App\Support\StaticAsset::url('js/patient/nav-search.js') }}"></script>
+        <script src="{{ \App\Support\StaticAsset::url('js/patient/dialog.js') }}"></script>
+        <script src="{{ \App\Support\StaticAsset::url('js/patient/cancel-visit.js') }}"></script>
+        <script src="{{ \App\Support\StaticAsset::url('js/patient/account-chip.js') }}"></script>
     @endauth
     @stack('scripts')
 </body>

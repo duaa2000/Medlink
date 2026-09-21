@@ -44,7 +44,7 @@
                 <h2 class="h6 fw-bold mb-3">حالة الجلسة</h2>
                 <div id="ml-track-steps" class="d-flex flex-column gap-3"></div>
             </div>
-            <a href="{{ route('patient.dashboard') }}" class="btn ml-btn-outline py-2">
+            <a id="ml-dashboard-link" href="{{ route('patient.dashboard') }}" class="btn ml-btn-outline py-2">
                 <i class="bi bi-house me-1"></i> العودة إلى الرئيسية
             </a>
         </div>

@@ -346,9 +346,10 @@
   }
 
   function cancelVisit(id) {
-    if (!confirm('هل تريد إلغاء هذا الموعد؟')) return;
-    MedLinkApi.cancelVisit(id).then(() => window.location.reload())
-      .catch((e) => alert(e.message));
+    MedLinkCancelVisit.promptAndCancelVisit(id).then((cancelled) => {
+      if (!cancelled) return;
+      window.location.reload();
+    }).catch((e) => alert(e.message));
   }
 
   loadSpecializations();

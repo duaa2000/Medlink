@@ -39,8 +39,11 @@
   }).catch(() => {});
 
   function today() {
-    const now = new Date();
-    return now.toISOString().slice(0, 10);
+    // The clinic's local calendar date, not UTC's — matches how the backend
+    // computes "today" (AvailabilityController::parseDate uses
+    // Carbon::now($clinic->timezone)), or a request near local midnight in a
+    // timezone ahead of UTC gets rejected with 422 for a stale UTC date.
+    return new Date().toLocaleDateString('en-CA', { timeZone: clinicTimezone || undefined });
   }
 
   function selectMode(mode) {

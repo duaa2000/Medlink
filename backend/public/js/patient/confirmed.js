@@ -53,8 +53,8 @@
 
       if (visit.status === 'booked') {
         document.getElementById('ml-cancel-btn').addEventListener('click', () => {
-          if (!confirm('هل تريد إلغاء هذا الموعد؟')) return;
-          MedLinkApi.cancelVisit(visit.id).then(() => {
+          MedLinkCancelVisit.promptAndCancelVisit(visit.id).then((cancelled) => {
+            if (!cancelled) return;
             window.location.href = '/patient/dashboard';
           }).catch((e) => alert(e.message));
         });
