@@ -1,0 +1,9 @@
+$session = \App\Models\SessionVisit::whereHas('clinic', fn($q) => $q->where('name', 'like', '%عمر كشكة%'))
+    ->whereDate('session_date', now('Asia/Damascus')->toDateString())
+    ->first();
+$session = \App\Models\SessionVisit::where('clinic_id', 1)
+    ->whereDate('session_date', now('Asia/Damascus')->toDateString())
+    ->first();
+$session->only(['id', 'clinic_id', 'session_date', 'status', 'end_time']);
+$session->update(['status' => 'open']);
+$session->only(['id', 'clinic_id', 'session_date', 'status', 'end_time']);
