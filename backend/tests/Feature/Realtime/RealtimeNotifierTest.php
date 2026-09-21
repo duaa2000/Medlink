@@ -70,7 +70,16 @@ class RealtimeNotifierTest extends TestCase
         $before = $notifier->snapshotExpectedTimes($session->id);
 
         // Simulate the delay accrual SessionLifecycleService::start()/resume()
-        // actually writes, between the two snapshots.
+        // actually writes, between the two snapshots. `actual_started_at` must
+        // also be set: since the requested-time-delay-isolation change (2026-09-21,
+        // §9.1/Decision A of docs/REQUESTED_TIME_DELAY_ISOLATION_PLAN.md),
+        // `accumulated_delay_seconds` is only consulted once a session has
+        // actually started — an unstarted session's Expected Time is driven by
+        // the live pre-start indicator instead, which a bare column write does
+        // not affect. Writing `actual_started_at` here is what makes this an
+        // honest simulation of "already started, then delay accrued" rather
+        // than a write the resolver would now correctly ignore.
+        $session->actual_started_at = now();
         $session->accumulated_delay_seconds = 900;
         $session->save();
 

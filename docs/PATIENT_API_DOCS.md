@@ -738,6 +738,8 @@ Never compute either value locally, and never sort by `expected_time` — order 
 
 **Worked example.** Planned start `09:00`. At `09:00`–`09:04` the patient sees *not started, delay 0*; at `09:05` *not started, delay 5*; if staff press Start at `09:07`, the patient sees *started*, and `5` minutes of delay is carried into every subsequent Expected Time — not 7. The residual is absorbed naturally by the first consultation.
 
+**Amendment (2026-09-21, Scheduling Spec §12.2b Decision A):** before this date, an appointment's own `expected_time` stayed pinned at its nominal time throughout the pre-start wait, so the client had to combine it with `delay_minutes` above to know the true picture. That is no longer true — while unstarted, `expected_time` already reflects this same live, floored pre-start delay directly, exactly as it does once the session is started. `delay_minutes`/`doctor_started`/`message` remain the correct source for the *session's* own state and copy; only the appointment's own `expected_time` no longer needs manual combining with it.
+
 ### 7.6 Get one appointment
 
 ```

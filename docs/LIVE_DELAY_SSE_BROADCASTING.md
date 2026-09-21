@@ -44,6 +44,12 @@ Resolved **without touching the calculator** (forbidden by this task): `Broadcas
 
 No migration. No existing derivation logic, event, listener, resource, or controller was modified beyond the one new `Event::listen()` registration.
 
+## Amendment (2026-09-21) — Decision A changes what the pre-start figure means, not (yet) how it is broadcast
+
+Scheduling Spec §12.2b, Decision A (`docs/SCHEDULING_ALGORITHM_SPECIFICATION.md`, `docs/REQUESTED_TIME_DELAY_ISOLATION_PLAN.md`) makes the pre-start delay a genuine input to each visit's own `expected_time` (via `ExpectedTimeResolver::loadSessionState()`), not only to the session-level `delay_minutes` figure this document's "Design decisions" section above reasoned about. That reasoning is now **partially stale**: the claim that pre-start delay "only ever reaches a client... as a session-level figure, never a visit-level `expected_time` change" no longer holds.
+
+**Not yet resolved by this amendment, left as a known follow-up:** `BroadcastLiveDelayTicks::tickPreStartDelays()` was not changed by Decision A and still only dispatches `SessionDelayTicked`, never `RealtimeNotifier::queueMayHaveShifted()`. A connected SSE client during the pre-start window will therefore not see a visit's `expected_time` update live as the delay accrues — it is correct only on the next fetch or the next event that happens to re-trigger `queueMayHaveShifted()` for an unrelated reason. Fixing this is a real, separate broadcasting change (teaching `tickPreStartDelays()` to also call `queueMayHaveShifted()`, mirroring `tickInProgressOverruns()`) and was intentionally left out of the requested-time-delay-isolation feature's scope. See `backend/tests/Feature/Sessions/DelayedSessionExpectedTimeReproductionTest.php::test_pre_start_ticks_never_broadcast_session_queue_recalculated` for the regression coverage of the current (now-partially-stale-by-design) behavior.
+
 ## Constraint compliance, explicitly
 
 1. **No new stored domain truth** — the only new state is two `Cache::put()` keys (`live-delay-tick:pre-start:{id}`, `live-delay-tick:queue-snapshot:{id}`), disposable and rebuildable from nothing; nothing is added to any table.

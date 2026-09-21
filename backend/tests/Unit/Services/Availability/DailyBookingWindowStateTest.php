@@ -182,4 +182,42 @@ class DailyBookingWindowStateTest extends TestCase
             $this->window->state($clinic, $this->session($clinic), $this->at('06:00'), false),
         );
     }
+
+    // ----------------------------------------------------------- hasOpened
+
+    public function test_has_opened_is_false_before_the_opening_moment(): void
+    {
+        $clinic = $this->clinic();
+
+        $this->assertFalse(
+            $this->window->hasOpened($clinic, '2026-08-25', '09:00:00', $this->at('06:59')),
+        );
+    }
+
+    /**
+     * §7.7, §9: unlike state(), hasOpened() stays true past the midpoint
+     * close and regardless of capacity - staff are gated only by the
+     * opening moment, never by the window's later close.
+     */
+    public function test_has_opened_stays_true_after_the_midpoint_close(): void
+    {
+        $clinic = $this->clinic();
+
+        $this->assertTrue(
+            $this->window->hasOpened($clinic, '2026-08-25', '09:00:00', $this->at('11:00')),
+        );
+
+        $this->assertTrue(
+            $this->window->hasOpened($clinic, '2026-08-25', '09:00:00', $this->at('12:00')),
+        );
+    }
+
+    public function test_has_opened_is_false_with_no_configured_opening_offset(): void
+    {
+        $clinic = $this->clinic(opensMinutesBefore: null);
+
+        $this->assertFalse(
+            $this->window->hasOpened($clinic, '2026-08-25', '09:00:00', $this->at('12:00')),
+        );
+    }
 }

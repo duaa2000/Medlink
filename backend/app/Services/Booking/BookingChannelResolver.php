@@ -83,15 +83,17 @@ class BookingChannelResolver
      * classification is what produced the "staff bookings are Daily" mistake
      * this class guards against.
      */
-    public function forStaff(bool $isFutureSession, DailyWindowState $windowState): ChannelDecision
+    public function forStaff(bool $isFutureSession, bool $hasOpened): ChannelDecision
     {
         if ($isFutureSession) {
             return ChannelDecision::advance();
         }
 
-        // Only an open window makes a booking Daily. Before it opens, after it
-        // closes, and when Daily is disabled entirely, the booking is Advance.
-        return $windowState === DailyWindowState::Open
+        // Staff are gated only by whether the window has opened — never by
+        // its later close or by capacity (§7.7, §9). Before it opens, the
+        // booking is Advance; once opened, it stays Daily regardless of what
+        // happens to the window afterward.
+        return $hasOpened
             ? ChannelDecision::daily()
             : ChannelDecision::advance();
     }

@@ -263,8 +263,28 @@ class ExpectedTimeCalculator
      *                                 interruptions (§14.2) only. Ordinary
      *                                 consultation slip is no longer accumulated
      *                                 into this value — it is expressed by the
-     *                                 recurrence itself, per rank.
-     * @return list<CarbonImmutable>  start(r) for each rank, same indexing.
+     *                                 recurrence itself, per rank. Pre-Start
+     *                                 (Decision A, 2026-09-21), the caller
+     *                                 passes the session's *live* pre-start
+     *                                 delay here in place of the frozen (and
+     *                                 pre-Start always-zero) `accumulated_delay_seconds`
+     *                                 — see ExpectedTimeResolver.
+     * @param  CarbonImmutable|null  $initialEffectiveFinish  Decision A
+     *                                                        (2026-09-21) — a virtual rank 0, seeding
+     *                                                        `effective_finish(0)`. Pre-Start only: the
+     *                                                        caller passes `plannedStart + live
+     *                                                        pre-start delay`, so a directed/gap-inserted
+     *                                                        rank 1 — whose own `nominal` never carries
+     *                                                        Δ, per §12.2b — still sees the session's
+     *                                                        live pre-start lateness the *only* way this
+     *                                                        recurrence can reach it: through
+     *                                                        `max(nominal(1), effective_finish(0))`,
+     *                                                        exactly as any other predecessor's
+     *                                                        lateness reaches rank 2 onward. Null
+     *                                                        (post-Start, and the pre-v7-narrowed
+     *                                                        default) reproduces today's behaviour
+     *                                                        exactly — rank 1 has no predecessor.
+     * @return list<CarbonImmutable> start(r) for each rank, same indexing.
      */
     public function cascadingStartTimes(
         CarbonImmutable $plannedStart,
@@ -272,14 +292,21 @@ class ExpectedTimeCalculator
         int $flatDelaySeconds,
         array $ranks,
         CarbonImmutable $now,
+        ?CarbonImmutable $initialEffectiveFinish = null,
     ): array {
         $starts = [];
-        $previousEffectiveFinish = null;
+        $previousEffectiveFinish = $initialEffectiveFinish;
 
         foreach (array_values($ranks) as $index => $rank) {
-            $nominal = $rank->slotPosition !== null
-                ? $this->forRank($plannedStart, $durationMinutes, $flatDelaySeconds, $rank->slotPosition)
-                : null;
+            $nominal = match (true) {
+                // Spec §12.2b — a directed/gap-inserted rank's own baseline is
+                // the literal requested time itself, no Δ term, under any
+                // timing. Checked first: a directed slot claim also has a
+                // slotPosition, and this must win over forRank()'s flat-Δ path.
+                $rank->requestedSlotTime !== null => $rank->requestedSlotTime,
+                $rank->slotPosition !== null => $this->forRank($plannedStart, $durationMinutes, $flatDelaySeconds, $rank->slotPosition),
+                default => null,
+            };
 
             $start = $nominal;
 

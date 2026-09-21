@@ -3,6 +3,7 @@
 namespace App\Services\Sessions;
 
 use App\Enums\BookingChannel;
+use App\Enums\PlacementRoute;
 use App\Enums\VisitStatus;
 use App\Exceptions\Booking\BookingRefusedException;
 use App\Exceptions\Booking\SessionNotActiveException;
@@ -20,6 +21,7 @@ use App\Services\Booking\BookingService;
 use App\Services\Realtime\RealtimeNotifier;
 use App\Services\Scheduling\ExpectedTimeCalculator;
 use App\Services\Scheduling\ExpectedTimeResolver;
+use App\Services\Scheduling\PlacementResult;
 use App\Services\Scheduling\PositionClaimService;
 use App\Services\Scheduling\SessionPlacement;
 use App\Services\Scheduling\SessionPlacementBuilder;
@@ -441,8 +443,18 @@ class PostponementService
             'queue_number' => $placement->queueNumber,
             'sort_key' => $placement->sortKey,
             'status' => VisitStatus::Booked->value,
-            // The booking itself did not happen again; only its position moved.
-            'booked_at' => $visit->booked_at,
+            // §11a.1's own gap this proposal surfaced: the replacement row
+            // is a real event happening now, and must record it as such —
+            // §12.2b's exclusion of Δ from this rank's own nominal already
+            // makes `booked_at` irrelevant to Expected Time, but other
+            // reporting (§19-adjacent) should not see an appointment "booked"
+            // before the postponement that actually created it.
+            'booked_at' => $now,
+            // ->utc() — see BookingService::create()'s identical note: the
+            // one persisted timestamp in this codebase built from a
+            // clinic-timezone-aware Carbon instance, so it is the one that
+            // must be normalized explicitly before Eloquent writes it.
+            'requested_slot_time' => $this->requestedSlotTimeFor($session, $sessionPlacement, $requestedTime, $placement)?->utc(),
             'booked_by_staff_id' => $visit->booked_by_staff_id,
             'attendee_name' => $visit->attendee_name,
             'attendee_name_normalized' => $visit->attendee_name_normalized,
@@ -452,6 +464,57 @@ class PostponementService
         ]);
 
         return $this->record($visit, $created, $session, $adjustment, $publishedAt);
+    }
+
+    /**
+     * Spec §12.2b — same rule and same reasoning as
+     * `BookingService::requestedSlotTimeFor()`: a directed slot claim's
+     * baseline snaps to the claimed position's own grid time, a gap
+     * insertion's is the literal requested time as typed (subject to
+     * Decision B's same-gap spacing), and any other route (the requested
+     * time fell outside the session and the forward search took over) gets
+     * none — it is a route c placement in substance.
+     */
+    private function requestedSlotTimeFor(
+        SessionVisit $session,
+        SessionPlacement $sessionPlacement,
+        ?CarbonImmutable $requestedTime,
+        PlacementResult $placement,
+    ): ?CarbonImmutable {
+        if ($requestedTime === null) {
+            return null;
+        }
+
+        return match ($placement->route) {
+            PlacementRoute::DirectedSlotClaim => $sessionPlacement->nominalTimeFor((int) $placement->position),
+            PlacementRoute::GapInsertion => $this->claim->resolveGapInsertionTime(
+                $requestedTime,
+                $this->existingGapSiblingTimes($session, (int) $placement->sortKey),
+                $session->consultationDurationMinutes(),
+            ),
+            default => null,
+        };
+    }
+
+    /**
+     * @return list<CarbonImmutable>
+     */
+    private function existingGapSiblingTimes(SessionVisit $session, int $sortKey): array
+    {
+        $low = intdiv($sortKey, SessionPlacement::KEY_STEP) * SessionPlacement::KEY_STEP;
+        $high = $low + SessionPlacement::KEY_STEP;
+
+        // ->get()->pluck() (Collection::pluck), never Builder::pluck() —
+        // same reasoning as BookingService::existingGapSiblingTimes().
+        return Visit::query()
+            ->where('session_visit_id', $session->id)
+            ->where('status', '!=', 'cancelled')
+            ->whereNotNull('requested_slot_time')
+            ->whereBetween('sort_key', [$low + 1, $high - 1])
+            ->get(['requested_slot_time'])
+            ->pluck('requested_slot_time')
+            ->map(static fn ($time): CarbonImmutable => CarbonImmutable::parse($time))
+            ->all();
     }
 
     /**

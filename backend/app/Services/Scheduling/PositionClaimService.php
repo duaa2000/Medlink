@@ -40,12 +40,12 @@ class PositionClaimService
      *                                   Daily because Daily may take any unclaimed
      *                                   position — the permissive case, not a fudge.
      * @param  bool  $confirmProposedAlternative  Spec §8.4a (v7, proposed). When
-     *                                             the requested time has been
-     *                                             overtaken by schedule drift
-     *                                             (below), the first call returns
-     *                                             a proposal rather than placing
-     *                                             anything; the caller re-invokes
-     *                                             with this set to accept it.
+     *                                            the requested time has been
+     *                                            overtaken by schedule drift
+     *                                            (below), the first call returns
+     *                                            a proposal rather than placing
+     *                                            anything; the caller re-invokes
+     *                                            with this set to accept it.
      */
     public function claim(
         SessionPlacement $placement,
@@ -291,6 +291,72 @@ class PositionClaimService
         }
 
         return $label === DistributionLabel::Advance;
+    }
+
+    /**
+     * Spec §12.7 rules 1 ("no ties") and 3 ("at least `D` apart"), scoped to
+     * gap insertions sharing the same gap — Decision B (2026-09-21, resolves
+     * the former Open Question 6).
+     *
+     * §12.2b gives a gap-inserted rank its own literal `nominal_slot_time`
+     * with no Δ term, which is the first place two siblings in the same gap
+     * (up to 3, §8.5) could publish identical or near-identical Expected
+     * Times, since neither has a slot of its own to disambiguate it. This
+     * mirrors §12.7 rule 1's own stated remedy for a tie: shift the new
+     * appointment's own baseline later, never touch an existing one.
+     *
+     * Applied **at creation time**, to the value that becomes
+     * `requested_slot_time` — not computed live on every read — so the stored
+     * input stays a fixed, `booked_at`-frozen fact (like the literal time
+     * itself) rather than a value that could shift again on a later read as
+     * more siblings are inserted; `cascadingStartTimes()` stays a pure
+     * function of already-settled inputs, and the derivation itself (§20.2
+     * F5) is still not what is stored — only this one clock-time input is.
+     *
+     * Deliberately scoped to the **same gap only** — a session-wide check
+     * would mean an insertion into one gap could depend on a completely
+     * unrelated appointment on the other side of the session, which the
+     * existing `max()` cascade and staff judgment already handle adequately
+     * outside this narrow, same-gap collision surface.
+     *
+     * @param  list<CarbonImmutable>  $existingTimesInGap  The `requested_slot_time`
+     *                                                     of every visit already
+     *                                                     inserted into this same
+     *                                                     gap (excluding the new one).
+     */
+    public function resolveGapInsertionTime(
+        CarbonImmutable $requestedTime,
+        array $existingTimesInGap,
+        int $durationMinutes,
+    ): CarbonImmutable {
+        $candidate = $requestedTime;
+        $minimumSeparationSeconds = $durationMinutes * 60;
+
+        // A single pass is not always enough: shifting past one sibling can
+        // land within `D` of another. Re-scanning until nothing moves the
+        // candidate converges in at most MAX_INSERTIONS_PER_GAP iterations.
+        $changed = true;
+
+        while ($changed) {
+            $changed = false;
+
+            foreach ($existingTimesInGap as $existing) {
+                $tooClose = abs($candidate->getTimestamp() - $existing->getTimestamp()) < $minimumSeparationSeconds;
+
+                if (! $tooClose) {
+                    continue;
+                }
+
+                $shifted = $existing->addMinutes($durationMinutes);
+
+                if ($shifted->greaterThan($candidate)) {
+                    $candidate = $shifted;
+                    $changed = true;
+                }
+            }
+        }
+
+        return $candidate;
     }
 
     /**

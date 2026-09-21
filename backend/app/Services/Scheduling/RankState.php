@@ -25,5 +25,15 @@ final readonly class RankState
         public bool $isCompleted,
         public ?CarbonImmutable $endedAt,
         public bool $isInProgress,
+        /**
+         * Spec §12.2b — the literal clock time an explicit staff-directed
+         * request (a directed slot claim or a gap insertion) asked for, or
+         * null for an ordinary forward-search (route c) rank.
+         *
+         * When present, `cascadingStartTimes()` uses this directly as the
+         * rank's `nominal_slot_time`, in place of `forRank()`'s flat-Δ
+         * computation — no Δ term is ever added to it, regardless of timing.
+         */
+        public ?CarbonImmutable $requestedSlotTime = null,
     ) {}
 }

@@ -17,6 +17,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
     'sort_key',
     'status',
     'booked_at',
+    'requested_slot_time',
     'called_at',
     'checked_in_at',
     'started_at',
@@ -36,6 +37,9 @@ class Visit extends Model
     {
         return [
             'booked_at' => 'datetime',
+            // Scheduling Spec §12.2b — an input to Expected-Time derivation,
+            // never read by placement, ordering, or capacity logic.
+            'requested_slot_time' => 'datetime',
             'called_at' => 'datetime',
             'checked_in_at' => 'datetime',
             'started_at' => 'datetime',

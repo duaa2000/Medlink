@@ -5,6 +5,7 @@ namespace App\Services\Booking;
 use App\Enums\BookingChannel;
 use App\Enums\ChannelRefusal;
 use App\Enums\PlacementRefusal;
+use App\Enums\PlacementRoute;
 use App\Events\CapacityThresholdReached;
 use App\Exceptions\Booking\BookingRefusedException;
 use App\Exceptions\Booking\DuplicateAttendeeException;
@@ -16,7 +17,9 @@ use App\Models\SessionVisit;
 use App\Models\Visit;
 use App\Services\Availability\DailyBookingWindow;
 use App\Services\Realtime\RealtimeNotifier;
+use App\Services\Scheduling\PlacementResult;
 use App\Services\Scheduling\PositionClaimService;
+use App\Services\Scheduling\SessionPlacement;
 use App\Services\Scheduling\SessionPlacementBuilder;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Carbon;
@@ -125,6 +128,19 @@ class BookingService
                 'sort_key' => $placement->sortKey,
                 'status' => 'booked',
                 'booked_at' => $now,
+                // Spec §12.2b — persisted only for an explicit staff-directed
+                // request; never for an ordinary forward-search (route c)
+                // booking, which never carries a requestedTime.
+                //
+                // ->utc(): Eloquent's datetime cast writes whatever wall-clock
+                // digits the Carbon instance currently displays, without
+                // converting to UTC first — every other persisted timestamp in
+                // this codebase already carries no explicit offset (built from
+                // bare `now()`/app-default tz), so this is the one column that
+                // must be normalized explicitly, or its stored instant would
+                // silently disagree with its own displayed clock digits by the
+                // clinic's UTC offset the moment it round-trips through the DB.
+                'requested_slot_time' => $this->requestedSlotTimeFor($session, $sessionPlacement, $request->requestedTime, $placement)?->utc(),
                 'booked_by_staff_id' => $request->bookedByStaff?->id,
                 'attendee_name' => $request->attendeeName,
                 // Always populated, even for a self-booking: MySQL permits many
@@ -163,6 +179,71 @@ class BookingService
     }
 
     /**
+     * Spec §12.2b — the literal clock-time input a directed/gap-inserted rank's
+     * Expected Time is derived from. Null for every ordinary forward-search
+     * (route c) placement, including the case where a `requestedTime` was
+     * given but fell outside the session's positions and the forward search
+     * took over instead — that placement is route c in substance, and giving
+     * it a `requested_slot_time` would wrongly exclude it from the flat-Δ term
+     * every other route c appointment carries.
+     */
+    private function requestedSlotTimeFor(
+        SessionVisit $session,
+        SessionPlacement $sessionPlacement,
+        ?CarbonImmutable $requestedTime,
+        PlacementResult $placement,
+    ): ?CarbonImmutable {
+        if ($requestedTime === null) {
+            return null;
+        }
+
+        return match ($placement->route) {
+            // A directed slot claim snaps to the claimed position's own
+            // undelayed grid time — unchanged placement arithmetic
+            // (SessionPlacement::nominalTimeFor()), now also the rank's
+            // nominal_slot_time, with no Δ term added.
+            PlacementRoute::DirectedSlotClaim => $sessionPlacement->nominalTimeFor((int) $placement->position),
+            // A gap insertion has no position and so no grid to snap to
+            // (§12.1a); its baseline is the literal requested time as typed,
+            // shifted later only when Decision B's same-gap spacing rule
+            // (§12.7 rules 1/3, scoped to this gap) requires it.
+            PlacementRoute::GapInsertion => $this->claim->resolveGapInsertionTime(
+                $requestedTime,
+                $this->existingGapSiblingTimes($session, (int) $placement->sortKey),
+                $session->consultationDurationMinutes(),
+            ),
+            default => null,
+        };
+    }
+
+    /**
+     * The `requested_slot_time` of every live visit already inserted into the
+     * same gap as `$sortKey` — Decision B's comparison set, scoped to the gap
+     * only (§8.5's originally-adjacent pair this key falls between).
+     *
+     * @return list<CarbonImmutable>
+     */
+    private function existingGapSiblingTimes(SessionVisit $session, int $sortKey): array
+    {
+        $low = intdiv($sortKey, SessionPlacement::KEY_STEP) * SessionPlacement::KEY_STEP;
+        $high = $low + SessionPlacement::KEY_STEP;
+
+        // ->get()->pluck() (Collection::pluck), never Builder::pluck(): the
+        // latter can bypass the model's `requested_slot_time` datetime cast
+        // and return a naive value, silently losing the clinic's timezone
+        // offset and comparing against the wrong instant.
+        return Visit::query()
+            ->where('session_visit_id', $session->id)
+            ->where('status', '!=', 'cancelled')
+            ->whereNotNull('requested_slot_time')
+            ->whereBetween('sort_key', [$low + 1, $high - 1])
+            ->get(['requested_slot_time'])
+            ->pluck('requested_slot_time')
+            ->map(static fn ($time): CarbonImmutable => CarbonImmutable::parse($time))
+            ->all();
+    }
+
+    /**
      * §7.7 — the channel follows the selected session and the creation time,
      * never the creator. Staff are held to the same classification but not to
      * the patient's gate: they may add at any time (§7.4, §9).
@@ -194,7 +275,10 @@ class BookingService
         $isFuture = $sessionDate->greaterThan($today);
 
         $decision = $request->isStaffBooking()
-            ? $this->channels->forStaff($isFuture, $windowState)
+            ? $this->channels->forStaff(
+                $isFuture,
+                $this->window->hasOpened($clinic, (string) $session->session_date, (string) $session->start_time, Carbon::parse($now->toIso8601String())),
+            )
             : $this->channels->forPatient(
                 $isFuture,
                 $windowState,

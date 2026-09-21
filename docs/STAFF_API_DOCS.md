@@ -924,6 +924,8 @@ Note `delay_minutes: 5` for a `09:07` start, not `7`. The delay is frozen at the
 
 While `is_started` is `false` and the planned start has passed, `delay_minutes` climbs in 5-minute steps — `0` for the first four minutes, `5` from the fifth, `10` from the tenth. Show it on the dashboard: it is what patients are seeing.
 
+**Amendment (2026-09-21, Scheduling Spec §12.2b Decision A):** before this date, each appointment's own `expected_time` (queue endpoints, not this session payload) stayed pinned at its nominal, undelayed schedule time throughout the pre-start wait, and the client was expected to separately combine it with this `delay_minutes` figure. That is no longer necessary — a not-yet-started session's per-appointment `expected_time` now already incorporates this same live, floored pre-start delay directly. `delay_minutes` here is still the authoritative session-level figure and nothing about this endpoint changed; only the *other* endpoints that expose `expected_time` now agree with it live, instead of only after Start.
+
 **Bookings continue to be accepted throughout.** A late doctor blocks nothing — not patient booking, not staff additions, not the Daily window's own schedule (which still closes at the planned midpoint regardless, §7.1 of the Scheduling Spec).
 
 #### Building the button

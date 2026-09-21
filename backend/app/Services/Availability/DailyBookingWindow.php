@@ -203,6 +203,18 @@ class DailyBookingWindow
     }
 
     /**
+     * Whether the Daily window's opening moment has passed — independent of
+     * capacity or the midpoint close. Staff are gated only by this (§7.7,
+     * §9); unlike state(), it never falls back to "closed" once opened.
+     */
+    public function hasOpened(Clinic $clinic, string $sessionDate, string $startTime, Carbon $now): bool
+    {
+        $opensAt = $this->opensAt($clinic, $sessionDate, $startTime);
+
+        return $opensAt !== null && $now->greaterThanOrEqualTo($opensAt);
+    }
+
+    /**
      * `null` when the clinic accepts no Daily bookings, or has configured no
      * opening at all — in both cases there is no opening moment to report.
      *

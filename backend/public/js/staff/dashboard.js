@@ -73,9 +73,22 @@
       ? total + ' موعد · ' + remaining + ' متبقٍ'
       : total + ' موعد';
 
-    show(sessionChip, session.is_started || session.status === 'paused');
+    // Spec §12.3a: while the planned start has passed and nobody has pressed
+    // Start, `delay_minutes` already accrues on every fetched session payload
+    // (SessionVisitResource). Since §12.2b Decision A (2026-09-21) the same
+    // live figure also reaches each appointment's own `expected_time`, so
+    // this chip is no longer the only place it is visible — it remains the
+    // session-level summary that tells staff at a glance why the whole queue
+    // has moved, rather than leaving them to infer it per row.
+    const preStartDelay = !session.is_started && session.status !== 'paused' && session.delay_minutes > 0;
+
+    show(sessionChip, session.is_started || session.status === 'paused' || preStartDelay);
     if (sessionChipText) {
-      sessionChipText.textContent = session.status === 'paused' ? 'الاستقبال متوقف مؤقتاً' : 'جلسة استقبال جارية';
+      sessionChipText.textContent = session.status === 'paused'
+        ? 'الاستقبال متوقف مؤقتاً'
+        : preStartDelay
+          ? 'لم تبدأ الجلسة بعد — متأخرة ' + session.delay_minutes + ' دقيقة'
+          : 'جلسة استقبال جارية';
     }
   }
 

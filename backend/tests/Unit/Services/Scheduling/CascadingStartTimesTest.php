@@ -48,16 +48,33 @@ class CascadingStartTimesTest extends TestCase
         return new RankState(slotPosition: $position, isCompleted: false, endedAt: null, isInProgress: true);
     }
 
-    private function starts(array $ranks, string $now = '2026-08-25 09:00:00'): array
+    /** @param  string  $requestedTime  "HH:MM:SS" on the fixture's own 2026-08-25 date. */
+    private function directed(?int $position, string $requestedTime): RankState
     {
+        return new RankState(
+            slotPosition: $position,
+            isCompleted: false,
+            endedAt: null,
+            isInProgress: false,
+            requestedSlotTime: CarbonImmutable::parse("2026-08-25 {$requestedTime}"),
+        );
+    }
+
+    private function starts(
+        array $ranks,
+        string $now = '2026-08-25 09:00:00',
+        int $flatDelaySeconds = 0,
+        ?CarbonImmutable $initialEffectiveFinish = null,
+    ): array {
         return array_map(
             static fn (CarbonImmutable $start): string => $start->format('H:i'),
             $this->calculator->cascadingStartTimes(
                 $this->plannedStart,
                 15,
-                0,
+                $flatDelaySeconds,
                 $ranks,
                 CarbonImmutable::parse($now),
+                $initialEffectiveFinish,
             ),
         );
     }
@@ -193,5 +210,98 @@ class CascadingStartTimesTest extends TestCase
         ], now: '2026-08-25 09:20:00');
 
         $this->assertSame('09:15', $starts[1]);
+    }
+
+    // =================================================================
+    // Spec §12.2b (Decision date 2026-09-21) — requested-time isolation
+    // =================================================================
+
+    /**
+     * A directed/gap-inserted rank publishes exactly its own literal
+     * requested time when nothing genuinely ahead of it overruns — no Δ term
+     * at all, regardless of the flat delay every ordinary rank still carries.
+     */
+    public function test_a_directed_rank_publishes_the_literal_requested_time_with_no_flat_delay(): void
+    {
+        $starts = $this->starts([
+            $this->pending(1), // ordinary, nominal 09:00 + flat Δ
+            $this->directed(11, '10:30:00'),
+        ], now: '2026-08-25 10:35:00', flatDelaySeconds: 110 * 60);
+
+        // Rank 1 (ordinary): 09:00 + 110min = 10:50.
+        $this->assertSame('10:50', $starts[0]);
+    }
+
+    /**
+     * Same rank, but its own predecessor is a genuinely-overrunning ordinary
+     * appointment: the cascade's `max()` still raises it exactly as it would
+     * any other rank — the fix changes the floor, never the ceiling.
+     */
+    public function test_a_directed_rank_is_still_raised_by_a_genuinely_overrunning_predecessor(): void
+    {
+        $starts = $this->starts([
+            $this->completed(1, '2026-08-25 10:50:00'), // finished late
+            $this->directed(null, '10:30:00'), // gap insertion, literal 10:30
+        ], now: '2026-08-25 10:35:00');
+
+        // effective_finish(1) = 10:50 > nominal(2) = 10:30, so max() raises it.
+        $this->assertSame('10:50', $starts[1]);
+    }
+
+    /**
+     * A directed rank's own literal time is used even without a slot position
+     * (gap insertion) — but rank 1's own ordinary finish (09:00 + 15min =
+     * 09:15, exactly one consultation duration, per the existing
+     * "a keyless gap inserted rank still consumes one duration" case above)
+     * still raises it via `max()`, since 09:07 falls before that.
+     */
+    public function test_a_gap_inserted_rank_uses_its_literal_time_unsnapped(): void
+    {
+        $starts = $this->starts([
+            $this->pending(1),
+            $this->directed(null, '09:20:00'), // no slotPosition — a gap insertion, clear of rank 1's finish
+        ], now: '2026-08-25 09:00:00');
+
+        $this->assertSame('09:20', $starts[1]);
+    }
+
+    /**
+     * Decision A (2026-09-21) — pre-Start live delay visibility via a virtual
+     * rank-0 predecessor. Rank 1, itself a directed booking whose own nominal
+     * never carries Δ, still sees the session's live pre-start lateness
+     * through `max(nominal(1), effective_finish(0))`.
+     */
+    public function test_decision_a_virtual_predecessor_reaches_a_directed_rank_1(): void
+    {
+        $liveDelay = $this->plannedStart->addMinutes(45); // e.g. 45min live pre-start delay
+
+        $starts = $this->starts([
+            $this->directed(1, '09:05:00'), // literal time, earlier than the live delay
+        ], now: '2026-08-25 09:50:00', initialEffectiveFinish: $liveDelay);
+
+        // max(09:05 literal, 09:45 virtual predecessor) = 09:45.
+        $this->assertSame('09:45', $starts[0]);
+    }
+
+    /** Decision A's virtual predecessor never lowers a rank whose own literal time is already later. */
+    public function test_decision_a_virtual_predecessor_never_lowers_a_later_literal_time(): void
+    {
+        $liveDelay = $this->plannedStart->addMinutes(10);
+
+        $starts = $this->starts([
+            $this->directed(1, '09:30:00'),
+        ], now: '2026-08-25 09:15:00', initialEffectiveFinish: $liveDelay);
+
+        $this->assertSame('09:30', $starts[0]);
+    }
+
+    /** Without Decision A's seed (post-Start, or the default), rank 1 has no predecessor at all — unchanged behaviour. */
+    public function test_no_virtual_predecessor_by_default_reproduces_todays_behaviour(): void
+    {
+        $starts = $this->starts([
+            $this->pending(1),
+        ], now: '2026-08-25 09:00:00', flatDelaySeconds: 0, initialEffectiveFinish: null);
+
+        $this->assertSame('09:00', $starts[0]);
     }
 }

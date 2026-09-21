@@ -295,6 +295,18 @@ indicator today, only a patient's own `expected_time`. A change that actually mo
 own `expected_time` — the in-progress-overrun case — reaches them as `session.queue_recalculated`
 instead (§7.3), which is what a patient actually cares about.
 
+**Amendment (2026-09-21, Scheduling Spec §12.2b Decision A) — known gap, not yet closed.**
+Since this date, the pre-start delay this event carries is *also* a live input to every
+appointment's own `expected_time` while the session is unstarted (previously it affected only
+this session-level figure). The paragraph above ("a change that actually moves a patient's own
+`expected_time`... reaches them as `session.queue_recalculated`") is therefore no longer fully
+accurate for the pre-start case: `tickPreStartDelays()` (the sweep behind this event) was **not**
+updated to also call `queueMayHaveShifted()`, so a pre-start `expected_time` change is not yet
+pushed live via `session.queue_recalculated` — a client only sees the corrected value on its next
+fetch. Closing this gap (teaching `tickPreStartDelays()` to broadcast both events, mirroring
+`tickInProgressOverruns()`) is tracked as a follow-up, out of scope for the backend-derivation
+change that introduced it. See `docs/LIVE_DELAY_SSE_BROADCASTING.md`'s own 2026-09-21 amendment.
+
 Fired only when `delay_minutes` has genuinely stepped to a new five-minute multiple since the
 last tick — never a repeat of an unchanged value, and never before the first full step (a
 session five minutes old is not yet late; see §12.3a's own floor behaviour). Stops entirely once

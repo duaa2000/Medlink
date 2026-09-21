@@ -459,12 +459,35 @@ class StaffEndpointsTest extends TestCase
      * Spec §12: available from the moment of booking, including in a session
      * that has not started. Rank comes from the internal key, so the second
      * appointment is exactly one consultation later than the first.
+     *
+     * Frozen at exactly the planned start (Spec §12.2b Decision A, 2026-09-21):
+     * since a not-yet-started session's Expected Time now also incorporates
+     * the session's *live* pre-start delay (previously pinned at nominal
+     * throughout the pre-start wait — see
+     * `DelayedSessionExpectedTimeReproductionTest::test_expected_time_reflects_live_pre_start_delay`
+     * for that behavior itself), this test freezes "now" to the instant
+     * nothing has elapsed yet, so it stays about what it always was: that an
+     * unstarted session's queue carries a real, non-null Expected Time at
+     * all — not about how the live delay term behaves, which has its own
+     * dedicated coverage.
      */
     public function test_the_queue_carries_a_real_expected_time_per_appointment(): void
     {
-        $staff = $this->actingAsStaff();
+        // Token issued after freezing "now" (§17's Sanctum token has a
+        // real, short expiration — SANCTUM_EXPIRATION — unrelated to this
+        // test, but freezing the clock to a future date *before* issuing it
+        // would silently invalidate it against that expiry).
+        $clinic = Clinic::factory()->create(['timezone' => 'Asia/Damascus']);
+        $timezone = $clinic->timezone;
+        $sessionDate = Carbon::today($timezone)->addDay()->toDateString();
+
+        Carbon::setTestNow(Carbon::parse($sessionDate.' 09:00:00', $timezone));
+
+        $staffMember = ClinicStaff::factory()->create(['clinic_id' => $clinic->id, 'role' => 'secretary', 'status' => 'active']);
+        $staff = $this->actingAsStaff($staffMember);
+
         $session = SessionVisit::factory()->forClinic($staff->clinic)->create([
-            'session_date' => '2026-08-25',
+            'session_date' => $sessionDate,
             'start_time' => '09:00:00',
             'end_time' => '13:00:00',
             'consultation_duration_minutes' => 15,
@@ -474,12 +497,13 @@ class StaffEndpointsTest extends TestCase
 
         $items = $this->getJson("/api/v1/staff/sessions/{$session->id}/visits")->json('data.items');
 
-        $timezone = $session->clinic->timezone;
         $first = Carbon::parse($items[0]['expected_time'])->setTimezone($timezone);
         $second = Carbon::parse($items[1]['expected_time'])->setTimezone($timezone);
 
         $this->assertSame('09:00', $first->format('H:i'));
         $this->assertSame('09:15', $second->format('H:i'));
+
+        Carbon::setTestNow();
     }
 
     /**

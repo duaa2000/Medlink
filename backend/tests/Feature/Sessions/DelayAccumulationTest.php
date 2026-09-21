@@ -51,6 +51,31 @@ class DelayAccumulationTest extends TestCase
     }
 
     /**
+     * As `openSession()`, but with `actual_started_at` set — required by every
+     * test below that exercises the cascade via `ExpectedTimeResolver`
+     * directly (as opposed to the accumulator/interruption tests above,
+     * which never touch the resolver). Spec §12.2b Decision A (2026-09-21)
+     * made an unstarted session's pre-Start state a **live** input to every
+     * appointment's own Expected Time (see
+     * `DelayedSessionExpectedTimeReproductionTest::test_expected_time_reflects_live_pre_start_delay`),
+     * which these cascade-focused tests never intended to model — they test
+     * §12.2a's recurrence given an already-active session with in-progress
+     * and completed visits, a state genuinely reachable in production only
+     * after Start (`admitNextEligibleVisit()` requires it). Leaving
+     * `actual_started_at` null, as these tests previously did incidentally,
+     * would silently exercise Decision A's pre-Start substitution instead of
+     * the plain §12.2a recurrence these tests are actually about.
+     */
+    private function openStartedSession(): SessionVisit
+    {
+        $session = $this->openSession();
+
+        $session->forceFill(['actual_started_at' => now()])->save();
+
+        return $session->fresh();
+    }
+
+    /**
      * Freezes the clock at a clinic-local wall-clock time today.
      *
      * The session's planned start is composed in the *clinic's* timezone
@@ -190,7 +215,7 @@ class DelayAccumulationTest extends TestCase
      */
     public function test_a_late_consultation_cascades_to_the_next_appointment(): void
     {
-        $session = $this->openSession();
+        $session = $this->openStartedSession();
         $first = $this->visitAt($session, 1000, 1);
         $second = $this->visitAt($session, 2000, 2);
         $second->update(['status' => 'booked']);
@@ -209,7 +234,7 @@ class DelayAccumulationTest extends TestCase
     /** §12.3/§12.2a — a fast consultation cascades nothing; the next slot keeps its nominal time. */
     public function test_a_consultation_finishing_early_cascades_nothing(): void
     {
-        $session = $this->openSession();
+        $session = $this->openStartedSession();
         $first = $this->visitAt($session, 1000, 1);
         $second = $this->visitAt($session, 2000, 2);
         $second->update(['status' => 'booked']);
@@ -229,7 +254,7 @@ class DelayAccumulationTest extends TestCase
      */
     public function test_a_natural_gap_fully_absorbs_the_cascade(): void
     {
-        $session = $this->openSession();
+        $session = $this->openStartedSession();
         // Position 1 (09:00-09:15) slips 10 minutes, finishing at 09:25.
         $first = $this->visitAt($session, 1000, 1);
         // Position 3 (09:30) has a natural gap ahead of it — position 2 (09:15)
@@ -261,7 +286,7 @@ class DelayAccumulationTest extends TestCase
      */
     public function test_a_live_in_progress_overrun_is_visible_before_completion(): void
     {
-        $session = $this->openSession();
+        $session = $this->openStartedSession();
         $first = $this->visitAt($session, 1000, 1); // in_progress, per visitAt()
         $second = $this->visitAt($session, 2000, 2);
         $second->update(['status' => 'booked']);

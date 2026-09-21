@@ -193,7 +193,33 @@
     };
   }
 
-  function announce(visit) {
+  /**
+   * `expected_time`'s clock reading in the clinic's own timezone, as 24-hour
+   * "HH:MM" — the same normalisation `postpone.js`'s `clockOf()` uses, so it
+   * can be compared against the requested "HH:MM" wall-clock value directly.
+   * Comparing the two *display* strings instead (12-hour Arabic vs. bare
+   * "HH:MM") would differ on digits/format even for the identical instant
+   * and falsely flag every booking as diverging.
+   */
+  function clockOf(iso) {
+    return new Date(iso).toLocaleTimeString('en-GB', {
+      hour: '2-digit', minute: '2-digit', hour12: false, timeZone: Api.timezone,
+    });
+  }
+
+  /**
+   * `requestedTime` is the "HH:MM" staff typed for this exact submission
+   * (captured in `send()` before the form resets it), never re-read from
+   * current form state — by the time a slow request resolves, the form may
+   * already be cleared for the next patient.
+   *
+   * A directed booking placed hours into a delayed session correctly
+   * resolves to an Expected Time well past the literal time requested
+   * (Spec §12.1/§12.2a — placement is undelayed, Expected Time is not); this
+   * is expected behaviour, not a fault, so surfacing both values together
+   * with a short reason is a UI clarification only, not a warning.
+   */
+  function announce(visit, requestedTime) {
     // A gap insertion has no number of its own and receives one when called
     // (§7.9). The employee is told that rather than shown a placeholder.
     const where = visit.queue_number === null || visit.queue_number === undefined
@@ -201,16 +227,24 @@
       : 'بالرقم ' + visit.queue_number;
     const expected = Api.formatTime(visit.expected_time);
 
-    Ui.toast('تمت إضافة الموعد ' + where + (expected ? ' — الوقت المتوقع ' + expected : '') + '.');
+    let message = 'تمت إضافة الموعد ' + where + (expected ? ' — الوقت المتوقع ' + expected : '') + '.';
+
+    if (requestedTime && visit.expected_time && requestedTime !== clockOf(visit.expected_time)) {
+      message += ' (تم طلب الساعة ' + Api.formatClockTime(requestedTime) + '، لكن الجلسة متأخرة عن موعدها المخطط.)';
+    }
+
+    Ui.toast(message);
   }
 
   function send(confirmOverCapacity) {
     submitting = true;
     submit.disabled = true;
 
-    return Api.addVisit(session.id, payload(confirmOverCapacity), idempotencyKey)
+    const body = payload(confirmOverCapacity);
+
+    return Api.addVisit(session.id, body, idempotencyKey)
       .then((res) => {
-        announce(res.data);
+        announce(res.data, body.requested_time);
         // A new logical booking gets a new key; the form resets for the next
         // patient rather than navigating away, which is how a queue of
         // walk-ins is actually entered.

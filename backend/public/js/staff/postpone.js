@@ -454,6 +454,21 @@
           });
         }
 
+        // §11a.3 rejection 1: the patient already holds a real promise
+        // (published_expected_time) and the requested time cannot clear it.
+        // Same pattern as dashboard.js's CURRENT_PATIENT_EXISTS handling —
+        // read error.details and tell staff the exact time to retry against,
+        // rather than falling through to the generic toast below.
+        if (error.status === 409 && error.code === 'POSTPONE_WOULD_MOVE_EARLIER' && error.details) {
+          const publishedTime = Api.formatTime(error.details.published_expected_time);
+          Ui.toast(
+            'هذا المريض موعود له بالفعل الساعة ' + (publishedTime || '—')
+              + '. الرجاء اختيار وقت لاحق لهذا الموعد.',
+            'error',
+          );
+          return null;
+        }
+
         Ui.toastError(error);
         return null;
       });

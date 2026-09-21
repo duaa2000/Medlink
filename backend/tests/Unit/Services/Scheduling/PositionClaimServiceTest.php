@@ -537,4 +537,86 @@ class PositionClaimServiceTest extends TestCase
         $this->assertSame(2, $result->position, '09:22 floors into position 2, whose nominal time is 09:15, not 09:22.');
         $this->assertSame(2000, $result->sortKey);
     }
+
+    // =================================================================
+    // Decision B (2026-09-21) — same-gap collision/spacing for
+    // resolveGapInsertionTime(), resolving the former Open Question 6.
+    // =================================================================
+
+    /** No existing siblings in the gap — the requested time is used exactly as-is. */
+    public function test_gap_insertion_time_is_unchanged_when_no_sibling_exists(): void
+    {
+        $resolved = $this->service->resolveGapInsertionTime($this->at('09:07'), [], 15);
+
+        $this->assertTrue($resolved->equalTo($this->at('09:07')));
+    }
+
+    /** A tie with an existing sibling is shifted later by exactly one consultation duration. */
+    public function test_gap_insertion_time_ties_with_a_sibling_are_shifted_later_by_one_duration(): void
+    {
+        $resolved = $this->service->resolveGapInsertionTime(
+            $this->at('09:07'),
+            [$this->at('09:07')],
+            15,
+        );
+
+        $this->assertTrue($resolved->equalTo($this->at('09:22')));
+    }
+
+    /** A near-tie (landing within less than D of a sibling) is also shifted clear. */
+    public function test_gap_insertion_time_within_the_minimum_separation_is_shifted_clear(): void
+    {
+        $resolved = $this->service->resolveGapInsertionTime(
+            $this->at('09:10'), // 3 minutes after the sibling — less than D=15
+            [$this->at('09:07')],
+            15,
+        );
+
+        $this->assertTrue($resolved->equalTo($this->at('09:22')), 'Shifted to exactly one duration after the sibling it collided with.');
+    }
+
+    /** A request already clear of every sibling by at least D is never shifted. */
+    public function test_gap_insertion_time_already_clear_is_unchanged(): void
+    {
+        $resolved = $this->service->resolveGapInsertionTime(
+            $this->at('09:30'), // 23 minutes after the sibling — already >= D=15
+            [$this->at('09:07')],
+            15,
+        );
+
+        $this->assertTrue($resolved->equalTo($this->at('09:30')));
+    }
+
+    /**
+     * The cap on how many insertions one gap may hold (§8.5, 3 per gap) is
+     * enforced entirely by `insertIntoGapAfter()`'s own key arithmetic,
+     * upstream of and independent from this method — Decision B changes
+     * only what *Expected Time* a gap insertion computes, never whether it
+     * is permitted. A 4th insertion is still rejected outright.
+     */
+    public function test_the_3_per_gap_cap_is_unaffected_by_decision_b(): void
+    {
+        $result = $this->service->claim(
+            $this->placement(claimedKeys: [
+                2000, 2250, 2500, 2750, // position 2 plus 3 already-capped insertions
+            ]),
+            $this->at('08:00'),
+            $this->at('09:20'), // still lands on position 2's window
+        );
+
+        $this->assertFalse($result->isPlaced());
+        $this->assertSame(PlacementRefusal::GapFull, $result->refusal);
+    }
+
+    /** Chained collisions resolve iteratively: shifting past one sibling can land within D of another. */
+    public function test_gap_insertion_time_resolves_a_chain_of_collisions(): void
+    {
+        $resolved = $this->service->resolveGapInsertionTime(
+            $this->at('09:07'),
+            [$this->at('09:07'), $this->at('09:22')], // two siblings, back to back
+            15,
+        );
+
+        $this->assertTrue($resolved->equalTo($this->at('09:37')), 'Shifted past both siblings, not just the first.');
+    }
 }
