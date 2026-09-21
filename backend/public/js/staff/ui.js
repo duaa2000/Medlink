@@ -151,6 +151,37 @@ window.MedLinkStaffUi = (function () {
     return wrap;
   }
 
+  /**
+   * A grid of time-slot buttons between a session's start_time/end_time,
+   * stepped by the clinic's standard appointment duration — the shortcuts
+   * offered by both the add-patient and postpone "specify a time" pickers.
+   * These are shortcuts only, never an availability list: the server decides
+   * where the appointment actually lands (STAFF_API_DOCS.md §7.9).
+   *
+   * `options`: `session` (the session whose hours to slice, or null),
+   * `duration` (minutes), `selected` (the currently chosen "HH:MM", or
+   * null), `onSelect(clock)` (called with the clicked slot's "HH:MM").
+   */
+  function renderSlotGrid(container, options) {
+    container.textContent = '';
+
+    const session = options.session;
+    if (!session) return;
+
+    const start = Api.minutesOfDay(session.start_time);
+    const end = Api.minutesOfDay(session.end_time);
+    if (start === null || end === null) return;
+
+    for (let minute = start; minute < end; minute += options.duration) {
+      const clock = Api.clockFromMinutes(minute);
+      const button = el('button', 'ml-slot', Api.formatClockTime(clock));
+      button.type = 'button';
+      button.setAttribute('aria-pressed', String(clock === options.selected));
+      button.addEventListener('click', () => options.onSelect(clock));
+      container.appendChild(button);
+    }
+  }
+
   function skeletonRows(count) {
     const frag = document.createDocumentFragment();
     for (let i = 0; i < count; i += 1) {
@@ -413,6 +444,7 @@ window.MedLinkStaffUi = (function () {
     queueNumber,
     queueRow,
     emptyState,
+    renderSlotGrid,
     skeletonRows,
     replaceChildren,
     el,

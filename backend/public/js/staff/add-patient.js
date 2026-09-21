@@ -67,28 +67,36 @@
   function renderDays() {
     dayGrid.textContent = '';
 
-    // The next seven calendar days, marked scheduled or closed from the
-    // weekly templates. Reading templates rather than probing each date keeps
-    // this picker free of side effects — asking for a session by date
-    // materializes it (§7.1), and merely drawing a calendar must not.
+    // The next seven calendar days, kept only where the weekly templates
+    // schedule a working day — a closed day earns no button at all rather
+    // than a disabled "مغلق" one. Reading templates rather than probing each
+    // date keeps this picker free of side effects — asking for a session by
+    // date materializes it (§7.1), and merely drawing a calendar must not.
+    const days = [];
     for (let offset = 0; offset < 7; offset += 1) {
       const date = Api.shiftDate(today, offset);
-      const template = templateFor(date);
+      if (templateFor(date)) days.push({ date, offset });
+    }
 
+    if (!days.length) {
+      dayGrid.appendChild(Ui.emptyState('event_busy', 'لا أيام دوام ضمن الأسبوع القادم',
+        'استخدم «أو تاريخ آخر» لاختيار يوم لاحق.'));
+      return;
+    }
+
+    days.forEach(({ date, offset }) => {
       const button = Ui.el('button', 'ml-day');
       button.type = 'button';
-      button.disabled = !template;
       button.setAttribute('aria-pressed', String(date === selectedDate));
 
       const weekdayName = new Date(date + 'T00:00:00').toLocaleDateString('ar-SY', { weekday: 'long' });
       button.appendChild(Ui.el('strong', null, offset === 0 ? 'اليوم' : weekdayName));
-      button.appendChild(Ui.el('span', null, template
-        ? new Date(date + 'T00:00:00').toLocaleDateString('ar-SY', { day: 'numeric', month: 'long' })
-        : 'مغلق'));
+      button.appendChild(Ui.el('span', null,
+        new Date(date + 'T00:00:00').toLocaleDateString('ar-SY', { day: 'numeric', month: 'long' })));
 
       button.addEventListener('click', () => selectDate(date));
       dayGrid.appendChild(button);
-    }
+    });
   }
 
   function selectDate(date) {

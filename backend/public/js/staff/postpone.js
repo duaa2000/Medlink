@@ -1,13 +1,34 @@
 /**
- * Postponement (design 1g), STAFF_API_DOCS.md §7.7.
+ * Postponement (selection-driven), STAFF_API_DOCS.md §7.7.
  *
- * One route, four shapes, chosen by mode (single | group) and by whether a
- * target session is named:
+ * No mode switch in the UI. Staff build the set of appointments to postpone
+ * by checking rows directly in the "المرضى المتأثرون" list; `mode` is derived
+ * from that selection when the payload is built — one checked appointment is
+ * `single`, more than one is `group` — never from a toggle. Whatever is
+ * checked must form one unbroken run in that day's eligible appointments
+ * (contiguousGroupRun()); a gap disables submission rather than being
+ * silently widened into a wider from_time/to_time range.
+ *
+ * The wire shapes this derived `mode` still produces, by destination:
  *
  *   single  + same day    visit_id, target_time
  *   single  + other day   visit_id, target_session_id, optional target_time
  *   group   + same day    from_time, optional to_time, shift_minutes
- *   group   + other day   from_time, optional to_time, target_session_id
+ *   group   + other day   from_time, optional to_time, target_session_id, optional target_time
+ *
+ * Target time, by destination: a different-day move (either size) offers the
+ * "specify a time, or let the system place it" toggle copied from the
+ * add-patient screen (mlPostponeTimeToggle/mlPostponeTimeSection) — off by
+ * default, in which case target_time is left out of the payload entirely so
+ * the target session's own placement decides. A same-day single move keeps
+ * its own plain, required #mlTargetTime input with no toggle: there is no
+ * approved same-day, no-time-given placement rule for a single postponement.
+ * PostponeSessionRequest::rules() requires target_time there (target_session_id
+ * absent, mode single) and PostponementService::moveWithinTheDay() has no
+ * fallback for a null one — adding a toggle to that case would need a backend
+ * decision this change does not have (CLAUDE.md §7). A same-day group move is
+ * untouched — it uses a uniform delay, not a discrete time, so no toggle
+ * applies to it either.
  *
  * The exchange is: describe, then confirm. The first request carries
  * confirm: false and is expected to come back 409 with each appointment's
@@ -24,19 +45,13 @@
   const Api = window.MedLinkStaffApi;
   const Ui = window.MedLinkStaffUi;
 
-  const modeSingle = document.getElementById('mlModeSingle');
-  const modeGroup = document.getElementById('mlModeGroup');
-  const modeSingleHint = document.getElementById('mlModeSingleHint');
   const targetOtherDay = document.getElementById('mlTargetOtherDay');
   const targetSameDay = document.getElementById('mlTargetSameDay');
 
   const sourceDate = document.getElementById('mlSourceDate');
   const sourceSummary = document.getElementById('mlSourceSummary');
-  const groupPicker = document.getElementById('mlGroupPicker');
-  const groupPickerList = document.getElementById('mlGroupPickerList');
 
-  const sameDayFields = document.getElementById('mlSameDayFields');
-  const singleTargetTime = document.getElementById('mlSingleTargetTime');
+  const sameDayTargetTime = document.getElementById('mlSameDayTargetTime');
   const targetTime = document.getElementById('mlTargetTime');
   const groupShift = document.getElementById('mlGroupShift');
   const shiftMinutes = document.getElementById('mlShiftMinutes');
@@ -44,6 +59,13 @@
   const otherDayFields = document.getElementById('mlOtherDayFields');
   const targetDayGrid = document.getElementById('mlTargetDayGrid');
   const targetExactDate = document.getElementById('mlTargetExactDate');
+
+  const otherDayTimeField = document.getElementById('mlOtherDayTimeField');
+  const postponeTimeToggle = document.getElementById('mlPostponeTimeToggle');
+  const postponeTimeSection = document.getElementById('mlPostponeTimeSection');
+  const postponeSlotGrid = document.getElementById('mlPostponeSlotGrid');
+  const postponeExactTime = document.getElementById('mlPostponeExactTime');
+  const postponeNoTimeHint = document.getElementById('mlPostponeNoTimeHint');
 
   const affectedList = document.getElementById('mlAffectedList');
   const affectedCount = document.getElementById('mlAffectedCount');
@@ -60,16 +82,23 @@
   const requestedVisitId = params.get('visit') ? Number(params.get('visit')) : null;
 
   let date = params.get('date') || Api.clinicToday();
-  let mode = requestedVisitId ? 'single' : 'group';
   let differentDay = true;
   let templates = [];
   let session = null;
   let visits = [];
-  let selectedVisit = null;
   let targetDate = null;
   let submitting = false;
-  /** Group mode: ids of the appointments checked in the picker. */
-  let selectedGroupIds = new Set();
+  /** Ids of the appointments checked in the "المرضى المتأثرون" list. */
+  let selectedIds = new Set();
+  /** The `?visit=` pre-check is applied once, the first time it loads. */
+  let visitPreselectionApplied = false;
+  /** The target day's own session, loaded once a target date is chosen — for
+   *  the different-day "specify a time" slot grid only. */
+  let targetSession = null;
+  /** The clinic's standard appointment duration, for that same slot grid. */
+  let duration = 15;
+  /** The time picked in the different-day toggle's slot grid or manual input. */
+  let otherDaySelectedTime = null;
 
   /* --------------------------------------------------------- helpers */
 
@@ -78,14 +107,9 @@
     return templates.find((entry) => entry.day_of_week === weekday) || null;
   }
 
-  /** The appointments a group request may pick from, in queue order. */
+  /** The appointments that may be picked, in queue order. */
   function eligibleVisits() {
     return visits.filter((visit) => !Ui.isTerminal(visit.status) && visit.expected_time);
-  }
-
-  /** The appointments actually checked in the picker, in queue order. */
-  function checkedVisits() {
-    return eligibleVisits().filter((visit) => selectedGroupIds.has(visit.id));
   }
 
   /**
@@ -93,13 +117,14 @@
    * eligible list — i.e. no unchecked eligible appointment sits between two
    * checked ones. `null` when nothing is checked or the pick has a gap: a
    * gap has no from_time/to_time range that reproduces it (§7.7), so it must
-   * never be silently rounded up to a wider range than what was checked.
+   * never be silently rounded up to a wider range than what was checked. A
+   * single checked row trivially satisfies this.
    */
   function contiguousGroupRun() {
     const eligible = eligibleVisits();
     const indices = [];
     eligible.forEach((visit, index) => {
-      if (selectedGroupIds.has(visit.id)) indices.push(index);
+      if (selectedIds.has(visit.id)) indices.push(index);
     });
     if (!indices.length) return null;
 
@@ -117,32 +142,21 @@
     });
   }
 
-  function affected() {
-    if (mode === 'single') return selectedVisit ? [selectedVisit] : [];
-    return checkedVisits();
-  }
-
   /* --------------------------------------------------------- rendering */
 
-  function renderModes() {
-    modeSingle.setAttribute('aria-pressed', String(mode === 'single'));
-    modeGroup.setAttribute('aria-pressed', String(mode === 'group'));
-
-    modeSingleHint.textContent = selectedVisit
-      ? (selectedVisit.attendee_name || (selectedVisit.patient && selectedVisit.patient.full_name) || '')
-        + ' · ' + (Api.formatTime(selectedVisit.expected_time) || '')
-      : 'يُفتح من إجراءات المريض في الجدول';
-
-    modeSingle.disabled = !selectedVisit;
-    groupPicker.hidden = mode !== 'group';
-  }
-
-  function renderGroupPicker() {
+  /**
+   * The one list that is both the preview and the selection control: every
+   * eligible appointment of the source day, each a checkbox row. Rebuilt
+   * only when the underlying set of appointments changes (load, date
+   * change) — a checkbox's own change handler calls renderSummary() alone,
+   * so ticking a box never rebuilds the row it lives on.
+   */
+  function renderAffectedList() {
     const eligible = eligibleVisits();
-    groupPickerList.textContent = '';
+    affectedList.textContent = '';
 
     if (!eligible.length) {
-      groupPickerList.appendChild(Ui.emptyState('group_off', 'لا مواعيد متاحة للتأجيل',
+      affectedList.appendChild(Ui.emptyState('group_off', 'لا مواعيد متاحة للتأجيل',
         'لا مواعيد قابلة للتأجيل في هذا اليوم.'));
       return;
     }
@@ -155,11 +169,10 @@
       checkbox.className = 'form-check-input flex-shrink-0';
       checkbox.setAttribute('aria-label', 'تحديد موعد '
         + (visit.attendee_name || (visit.patient && visit.patient.full_name) || ''));
-      checkbox.checked = selectedGroupIds.has(visit.id);
+      checkbox.checked = selectedIds.has(visit.id);
       checkbox.addEventListener('change', () => {
-        if (checkbox.checked) selectedGroupIds.add(visit.id);
-        else selectedGroupIds.delete(visit.id);
-        renderAffected();
+        if (checkbox.checked) selectedIds.add(visit.id);
+        else selectedIds.delete(visit.id);
         renderSummary();
       });
       row.appendChild(checkbox);
@@ -168,7 +181,7 @@
       row.appendChild(Ui.el('span', 'flex-fill fw-bold text-truncate',
         visit.attendee_name || (visit.patient && visit.patient.full_name) || '—'));
       row.appendChild(Ui.el('span', 'ml-cell-time', Api.formatTime(visit.expected_time) || '—'));
-      groupPickerList.appendChild(row);
+      affectedList.appendChild(row);
     });
   }
 
@@ -179,58 +192,85 @@
     targetSameDay.className = 'btn flex-fill ' + (differentDay ? 'ml-btn-outline' : 'ml-btn-primary');
 
     otherDayFields.hidden = !differentDay;
-    sameDayFields.hidden = differentDay;
-    singleTargetTime.hidden = mode !== 'single';
-    groupShift.hidden = mode !== 'group';
+
+    const run = contiguousGroupRun();
+    const isGroup = Boolean(run && run.length > 1);
+
+    // Exactly one of the three is ever shown: same-day single keeps its
+    // plain required input; same-day group uses the uniform delay; any
+    // different-day pick, either size, gets the specify-or-nearest toggle.
+    sameDayTargetTime.hidden = differentDay || isGroup;
+    groupShift.hidden = differentDay || !isGroup;
+    otherDayTimeField.hidden = !differentDay;
+  }
+
+  /**
+   * The different-day "specify a time" slot grid, scoped to whatever session
+   * the currently chosen target date resolves to. Mirrors add-patient.js's
+   * renderSlots() through the shared Ui.renderSlotGrid() helper.
+   */
+  function renderPostponeSlots() {
+    Ui.renderSlotGrid(postponeSlotGrid, {
+      session: targetSession,
+      duration,
+      selected: otherDaySelectedTime,
+      onSelect: (clock) => {
+        otherDaySelectedTime = clock;
+        postponeExactTime.value = clock;
+        renderPostponeSlots();
+        renderSummary();
+      },
+    });
+  }
+
+  /** Mirrors add-patient.js's renderTimeSection() for the same toggle. */
+  function renderPostponeTimeToggle() {
+    const on = postponeTimeToggle.checked;
+    postponeTimeSection.hidden = !on;
+    postponeNoTimeHint.hidden = on;
+    if (!on) {
+      otherDaySelectedTime = null;
+      postponeExactTime.value = '';
+    }
+    renderSummary();
   }
 
   function renderTargetDays() {
     targetDayGrid.textContent = '';
 
     // A target must be strictly later than the source (§7.7), so the strip
-    // starts the day after it.
+    // starts the day after it. Kept only where the weekly templates schedule
+    // a working day — a closed day earns no button at all rather than a
+    // disabled "مغلق" one.
+    const days = [];
     for (let offset = 1; offset <= 6; offset += 1) {
       const day = Api.shiftDate(date, offset);
-      const template = templateFor(day);
+      if (templateFor(day)) days.push(day);
+    }
 
+    if (!days.length) {
+      targetDayGrid.appendChild(Ui.emptyState('event_busy', 'لا أيام دوام ضمن الأسبوع القادم',
+        'استخدم «أو تاريخ آخر» لاختيار يوم لاحق.'));
+      return;
+    }
+
+    days.forEach((day) => {
       const button = Ui.el('button', 'ml-day');
       button.type = 'button';
-      button.disabled = !template;
       button.setAttribute('aria-pressed', String(day === targetDate));
 
       button.appendChild(Ui.el('strong', null,
         new Date(day + 'T00:00:00').toLocaleDateString('ar-SY', { weekday: 'long' })));
-      button.appendChild(Ui.el('span', null, template
-        ? new Date(day + 'T00:00:00').toLocaleDateString('ar-SY', { day: 'numeric', month: 'long' })
-        : 'مغلق'));
+      button.appendChild(Ui.el('span', null,
+        new Date(day + 'T00:00:00').toLocaleDateString('ar-SY', { day: 'numeric', month: 'long' })));
 
       button.addEventListener('click', () => {
         targetDate = day;
         renderTargetDays();
         renderSummary();
+        loadTargetSession();
       });
       targetDayGrid.appendChild(button);
-    }
-  }
-
-  function renderAffected() {
-    const rows = affected();
-    affectedList.textContent = '';
-    affectedCount.textContent = String(rows.length);
-
-    if (!rows.length) {
-      affectedList.appendChild(Ui.emptyState('group_off', 'لا مواعيد محددة',
-        mode === 'single' ? 'افتح التأجيل من إجراءات المريض في الجدول.' : 'اختر فترة زمنية.'));
-      return;
-    }
-
-    rows.forEach((visit) => {
-      const row = Ui.el('div', 'ml-affected-row');
-      row.appendChild(Ui.queueNumber(visit, true));
-      row.appendChild(Ui.el('span', 'flex-fill fw-bold text-truncate',
-        visit.attendee_name || (visit.patient && visit.patient.full_name) || '—'));
-      row.appendChild(Ui.el('span', 'ml-cell-time', Api.formatTime(visit.expected_time) || '—'));
-      affectedList.appendChild(row);
     });
   }
 
@@ -243,30 +283,28 @@
     sourceSummary.textContent = session ? remaining + ' موعد متبقٍ' : 'لا دوام في هذا اليوم';
     topbarCount.textContent = session ? remaining + ' موعد متبقٍ' : '';
 
-    const rows = affected();
-    submitLabel.textContent = rows.length > 1 ? 'تأجيل الـ' + rows.length + ' مواعيد' : 'تأجيل الموعد';
+    const run = contiguousGroupRun();
+    affectedCount.textContent = String(selectedIds.size);
+    submitLabel.textContent = selectedIds.size > 1 ? 'تأجيل الـ' + selectedIds.size + ' مواعيد' : 'تأجيل الموعد';
+
+    renderDestination();
 
     let blocker = null;
     if (!session) blocker = 'لا دوام في هذا اليوم.';
-    else if (mode === 'group' && !selectedGroupIds.size) blocker = 'اختر المواعيد المراد تأجيلها.';
-    else if (mode === 'group' && !contiguousGroupRun()) {
-      blocker = 'يجب أن تكون المواعيد المحددة متتالية في القائمة دون ترك موعد بينها غير محدد.';
-    }
-    else if (!rows.length) blocker = 'اختر الموعد أو الفترة أولاً.';
+    else if (!selectedIds.size) blocker = 'اختر المواعيد المراد تأجيلها.';
+    else if (!run) blocker = 'يجب أن تكون المواعيد المحددة متتالية في القائمة دون ترك موعد بينها غير محدد.';
     else if (differentDay && !targetDate) blocker = 'اختر اليوم الجديد.';
-    else if (!differentDay && mode === 'single' && !targetTime.value) blocker = 'اختر الوقت الجديد.';
-    else if (!differentDay && mode === 'group' && !(Number(shiftMinutes.value) > 0)) blocker = 'أدخل عدد الدقائق.';
+    else if (!differentDay && run.length === 1 && !targetTime.value) blocker = 'اختر الوقت الجديد.';
+    else if (!differentDay && run.length > 1 && !(Number(shiftMinutes.value) > 0)) blocker = 'أدخل عدد الدقائق.';
 
     hint.textContent = blocker || '';
     submit.disabled = submitting || Boolean(blocker);
   }
 
   function render() {
-    renderModes();
     renderDestination();
     renderTargetDays();
-    renderGroupPicker();
-    renderAffected();
+    renderAffectedList();
     renderSummary();
   }
 
@@ -280,17 +318,19 @@
       })
       .then((res) => {
         visits = res.data.items || [];
-        selectedVisit = requestedVisitId
-          ? visits.find((visit) => visit.id === requestedVisitId) || null
-          : null;
-        if (!selectedVisit && mode === 'single') mode = 'group';
+
+        if (requestedVisitId && !visitPreselectionApplied) {
+          const target = visits.find((visit) => visit.id === requestedVisitId);
+          if (target) selectedIds.add(target.id);
+          visitPreselectionApplied = true;
+        }
+
         render();
       })
       .catch((error) => {
         if (error.status === 404) {
           session = null;
           visits = [];
-          selectedVisit = null;
           render();
           return;
         }
@@ -298,31 +338,74 @@
       });
   }
 
+  /**
+   * The target day's own session, for the different-day "specify a time"
+   * slot grid only — mirrors add-patient.js's loadSession(). Not needed for
+   * the request itself: resolveTargetSession() (below) re-resolves it at
+   * submit time regardless, same as before this change.
+   */
+  function loadTargetSession() {
+    targetSession = null;
+    otherDaySelectedTime = null;
+    postponeExactTime.value = '';
+    renderPostponeSlots();
+    renderSummary();
+
+    if (!targetDate) return Promise.resolve();
+
+    return Api.sessionByDate(targetDate)
+      .then((res) => {
+        targetSession = res.data;
+        renderPostponeSlots();
+        renderSummary();
+      })
+      .catch((error) => {
+        if (error.status === 404) {
+          renderSummary();
+          return;
+        }
+        Ui.toastError(error);
+      });
+  }
+
+  /** Mirrors add-patient.js's loadSettings(). */
+  function loadDuration() {
+    return Api.settings().then((res) => {
+      duration = res.data.standard_appointment_duration_minutes || 15;
+    }).catch(() => {
+      // A missing duration only affects the slot-grid shortcuts; the manual
+      // time input and the server's own placement are unaffected.
+    });
+  }
+
   /* --------------------------------------------------------- submit */
 
   function basePayload() {
-    const body = { mode };
+    const run = contiguousGroupRun();
+    const isGroup = run.length > 1;
+    const body = { mode: isGroup ? 'group' : 'single' };
 
-    if (mode === 'single') {
-      body.visit_id = selectedVisit.id;
-    } else {
+    if (isGroup) {
       // The endpoint still selects a group by a from_time/to_time range
       // (§7.7); this converts the checked, contiguous run into the
       // equivalent range so the server matches exactly what was checked and
       // nothing else.
-      const run = contiguousGroupRun();
       body.from_time = clockOf(run[0]);
       body.to_time = clockOf(run[run.length - 1]);
+    } else {
+      body.visit_id = run[0].id;
     }
 
     if (differentDay) {
       // target_session_id is added by the caller, once the target date has
-      // been resolved to a session id.
-      if (mode === 'single' && targetTime.value) body.target_time = targetTime.value;
-    } else if (mode === 'single') {
-      body.target_time = targetTime.value;
-    } else {
+      // been resolved to a session id. Optional in both shapes here — the
+      // toggle being off means "let the target's own placement decide," so
+      // target_time is left out entirely rather than sent empty.
+      if (postponeTimeToggle.checked && otherDaySelectedTime) body.target_time = otherDaySelectedTime;
+    } else if (isGroup) {
       body.shift_minutes = Number(shiftMinutes.value);
+    } else {
+      body.target_time = targetTime.value;
     }
 
     return body;
@@ -392,16 +475,6 @@
 
   /* --------------------------------------------------------- wiring */
 
-  modeSingle.addEventListener('click', () => {
-    if (!selectedVisit) return;
-    mode = 'single';
-    render();
-  });
-  modeGroup.addEventListener('click', () => {
-    mode = 'group';
-    render();
-  });
-
   targetOtherDay.addEventListener('click', () => { differentDay = true; render(); });
   targetSameDay.addEventListener('click', () => { differentDay = false; render(); });
 
@@ -410,7 +483,8 @@
     date = sourceDate.value;
     targetDate = null;
     // A new day means an entirely different set of appointments to pick from.
-    selectedGroupIds = new Set();
+    selectedIds = new Set();
+    loadTargetSession();
     load();
   });
 
@@ -419,14 +493,22 @@
       targetDate = targetExactDate.value;
       renderTargetDays();
       renderSummary();
+      loadTargetSession();
     }
   });
 
   [targetTime, shiftMinutes].forEach((input) => {
     input.addEventListener('input', () => {
-      renderAffected();
       renderSummary();
     });
+  });
+
+  postponeTimeToggle.addEventListener('change', renderPostponeTimeToggle);
+
+  postponeExactTime.addEventListener('change', () => {
+    otherDaySelectedTime = postponeExactTime.value || null;
+    renderPostponeSlots();
+    renderSummary();
   });
 
   if (window.MedLinkStaffShortcuts) {
@@ -436,7 +518,8 @@
   sourceDate.value = date;
   targetExactDate.min = Api.shiftDate(date, 1);
 
-  Api.templates()
+  loadDuration()
+    .then(() => Api.templates())
     .then((res) => {
       templates = (res.data && res.data.items) || [];
       return load();
