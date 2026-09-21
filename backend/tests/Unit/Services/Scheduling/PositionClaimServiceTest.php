@@ -106,16 +106,38 @@ class PositionClaimServiceTest extends TestCase
     }
 
     /**
-     * Spec §8.4 route (b) corollary: a requested time on a free but elapsed
-     * position falls back to the forward search rather than publishing a past
-     * Expected Time.
+     * Spec §8.4a (v7): a requested time on a free but elapsed position no
+     * longer silently falls back to the forward search (the pre-v7 defect
+     * §8.4a closes) — it proposes that same forward alternative and requires
+     * explicit confirmation before it is used.
      */
-    public function test_a_requested_time_that_has_already_passed_falls_back_to_the_forward_search(): void
+    public function test_a_requested_time_that_has_already_passed_proposes_the_forward_alternative(): void
     {
         $result = $this->service->claim($this->placement(), $this->at('10:00'), $this->at('09:15'));
 
+        $this->assertTrue($result->needsConfirmation());
+        $this->assertFalse($result->isPlaced());
+        $this->assertSame(PlacementRoute::ForwardSlotClaim, $result->proposedAlternative->route);
+        $this->assertSame(
+            5,
+            $result->proposedAlternative->position,
+            '10:00 falls in position 5, which is the first future one.'
+        );
+    }
+
+    /** Confirming the proposal above accepts that same forward alternative directly. */
+    public function test_confirming_the_proposal_claims_the_forward_alternative(): void
+    {
+        $result = $this->service->claim(
+            $this->placement(),
+            $this->at('10:00'),
+            $this->at('09:15'),
+            confirmProposedAlternative: true,
+        );
+
+        $this->assertTrue($result->isPlaced());
         $this->assertSame(PlacementRoute::ForwardSlotClaim, $result->route);
-        $this->assertSame(5, $result->position, '10:00 falls in position 5, which is the first future one.');
+        $this->assertSame(5, $result->position);
     }
 
     // ----------------------------------------------- route (a), gap insertion

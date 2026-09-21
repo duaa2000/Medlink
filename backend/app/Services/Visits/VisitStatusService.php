@@ -9,11 +9,7 @@ use App\Models\ClinicStaff;
 use App\Models\SessionVisit;
 use App\Models\Visit;
 use App\Services\Realtime\RealtimeNotifier;
-use App\Services\Scheduling\ExpectedTimeCalculator;
-use App\Services\Sessions\SessionDelayService;
 use App\Services\Sessions\SessionLifecycleService;
-use App\Services\Sessions\SessionSchedule;
-use Carbon\CarbonImmutable;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -25,17 +21,22 @@ use Illuminate\Support\Facades\DB;
  *  - No transition ever changes a queue number, anyone's or its own
  *    (Scheduling Spec §3 rule 5, §11).
  *  - Nothing is pulled forward. Cancelling or marking a no-show frees clock time
- *    but advances nobody (§11, §13). Completing a consultation may add to the
- *    session's delay, never subtract from it, so this service can only ever push
- *    later times later.
+ *    but advances nobody (§11, §13).
+ *
+ * **v7 §12.2a (proposed): this class no longer accumulates ordinary
+ * consultation slip.** Before v7, completing a consultation late added the
+ * overrun to the session's single `Δ` scalar here (`accumulateSlip()`,
+ * removed). Under the cascading recurrence, slip is derived on read directly
+ * from `started_at`/`ended_at` (`ExpectedTimeCalculator::cascadingStartTimes()`)
+ * — nothing is written at completion time any more. `SessionLifecycleService`
+ * still writes `accumulated_delay_seconds` for the two sources §12.2a keeps
+ * flat: the frozen pre-start seed (`start()`) and pause/resume interruptions
+ * (`resume()`).
  */
 class VisitStatusService
 {
     public function __construct(
         private readonly SessionLifecycleService $sessions,
-        private readonly SessionSchedule $schedule,
-        private readonly SessionDelayService $delay,
-        private readonly ExpectedTimeCalculator $expectedTime,
         private readonly RealtimeNotifier $realtime,
     ) {}
 
@@ -102,11 +103,10 @@ class VisitStatusService
                 ...$this->timestampsFor($status, $locked),
             ]);
 
-            // Spec §12.2 — a finished consultation is the primary delay signal,
-            // and the only one needed for the ordinary case.
+            // v7 §12.2a (proposed): ordinary slip is no longer accumulated
+            // here — it is derived on read from started_at/ended_at. See the
+            // class docblock.
             if ($status === 'completed') {
-                $this->accumulateSlip($locked->fresh());
-
                 // OPERATIONAL_MODEL_EXAMINE_NOW.md — "End consultation" auto-
                 // advances the queue: the room just freed, so the next eligible
                 // patient by internal ordering key becomes current automatically.
@@ -182,7 +182,6 @@ class VisitStatusService
                 }
 
                 $current->update(['status' => 'completed', 'ended_at' => now()]);
-                $this->accumulateSlip($current->fresh());
                 $endedCurrent = $current->fresh();
             }
 
@@ -296,57 +295,6 @@ class VisitStatusService
 
             return $locked->fresh();
         });
-    }
-
-    /**
-     * Spec §12.2/§12.3 — compare a finished consultation against the end time
-     * the schedule assumed for it, and add any overrun to the session's `Δ`.
-     *
-     * Skipped when the appointment has no internal ordering key: without one it
-     * has no rank, so there is no assumed end to compare against. Booking
-     * creation writes `sort_key`, so this now means a row predating it; guessing
-     * a rank from `queue_number` would make a derived value authoritative for
-     * ordering, which §12.7 rule 7 forbids outright.
-     */
-    private function accumulateSlip(Visit $visit): void
-    {
-        $session = $visit->sessionVisit;
-
-        if ($session === null || $visit->sort_key === null || $visit->ended_at === null) {
-            return;
-        }
-
-        $orderedKeys = $session->visits()
-            ->whereNotNull('sort_key')
-            ->orderBy('sort_key')
-            ->pluck('sort_key')
-            ->map(static fn ($key): int => (int) $key)
-            ->all();
-
-        // Measured against the same value the patient was shown. Slip is the
-        // difference between what was promised and what happened; comparing
-        // against anything else turns idle time into recorded delay.
-        $assumedEnd = $this->expectedTime->assumedEndForKey(
-            $this->schedule->plannedStartAt(
-                (string) $session->session_date,
-                (string) $session->start_time,
-                $session->clinic?->timezone,
-            ),
-            $session->consultationDurationMinutes(),
-            (int) $session->accumulated_delay_seconds,
-            $orderedKeys,
-            (int) $visit->sort_key,
-            (int) $session->max_patients,
-        );
-
-        if ($assumedEnd === null) {
-            return;
-        }
-
-        $this->sessions->accumulateDelay($session, $this->delay->slipSeconds(
-            $assumedEnd,
-            CarbonImmutable::parse($visit->ended_at),
-        ));
     }
 
     /**

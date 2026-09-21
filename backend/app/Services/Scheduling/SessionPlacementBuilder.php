@@ -2,6 +2,7 @@
 
 namespace App\Services\Scheduling;
 
+use App\Enums\VisitStatus;
 use App\Models\SessionVisit;
 use App\Models\Visit;
 use App\Services\Sessions\SessionSchedule;
@@ -20,6 +21,12 @@ use App\Services\Sessions\SessionSchedule;
  * position is not handed to someone else, so the queue behind it does not
  * shuffle up. Same-day postponement depends on it directly, since the
  * appointment it leaves behind is precisely a cancelled row holding a key.
+ *
+ * **`liveClaimedKeys` excludes them, on purpose** (v7 §8.3, proposed). It feeds
+ * only route (c)'s forward search, so a `cancelled`, `no_show`, or
+ * same-day-postponed-away visit's position becomes available there —
+ * and there only. Every other consumer of `claimedKeys` (route (b), the
+ * gap-insertion cap, §8.3.1's append sizing) is unaffected.
  */
 final class SessionPlacementBuilder
 {
@@ -30,11 +37,20 @@ final class SessionPlacementBuilder
 
     public function forSession(SessionVisit $session): SessionPlacement
     {
-        $claimedKeys = Visit::query()
+        $keyed = Visit::query()
             ->where('session_visit_id', $session->id)
             ->whereNotNull('sort_key')
-            ->pluck('sort_key')
-            ->map(static fn ($key): int => (int) $key)
+            ->get(['sort_key', 'status']);
+
+        $claimedKeys = $keyed
+            ->map(static fn (Visit $visit): int => (int) $visit->sort_key)
+            ->all();
+
+        $vacated = [VisitStatus::Cancelled->value, VisitStatus::NoShow->value];
+
+        $liveClaimedKeys = $keyed
+            ->reject(static fn (Visit $visit): bool => in_array($visit->status, $vacated, true))
+            ->map(static fn (Visit $visit): int => (int) $visit->sort_key)
             ->all();
 
         return new SessionPlacement(
@@ -46,6 +62,7 @@ final class SessionPlacementBuilder
             durationMinutes: $session->consultationDurationMinutes(),
             map: $this->map->forSession($session),
             claimedKeys: $claimedKeys,
+            liveClaimedKeys: $liveClaimedKeys,
         );
     }
 }

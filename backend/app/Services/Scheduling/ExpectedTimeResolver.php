@@ -23,6 +23,12 @@ use Carbon\CarbonImmutable;
  * **Nothing is stored.** Expected Time is derived on read and has no column
  * (§20.2 F5). The never-earlier rule (§12.6) holds structurally, for the
  * reasons set out on ExpectedTimeCalculator.
+ *
+ * **v7 §12.2a (proposed):** the "later of slot and rank" lookup via
+ * `ExpectedTimeCalculator::forKey()` is replaced by
+ * `cascadingStartTimes()` — see that method's docblock for the recurrence
+ * itself. This class's job is unchanged: load a session's state once per
+ * request and answer for every appointment in it.
  */
 class ExpectedTimeResolver
 {
@@ -32,6 +38,15 @@ class ExpectedTimeResolver
      * @var array<int, list<int>>
      */
     private array $orderedKeys = [];
+
+    /**
+     * Cascading start(r) per session id, indexed the same as `$orderedKeys` —
+     * `$cascadingStarts[$sessionId][$i]` is the Expected Time for the visit
+     * whose sort key is `$orderedKeys[$sessionId][$i]`.
+     *
+     * @var array<int, list<CarbonImmutable>>
+     */
+    private array $cascadingStarts = [];
 
     public function __construct(
         private readonly ExpectedTimeCalculator $calculator,
@@ -67,18 +82,14 @@ class ExpectedTimeResolver
         $maxPatients = (int) $session->max_patients;
         $sortKey = (int) $visit->sort_key;
 
-        $expectedTime = $this->calculator->forKey(
-            $this->schedule->plannedStartAt(
-                (string) $session->session_date,
-                (string) $session->start_time,
-                $session->clinic?->timezone,
-            ),
-            $session->consultationDurationMinutes(),
-            (int) $session->accumulated_delay_seconds,
-            $this->orderedKeysFor($session),
-            $sortKey,
-            $maxPatients,
-        );
+        $rank = $this->calculator->rankOf($this->orderedKeysFor($session), $sortKey);
+
+        if ($rank === null) {
+            return null;
+        }
+
+        $starts = $this->cascadingStartsFor($session);
+        $expectedTime = $starts[$rank - 1] ?? null;
 
         if ($expectedTime === null) {
             return null;
@@ -127,13 +138,68 @@ class ExpectedTimeResolver
      */
     private function orderedKeysFor(SessionVisit $session): array
     {
+        $this->loadSessionState($session);
+
+        return $this->orderedKeys[(int) $session->id];
+    }
+
+    /**
+     * v7 §12.2a (proposed) — the cascade, computed once per session and cached
+     * for the rest of the request, same reasoning as `orderedKeysFor()`.
+     *
+     * @return list<CarbonImmutable>
+     */
+    private function cascadingStartsFor(SessionVisit $session): array
+    {
+        $this->loadSessionState($session);
+
+        return $this->cascadingStarts[(int) $session->id];
+    }
+
+    /**
+     * One query, feeding both `$orderedKeys` and `$cascadingStarts` — they must
+     * agree on which visits exist and in what order, so they are built from the
+     * same read rather than two separate ones that could observe different
+     * states within one request.
+     */
+    private function loadSessionState(SessionVisit $session): void
+    {
         $id = (int) $session->id;
 
-        return $this->orderedKeys[$id] ??= $session->visits()
+        if (isset($this->orderedKeys[$id])) {
+            return;
+        }
+
+        $maxPatients = (int) $session->max_patients;
+
+        $visits = $session->visits()
             ->whereNotNull('sort_key')
             ->orderBy('sort_key')
-            ->pluck('sort_key')
-            ->map(static fn ($key): int => (int) $key)
+            ->get(['sort_key', 'status', 'started_at', 'ended_at']);
+
+        $this->orderedKeys[$id] = $visits
+            ->map(static fn (Visit $visit): int => (int) $visit->sort_key)
             ->all();
+
+        $ranks = $visits
+            ->map(fn (Visit $visit): RankState => new RankState(
+                slotPosition: $this->calculator->slotPositionOf((int) $visit->sort_key, $maxPatients),
+                isCompleted: $visit->status === 'completed',
+                endedAt: $visit->ended_at === null ? null : CarbonImmutable::parse($visit->ended_at),
+                isInProgress: $visit->status === 'in_progress',
+            ))
+            ->all();
+
+        $this->cascadingStarts[$id] = $this->calculator->cascadingStartTimes(
+            $this->schedule->plannedStartAt(
+                (string) $session->session_date,
+                (string) $session->start_time,
+                $session->clinic?->timezone,
+            ),
+            $session->consultationDurationMinutes(),
+            (int) $session->accumulated_delay_seconds,
+            $ranks,
+            CarbonImmutable::now($session->clinic?->timezone ?: config('app.timezone')),
+        );
     }
 }

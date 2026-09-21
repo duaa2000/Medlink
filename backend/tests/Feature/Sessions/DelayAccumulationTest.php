@@ -4,6 +4,7 @@ namespace Tests\Feature\Sessions;
 
 use App\Models\SessionVisit;
 use App\Models\Visit;
+use App\Services\Scheduling\ExpectedTimeResolver;
 use App\Services\Sessions\SessionLifecycleService;
 use App\Services\Visits\VisitStatusService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -12,8 +13,16 @@ use Tests\TestCase;
 use Throwable;
 
 /**
- * Scheduling Spec §12.3 — the delay accumulator, and the two sources that feed
- * it: a consultation overrunning (§12.2) and an external interruption (§14.2).
+ * Scheduling Spec §12.3 — the flat delay accumulator, now carrying only
+ * pause/resume interruptions (§14.2) and the frozen pre-start seed (§12.3a).
+ *
+ * **v7 §12.2a (proposed): ordinary consultation slip is no longer accumulated
+ * here.** It used to add its overrun straight into `accumulated_delay_seconds`
+ * on completion; under the cascading recurrence it is derived on read instead
+ * (`ExpectedTimeCalculator::cascadingStartTimes()`), so completing a
+ * consultation late never changes this column. The "slip" tests below assert
+ * exactly that split: `accumulated_delay_seconds` stays untouched, and the
+ * *next* appointment's Expected Time is what actually reflects the overrun.
  */
 class DelayAccumulationTest extends TestCase
 {
@@ -159,80 +168,118 @@ class DelayAccumulationTest extends TestCase
         $this->assertSame(15 * 60, $session->fresh()->accumulated_delay_seconds);
     }
 
-    // ---------------------------------------------------------- slip (§12.2)
+    // ------------------------------------------ slip (§12.2, cascaded §12.2a)
 
-    public function test_a_consultation_running_over_adds_its_overrun(): void
+    private function resolver(): ExpectedTimeResolver
+    {
+        return app(ExpectedTimeResolver::class);
+    }
+
+    private function clinicDateTime(SessionVisit $session, string $time): Carbon
+    {
+        $timezone = $session->clinic?->timezone ?: config('app.timezone');
+
+        return Carbon::parse(substr((string) $session->session_date, 0, 10).' '.$time, $timezone);
+    }
+
+    /**
+     * v7 §12.2a — a late consultation no longer touches the flat accumulator;
+     * it cascades to the very next appointment's own Expected Time instead.
+     * Rank 1 is nominally 09:00–09:15; finishing at 09:22 (7 minutes over)
+     * pushes rank 2 — nominally 09:15 — to 09:22.
+     */
+    public function test_a_late_consultation_cascades_to_the_next_appointment(): void
     {
         $session = $this->openSession();
-        // Rank 1 is assumed to end at 09:15; finishing at 09:22 slips 7 minutes.
-        $visit = $this->visitAt($session, 1000, 1);
+        $first = $this->visitAt($session, 1000, 1);
+        $second = $this->visitAt($session, 2000, 2);
+        $second->update(['status' => 'booked']);
 
         $this->freezeClinicTimeAt($session, '09:22:00');
-        app(VisitStatusService::class)->updateStatus($visit, 'completed');
+        app(VisitStatusService::class)->updateStatus($first, 'completed');
 
-        $this->assertSame(7 * 60, $session->fresh()->accumulated_delay_seconds);
+        $this->assertSame(0, $session->fresh()->accumulated_delay_seconds);
+
+        $expected = $this->resolver()->forVisit($second->fresh());
+
+        $this->assertNotNull($expected);
+        $this->assertTrue($expected->equalTo($this->clinicDateTime($session, '09:22:00')));
     }
 
-    /** §12.3 — a fast consultation adds nothing and pulls nobody forward. */
-    public function test_a_consultation_finishing_early_adds_nothing(): void
+    /** §12.3/§12.2a — a fast consultation cascades nothing; the next slot keeps its nominal time. */
+    public function test_a_consultation_finishing_early_cascades_nothing(): void
     {
         $session = $this->openSession();
-        $visit = $this->visitAt($session, 1000, 1);
+        $first = $this->visitAt($session, 1000, 1);
+        $second = $this->visitAt($session, 2000, 2);
+        $second->update(['status' => 'booked']);
 
         $this->freezeClinicTimeAt($session, '09:08:00');
-        app(VisitStatusService::class)->updateStatus($visit, 'completed');
+        app(VisitStatusService::class)->updateStatus($first, 'completed');
 
-        $this->assertSame(0, $session->fresh()->accumulated_delay_seconds);
+        $expected = $this->resolver()->forVisit($second->fresh());
+
+        $this->assertTrue($expected->equalTo($this->clinicDateTime($session, '09:15:00')));
     }
 
     /**
-     * The defect that made §12.1's slot basis non-negotiable rather than
-     * cosmetic.
-     *
-     * A patient holds the 12:00 slot — position 13 of a 20-position session —
-     * with four packed bookings before them. Slip was measured against their
-     * *rank*, which is fifth, so the assumed end was 10:15. Seeing them at
-     * 12:00 and finishing at 12:15 — exactly on time — recorded **120 minutes**
-     * of delay, and `Δ` never decreases (§12.3), so every patient behind them
-     * was pushed two hours later by delay that never happened.
-     *
-     * Measured against the slot the patient was actually given, the same
-     * consultation slips nothing.
+     * §12.2a's worked example, second row: a later appointment with enough
+     * natural slack ahead of it absorbs the incoming lateness completely and
+     * does not move — and, per the third row, nothing after it moves either.
      */
-    public function test_a_consultation_in_its_own_slot_adds_no_delay_however_empty_the_session(): void
+    public function test_a_natural_gap_fully_absorbs_the_cascade(): void
     {
         $session = $this->openSession();
+        // Position 1 (09:00-09:15) slips 10 minutes, finishing at 09:25.
+        $first = $this->visitAt($session, 1000, 1);
+        // Position 3 (09:30) has a natural gap ahead of it — position 2 (09:15)
+        // was never claimed — so it should absorb the slip entirely.
+        $third = $this->visitAt($session, 3000, 3);
+        $third->update(['status' => 'booked']);
+        // Position 5 (10:00), after the absorbing appointment finishes on
+        // time, should not move either.
+        $fifth = $this->visitAt($session, 5000, 5);
+        $fifth->update(['status' => 'booked']);
 
-        foreach ([1000, 2000, 3000, 4000] as $index => $key) {
-            $this->visitAt($session, $key, $index + 1)->update(['status' => 'completed']);
-        }
+        $this->freezeClinicTimeAt($session, '09:25:00');
+        app(VisitStatusService::class)->updateStatus($first, 'completed');
 
-        // Position 13 of 20: 09:00 + 12 x 15min.
-        $noon = $this->visitAt($session, 13000, 13);
+        $thirdExpected = $this->resolver()->forVisit($third->fresh());
+        $this->assertTrue($thirdExpected->equalTo($this->clinicDateTime($session, '09:30:00')));
 
-        $this->freezeClinicTimeAt($session, '12:15:00');
-        app(VisitStatusService::class)->updateStatus($noon, 'completed');
+        // The absorbing appointment finishes exactly on time.
+        $this->freezeClinicTimeAt($session, '09:45:00');
+        app(VisitStatusService::class)->updateStatus($third->fresh(), 'completed');
 
-        $this->assertSame(0, $session->fresh()->accumulated_delay_seconds);
-    }
-
-    /** And a genuine overrun on that same slot is still measured. */
-    public function test_a_consultation_overrunning_its_own_slot_still_slips(): void
-    {
-        $session = $this->openSession();
-        $noon = $this->visitAt($session, 13000, 13);
-
-        $this->freezeClinicTimeAt($session, '12:25:00');
-        app(VisitStatusService::class)->updateStatus($noon, 'completed');
-
-        $this->assertSame(10 * 60, $session->fresh()->accumulated_delay_seconds);
+        $fifthExpected = $this->resolver()->forVisit($fifth->fresh());
+        $this->assertTrue($fifthExpected->equalTo($this->clinicDateTime($session, '10:00:00')));
     }
 
     /**
-     * A no-show frees clock time but is not a completion, so it feeds nothing
-     * into the accumulator and advances nobody (§11, §13).
+     * v7 §12.2a — a live, still-running overrun is visible before completion,
+     * to the exact minute, not only once the consultation is marked complete.
      */
-    public function test_a_no_show_adds_no_delay(): void
+    public function test_a_live_in_progress_overrun_is_visible_before_completion(): void
+    {
+        $session = $this->openSession();
+        $first = $this->visitAt($session, 1000, 1); // in_progress, per visitAt()
+        $second = $this->visitAt($session, 2000, 2);
+        $second->update(['status' => 'booked']);
+
+        // Rank 1 is still in_progress and already running 6 minutes past its
+        // own nominal finish (09:15) — nobody has completed it yet.
+        $this->freezeClinicTimeAt($session, '09:21:00');
+
+        $expected = $this->resolver()->forVisit($second->fresh());
+
+        $this->assertTrue($expected->equalTo($this->clinicDateTime($session, '09:21:00')));
+    }
+
+    /**
+     * A no-show frees clock time but is not a completion, so it cascades
+     * nothing and advances nobody (§11, §13).
+     */
+    public function test_a_no_show_cascades_no_delay(): void
     {
         $session = $this->openSession();
         $this->visitAt($session, 1000, 1);
@@ -248,9 +295,9 @@ class DelayAccumulationTest extends TestCase
 
     /**
      * Until booking creation writes `sort_key`, an appointment has no rank and
-     * so no assumed end to measure against. Inferring one from `queue_number`
-     * would make a derived value authoritative for ordering, which §12.7 rule 7
-     * forbids — so the slip is skipped rather than guessed.
+     * so no place in the cascade. Inferring one from `queue_number` would make
+     * a derived value authoritative for ordering, which §12.7 rule 7 forbids —
+     * so it is skipped rather than guessed, and contributes nothing.
      */
     public function test_an_appointment_without_an_ordering_key_contributes_no_slip(): void
     {

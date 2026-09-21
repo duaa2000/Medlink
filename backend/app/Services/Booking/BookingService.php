@@ -9,6 +9,7 @@ use App\Events\CapacityThresholdReached;
 use App\Exceptions\Booking\BookingRefusedException;
 use App\Exceptions\Booking\DuplicateAttendeeException;
 use App\Exceptions\Booking\OverCapacityConfirmationRequiredException;
+use App\Exceptions\Booking\ScheduleDriftConfirmationRequiredException;
 use App\Exceptions\Booking\SessionNotActiveException;
 use App\Models\Clinic;
 use App\Models\SessionVisit;
@@ -83,8 +84,10 @@ class BookingService
             $this->assertCapacityPermits($request, $assessment);
             $this->assertRequestedTimeNotInPast($request, $now);
 
+            $sessionPlacement = $this->placements->forSession($session);
+
             $placement = $this->claim->claim(
-                $this->placements->forSession($session),
+                $sessionPlacement,
                 $now,
                 $request->requestedTime,
                 // §9: "A clinic employee may add a patient manually at any
@@ -100,7 +103,15 @@ class BookingService
                 // this channel is allowed to hold, which is what spreads
                 // Advance across the session instead of clustering it (§6.3.2).
                 channel: $channel,
+                confirmProposedAlternative: $request->confirmScheduleDrift,
             );
+
+            if ($placement->needsConfirmation()) {
+                throw ScheduleDriftConfirmationRequiredException::forAlternative(
+                    $placement->proposedAlternative,
+                    $sessionPlacement->nominalTimeFor($placement->proposedAlternative->position),
+                );
+            }
 
             if (! $placement->isPlaced()) {
                 throw BookingRefusedException::placement($placement->refusal);

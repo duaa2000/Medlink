@@ -254,7 +254,8 @@ class SessionLifecycleService
     }
 
     /**
-     * Complete the session if, and only if, no appointment still needs working.
+     * Complete the session if, and only if, no appointment still needs working
+     * **and** the planned end has passed.
      *
      * This is the **only** path to `completed`. There is no manual completion:
      * a session is finished when its appointments say so, which removes the
@@ -265,7 +266,22 @@ class SessionLifecycleService
      *   - the session is `open` or `paused`;
      *   - it has at least one appointment (an empty session has nothing to
      *     finish, and completing it would be meaningless);
-     *   - none of its appointments is in a non-terminal state.
+     *   - none of its appointments is in a non-terminal state;
+     *   - **`now >= session.end_time`** *(Amended — Scheduling Spec §15/invariant
+     *     4: early completion now additionally requires the planned end to have
+     *     passed. The other direction is unchanged — a session with outstanding
+     *     work still never auto-closes or warns merely for running past its
+     *     planned end.)*
+     *
+     * **Two trigger paths feed this one derivation.** The ordinary case — the
+     * last appointment turns terminal after the planned end has already passed
+     * — is still caught by the existing mutation-triggered calls below, in the
+     * same transaction as the triggering write. The case this amendment adds a
+     * trigger for — every appointment already terminal *before* the planned
+     * end arrives — has no appointment write left to hang a re-check on once
+     * the clock catches up, so `sessions:complete-finished` (see
+     * `routes/console.php`) sweeps `open` sessions every minute and calls this
+     * same method, which is a no-op for anything not actually eligible.
      *
      * Race safety: the caller runs this inside its own transaction, and the
      * session row is locked before the count is taken. Two staff members
@@ -274,9 +290,11 @@ class SessionLifecycleService
      *
      * Returns true when this call completed the session.
      */
-    public function completeIfFinished(SessionVisit $session): bool
+    public function completeIfFinished(SessionVisit $session, ?CarbonImmutable $now = null): bool
     {
-        return DB::transaction(function () use ($session) {
+        $now ??= CarbonImmutable::now();
+
+        return DB::transaction(function () use ($session, $now) {
             $locked = SessionVisit::query()->lockForUpdate()->find($session->id);
 
             if ($locked === null || ! in_array($locked->status, self::COMPLETABLE_FROM, true)) {
@@ -293,6 +311,20 @@ class SessionLifecycleService
             $pending = (clone $appointments)->whereIn('status', VisitStatus::nonTerminal())->count();
 
             if ($total === 0 || $pending > 0) {
+                return false;
+            }
+
+            // New condition (§15, amended): work being done is necessary but no
+            // longer sufficient — the planned end must also have passed.
+            // Compared in the clinic's own timezone, consistent with every
+            // other planned-time comparison in this domain (Spec §1).
+            $plannedEnd = $this->schedule->plannedEndAt(
+                (string) $locked->session_date,
+                (string) $locked->end_time,
+                $locked->clinic?->timezone,
+            );
+
+            if ($now->lessThan($plannedEnd)) {
                 return false;
             }
 

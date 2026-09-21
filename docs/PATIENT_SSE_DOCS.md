@@ -41,6 +41,14 @@ dispatch a Laravel event after their database transaction commits. A listener pu
 event to Redis. A dedicated SSE controller subscribes to the Redis channel scoped to the
 authenticated patient and streams matching events to the open connection as they arrive.
 
+**A database commit is not the only trigger.** *(Added 2026-09-20.)* Two Expected-Time
+derivations are, by design, computed on read and never written while they accrue — the
+pre-start delay and the cascading model's live in-progress-overrun term. Neither causes a
+commit, so a scheduled per-minute sweep (`sessions:broadcast-live-delay-ticks`) recomputes
+them and dispatches the same events below whenever a patient's own `expected_time` actually
+moved as a result — see §7.2. It reuses the identical derivation and event shape; a client
+needs no new parsing logic to receive it.
+
 There is no Laravel Echo, no WebSocket, and no Pusher/Reverb involved — the stream is plain
 `text/event-stream` over HTTP, authenticated with a short-lived ticket (§4) rather than a
 broadcast channel handshake, because browser `EventSource` cannot send an `Authorization`
@@ -204,6 +212,13 @@ Fired when something elsewhere in the session (another patient's status change, 
 starting, etc.) causes **this patient's own** Expected Time to be recalculated. Only sent when
 this patient's own Expected Time actually changed — not on every session event.
 
+**Also fired by the periodic live-delay tick, not only by a mutation.** *(Added 2026-09-20,
+§2.)* When the currently-in-progress patient ahead in the queue keeps a consultation running
+past its assumed end, every later patient's `expected_time` keeps moving purely with the
+passage of time — nobody books, cancels, or changes status to cause it. A per-minute sweep
+recomputes it and fires this same event when it does. The payload is identical either way; a
+client cannot tell, and does not need to, which trigger caused it.
+
 ```json
 {
   "event": "session.queue_recalculated",
@@ -313,5 +328,6 @@ the browser's built-in retry.
 
 | Version | Date | Change |
 |---|---|---|
+| **v3** | **2026-09-20** | **`session.queue_recalculated` may now be triggered by a periodic sweep, not only by a database commit.** §2 and §7.2 both note the new trigger: `sessions:broadcast-live-delay-ticks` recomputes Expected Time every minute for a session with a currently-overrunning in-progress consultation (the only case where a patient's own `expected_time` can move with no mutation to hang an event off), and fires this identical event, with the identical payload shape, when it does. No new event type, no new field, no client-visible difference from a mutation-triggered occurrence. |
 | v2 draft | 2026-09-09 | **`postponed` added to `visit.changed`.** Postponement is now contracted in `STAFF_API_DOCS.md` §7.7, so the "No postponement events yet" non-goal is removed. A `postponed` event means the clinic moved the appointment later; `queue_number` is unchanged for a same-day move, while a move to another day arrives as `cancelled` for the old appointment and `booked` for the new one. Patients still cannot postpone — their own action remains cancellation. No other event, field, or connection behaviour changed. |
 | v1 draft | 2026-08-26 | Initial contract: ticket-based authentication, `visit.changed` and `session.queue_recalculated` events, connection lifecycle, and client notes for Flutter and Blade/JS. |

@@ -7,6 +7,7 @@ use App\Enums\VisitStatus;
 use App\Exceptions\Booking\BookingRefusedException;
 use App\Exceptions\Booking\SessionNotActiveException;
 use App\Exceptions\Postponement\PostponementConfirmationRequiredException;
+use App\Exceptions\Postponement\PostponeScheduleDriftConfirmationRequiredException;
 use App\Exceptions\Postponement\PostponeTimeInPastException;
 use App\Exceptions\Postponement\PostponeWouldMoveEarlierException;
 use App\Exceptions\Postponement\VisitAlreadyFinishedException;
@@ -405,8 +406,10 @@ class PostponementService
         // take it either.
         $this->vacate($visit);
 
+        $sessionPlacement = $this->placements->forSession($session->fresh());
+
         $placement = $this->claim->claim(
-            $this->placements->forSession($session->fresh()),
+            $sessionPlacement,
             $now,
             $requestedTime,
             // §9, §8.3.1: a clinic employee may place a patient past the end of
@@ -416,7 +419,16 @@ class PostponementService
             // is re-placed under the same labelling rule it was first placed
             // under — not reclassified for having been postponed.
             channel: BookingChannel::from((string) $visit->booking_channel),
+            confirmProposedAlternative: $request->confirmScheduleDrift,
         );
+
+        if ($placement->needsConfirmation()) {
+            throw PostponeScheduleDriftConfirmationRequiredException::forAlternative(
+                (int) $visit->id,
+                $placement->proposedAlternative,
+                $sessionPlacement->nominalTimeFor($placement->proposedAlternative->position),
+            );
+        }
 
         if (! $placement->isPlaced()) {
             throw BookingRefusedException::placement($placement->refusal);

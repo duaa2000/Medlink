@@ -3,6 +3,7 @@
 namespace App\Providers;
 
 use App\Events\CapacityThresholdReached;
+use App\Events\SessionDelayTicked;
 use App\Events\SessionLifecycleChanged;
 use App\Events\SessionQueueRecalculated;
 use App\Events\VisitChanged;
@@ -11,6 +12,7 @@ use App\Listeners\Notifications\SendCancellationNotice;
 use App\Listeners\Notifications\SendCapacityAlert;
 use App\Listeners\Notifications\SendDelayNotice;
 use App\Listeners\Notifications\SendEmergencyNotice;
+use App\Listeners\Realtime\PublishSessionDelayTicked;
 use App\Listeners\Realtime\PublishSessionLifecycleChanged;
 use App\Listeners\Realtime\PublishSessionQueueRecalculated;
 use App\Listeners\Realtime\PublishVisitChanged;
@@ -97,6 +99,11 @@ class AppServiceProvider extends ServiceProvider
         Event::listen(VisitChanged::class, PublishVisitChanged::class);
         Event::listen(SessionLifecycleChanged::class, PublishSessionLifecycleChanged::class);
         Event::listen(SessionQueueRecalculated::class, PublishSessionQueueRecalculated::class);
+
+        // Live-delay ticks (BroadcastLiveDelayTicks) dispatch SessionQueueRecalculated
+        // itself for the in-progress-overrun case, so it needs no extra
+        // registration here — only the new event this task adds.
+        Event::listen(SessionDelayTicked::class, PublishSessionDelayTicked::class);
     }
 
     /**
