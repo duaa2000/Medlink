@@ -28,7 +28,6 @@
   const timeToggle = document.getElementById('mlTimeToggle');
   const timeSection = document.getElementById('mlTimeSection');
   const noTimeHint = document.getElementById('mlNoTimeHint');
-  const slotGrid = document.getElementById('mlSlotGrid');
   const exactTime = document.getElementById('mlExactTime');
   const submit = document.getElementById('mlAddSubmit');
   const summaryLine = document.getElementById('mlSummaryLine');
@@ -45,7 +44,6 @@
   let selectedDate = params.get('date') || today;
   let selectedTime = null;
   let session = null;
-  let duration = 15;
   let submitting = false;
 
   /**
@@ -86,29 +84,6 @@
   }
 
   /* --------------------------------------------------------- time picker */
-
-  function renderSlots() {
-    slotGrid.textContent = '';
-    if (!session) return;
-
-    const start = Api.minutesOfDay(session.start_time);
-    const end = Api.minutesOfDay(session.end_time);
-    if (start === null || end === null) return;
-
-    for (let minute = start; minute < end; minute += duration) {
-      const clock = Api.clockFromMinutes(minute);
-      const button = Ui.el('button', 'ml-slot', Api.formatClockTime(clock));
-      button.type = 'button';
-      button.setAttribute('aria-pressed', String(clock === selectedTime));
-      button.addEventListener('click', () => {
-        selectedTime = clock;
-        exactTime.value = clock;
-        renderSlots();
-        renderSummary();
-      });
-      slotGrid.appendChild(button);
-    }
-  }
 
   function renderTimeSection() {
     const on = timeToggle.checked;
@@ -163,14 +138,12 @@
     renderSummary();
 
     if (!templateFor(selectedDate)) {
-      slotGrid.textContent = '';
       return Promise.resolve();
     }
 
     return Api.sessionByDate(selectedDate)
       .then((res) => {
         session = res.data;
-        renderSlots();
         renderSummary();
       })
       .catch((error) => {
@@ -180,15 +153,6 @@
         }
         Ui.toastError(error);
       });
-  }
-
-  function loadSettings() {
-    return Api.settings().then((res) => {
-      duration = res.data.standard_appointment_duration_minutes || 15;
-    }).catch(() => {
-      // A missing duration only affects the shortcut chips; the time input
-      // and the server's own placement are unaffected.
-    });
   }
 
   /* --------------------------------------------------------- submit */
@@ -307,7 +271,6 @@
 
   exactTime.addEventListener('change', () => {
     selectedTime = exactTime.value || null;
-    renderSlots();
     renderSummary();
   });
 
@@ -321,8 +284,7 @@
 
   exactDate.min = today;
 
-  loadSettings()
-    .then(() => Api.templates())
+  Api.templates()
     .then((res) => {
       templates = (res.data && res.data.items) || [];
       renderDays();

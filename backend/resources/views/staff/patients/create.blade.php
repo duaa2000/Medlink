@@ -67,18 +67,17 @@
                     </div>
                     <div class="p-3" id="mlTimeSection" hidden>
                         {{--
-                            These are the session's nominal times, offered as
-                            shortcuts. They are not an availability list: the
-                            server decides where the appointment actually lands
-                            — a free slot, or an insertion between two
-                            appointments (capped at 3 per gap) — and answers
-                            with the real position. STAFF_API_DOCS.md §7.9.
+                            A typed time, not a list of shortcuts to pick
+                            from — matches the postpone screen's plain time
+                            inputs. The server still decides where the
+                            appointment actually lands — a free slot, or an
+                            insertion between two appointments (capped at 3
+                            per gap) — and answers with the real position.
+                            STAFF_API_DOCS.md §7.9.
                         --}}
-                        <div class="ml-slotgrid" id="mlSlotGrid"></div>
-                        <div class="d-flex align-items-center gap-2 mt-3">
-                            <label class="ml-topbar-count mb-0" for="mlExactTime">أو وقت آخر</label>
-                            <input type="time" id="mlExactTime" class="ml-cfg-input px-2" style="max-width: 9rem"
-                                   aria-label="وقت آخر">
+                        <div class="ml-cfg-input" style="max-width: 12rem">
+                            <span class="ml-ico" aria-hidden="true">schedule</span>
+                            <input type="time" id="mlExactTime" aria-label="الوقت الجديد">
                         </div>
                         <p class="ml-topbar-count mt-3 mb-0">
                             يحدّد النظام الموضع النهائي في القائمة؛ قد يُدرج الموعد بين موعدين قائمين
