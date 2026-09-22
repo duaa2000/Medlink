@@ -214,6 +214,34 @@ class ClinicStaffAuthArchitectureTest extends TestCase
         $this->assertFalse(Auth::guard('patient_web')->check());
     }
 
+    /**
+     * Deliberate exclusion: clinic staff sign in from shared clinic
+     * workstations, so `staff_web` never gets the ~20-day "remember me"
+     * cookie that `web` and `patient_web` get (config/auth.php
+     * `remember_ttl_days`). A regression here would leave the next employee
+     * on a shared machine signed in as the previous one.
+     */
+    public function test_staff_web_login_never_sets_a_remember_cookie(): void
+    {
+        ClinicStaff::factory()->create([
+            'phone' => '0999111222',
+            'password' => Hash::make('secret-pass'),
+        ]);
+
+        $response = $this->from('/staff/login')->post('/staff/login', [
+            'phone' => '0999111222',
+            'password' => 'secret-pass',
+        ]);
+
+        $response->assertRedirect('/staff/dashboard');
+
+        $recallerName = Auth::guard('staff_web')->getRecallerName();
+        $cookie = collect($response->headers->getCookies())
+            ->first(fn ($c) => $c->getName() === $recallerName);
+
+        $this->assertNull($cookie, 'Staff web login must never set a persistent remember-me cookie.');
+    }
+
     public function test_staff_web_logout_invalidates_session(): void
     {
         $staff = ClinicStaff::factory()->create();

@@ -19,9 +19,11 @@ use App\Listeners\Realtime\PublishVisitChanged;
 use App\Models\ClinicStaff;
 use App\Models\Patient;
 use App\Services\Scheduling\ExpectedTimeResolver;
+use Illuminate\Auth\SessionGuard;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
@@ -49,6 +51,24 @@ class AppServiceProvider extends ServiceProvider
         $this->configureRealtimeListeners();
         $this->configureNotificationListeners();
         $this->configureMorphMap();
+        $this->configureRememberMeDuration();
+    }
+
+    /**
+     * `staff_web` is deliberately excluded — see config/auth.php's
+     * `remember_ttl_days` doc block.
+     */
+    private function configureRememberMeDuration(): void
+    {
+        $days = (int) config('auth.remember_ttl_days', 20);
+
+        foreach (['web', 'patient_web'] as $guardName) {
+            $guard = Auth::guard($guardName);
+
+            if ($guard instanceof SessionGuard) {
+                $guard->setRememberDuration($days * 24 * 60);
+            }
+        }
     }
 
     /**

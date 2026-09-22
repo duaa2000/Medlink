@@ -158,4 +158,18 @@ return [
 
     'password_timeout' => env('AUTH_PASSWORD_TIMEOUT', 10800),
 
+    /*
+    |--------------------------------------------------------------------------
+    | "Remember Me" Duration
+    |--------------------------------------------------------------------------
+    |
+    | Number of days a "remember me" cookie stays valid for the `web` (System
+    | Admin) and `patient_web` guards. Deliberately excludes `staff_web`:
+    | clinic staff sign in on shared clinic workstations, where a persistent
+    | cookie would leave the next employee authenticated as the previous one.
+    |
+    */
+
+    'remember_ttl_days' => (int) env('REMEMBER_ME_TTL_DAYS', 20),
+
 ];

@@ -108,6 +108,46 @@ class PatientAuthArchitectureTest extends TestCase
         $this->assertSame($patient->id, Auth::guard('patient_web')->id());
     }
 
+    /**
+     * `patient_web` gets a ~20-day sliding "remember me" cookie
+     * (config/auth.php `remember_ttl_days`), unlike `staff_web` which is
+     * deliberately excluded — see ClinicStaffAuthArchitectureTest.
+     */
+    public function test_patient_web_login_sets_a_remember_cookie_with_the_configured_ttl(): void
+    {
+        $patient = Patient::factory()->create([
+            'phone' => '0900000007',
+            'phone_verified_at' => null,
+        ]);
+
+        OtpCode::query()->create([
+            'patient_id' => $patient->id,
+            'code_hash' => bcrypt('111222'),
+            'purpose' => 'login',
+            'expires_at' => now()->addMinutes(5),
+            'attempts' => 0,
+            'max_attempts' => 5,
+        ]);
+
+        $response = $this->from('/patient/login')->post('/patient/login/verify-otp', [
+            'phone' => '0900000007',
+            'code' => '111222',
+        ]);
+
+        $response->assertRedirect('/patient/dashboard');
+
+        $recallerName = Auth::guard('patient_web')->getRecallerName();
+        $cookie = collect($response->headers->getCookies())
+            ->first(fn ($c) => $c->getName() === $recallerName);
+
+        $this->assertNotNull($cookie, 'Expected a remember-me cookie to be queued on patient web login.');
+
+        $expectedDays = (int) config('auth.remember_ttl_days', 20);
+        $daysUntilExpiry = (($cookie->getExpiresTime() ?: 0) - now()->timestamp) / 86400;
+
+        $this->assertEqualsWithDelta($expectedDays, $daysUntilExpiry, 0.1);
+    }
+
     public function test_patient_otp_verification_returns_access_and_refresh_tokens_and_persists_hash(): void
     {
         $patient = Patient::factory()->create([
