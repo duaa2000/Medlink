@@ -109,4 +109,23 @@ final class NotificationDedupeKey
     {
         return self::build($type, $patient, "visit={$visitId}");
     }
+
+    /**
+     * P9 — one postponement notice per moved appointment, keyed on the
+     * appointment the patient was moved *from* (§11a: the source keeps its
+     * own id and queue_number, so it is the one stable identity a postponed
+     * visit has across the move).
+     */
+    public static function postponement(Patient $patient, int $previousVisitId): string
+    {
+        return self::build(NotificationType::Postponement, $patient, "visit={$previousVisitId}");
+    }
+
+    /**
+     * S5 — the clinic's own copy of P9, same key shape as staffPatientCancelled.
+     */
+    public static function staffPostponement(ClinicStaff $staff, int $previousVisitId): string
+    {
+        return self::build(NotificationType::StaffPostponement, $staff, "visit={$previousVisitId}");
+    }
 }

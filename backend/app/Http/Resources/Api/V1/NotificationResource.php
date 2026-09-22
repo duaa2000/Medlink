@@ -36,6 +36,7 @@ class NotificationResource extends JsonResource
         'queue_update' => 'تحديث حول دورك',
         'emergency_notice' => 'تنبيه عاجل من العيادة',
         'cancellation' => 'إلغاء موعد',
+        'postponement' => 'تأجيل موعد',
         // Staff-facing purposes (NOTIFICATION_SYSTEM_PLAN.md §2.2, S1–S4).
         // Without these four, a staff member's own history rendered raw enum
         // strings, since only the patient purposes were ever mapped.
@@ -43,6 +44,7 @@ class NotificationResource extends JsonResource
         'staff_consultation_open' => 'معاينة لم تُغلق بعد',
         'staff_session_not_started' => 'لم يبدأ استقبال المواعيد',
         'staff_capacity_reached' => 'اكتملت السعة المخططة',
+        'staff_postponement' => 'تأجيل موعد مريض',
     ];
 
     public function toArray(Request $request): array

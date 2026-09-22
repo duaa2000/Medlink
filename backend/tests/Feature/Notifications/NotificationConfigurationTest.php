@@ -63,18 +63,17 @@ class NotificationConfigurationTest extends TestCase
     }
 
     /**
-     * P9 is deferred indefinitely (§7.1): no type, and so no trigger, may
-     * exist for it.
+     * P9's deferral (§7.1) was lifted by product decision: `postponement` and
+     * `staff_postponement` are real types now, each mapped to `fcm` like
+     * everything else.
      */
-    public function test_no_postponement_notification_type_exists(): void
+    public function test_postponement_notification_types_exist_and_are_firebase_only(): void
     {
-        foreach (NotificationType::cases() as $type) {
-            $this->assertStringNotContainsString('postpone', $type->value);
-        }
+        $this->assertNotNull(NotificationType::tryFrom('postponement'));
+        $this->assertNotNull(NotificationType::tryFrom('staff_postponement'));
 
-        foreach (array_keys(config('notifications.channels')) as $type) {
-            $this->assertStringNotContainsString('postpone', $type);
-        }
+        $this->assertSame(['fcm'], config('notifications.channels.postponement'));
+        $this->assertSame(['fcm'], config('notifications.channels.staff_postponement'));
     }
 
     /**
@@ -103,7 +102,7 @@ class NotificationConfigurationTest extends TestCase
         );
     }
 
-    public function test_staff_facing_types_are_exactly_the_four_in_the_catalogue(): void
+    public function test_staff_facing_types_are_exactly_the_five_in_the_catalogue(): void
     {
         $staffFacing = array_values(array_map(
             fn (NotificationType $type): string => $type->value,
@@ -115,6 +114,7 @@ class NotificationConfigurationTest extends TestCase
             'staff_session_not_started',
             'staff_patient_cancelled',
             'staff_capacity_reached',
+            'staff_postponement',
         ], $staffFacing);
     }
 }

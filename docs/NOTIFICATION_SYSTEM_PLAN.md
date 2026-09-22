@@ -1,6 +1,6 @@
 # MedLink Notification System — Implementation Plan
 
-**Status:** Proposed (planning document only — no code implemented yet)
+**Status:** Implemented (Phases 1–4 of §4 are in code; see the notification-system audit for the file-by-file evidence). This document remains the catalogue and design record — read it for *why* each type and rule exists, not as a "not built yet" notice.
 **Scope:** Patient- and staff-facing notifications, delivered via Firebase Cloud Messaging (FCM) today, with SMS designed-in as a future channel.
 **Relationship to other docs:** Complements `ARCHITECTURE.md` §"Notifications" (previously marked TBD — this document resolves that TBD), `docs/PATIENT_SSE_DOCS.md` / `docs/STAFF_SSE_DOCS.md` (in-app real-time delivery), and `docs/SCHEDULING_ALGORITHM_SPECIFICATION.md` (source of the capacity/session-state facts some notifications read from).
 
@@ -32,7 +32,7 @@ Legend — **Channel today:** always `fcm` per current product direction. **SMS-
 | P6 | Emergency / urgent notice | A staff-performed **session close** or **cancellation** that requires an urgent patient notice, observed as a committed `SessionLifecycleChanged` transition (`completed` / `cancelled`). Postponement is contracted (`STAFF_API_DOCS.md` §7.7) but not yet implemented, and when it lands it will **not** arrive on this event — see §2.3. Postponement notifications remain P9, deferred (§7.1). See §2.3. | Every patient with an active, not-yet-called visit in the affected session | session id, transition that caused it, reason (staff-entered, where the originating action supplies one), next-step instruction | Real-time | `fcm`; SMS strongly suited later (must reach the patient even when the app is closed) | One notification per `(session_id, transition instance)` per patient |
 | P7 | Cancellation — patient-initiated (confirmation to self) | `VisitStatusService::cancelByPatient()` | Patient (confirmation of their own action) | visit id, cancelled appointment time | Queued | `fcm` | Dedupe on `(visit_id, purpose='cancellation', actor=patient)` |
 | P8 | Cancellation — staff-initiated (patient must be informed) | `VisitStatusService::cancelByStaff()` | Patient | visit id, cancelled appointment time, reason (if staff supplied one) | Real-time (patient needs to know promptly, especially same-day) | `fcm`; SMS good future fit | Dedupe on `(visit_id, purpose='cancellation', actor=staff)` |
-| P9 | Postponement notice | **Deferred — out of scope.** See §7.1. | — | — | — | — | — |
+| P9 | Postponement notice | `VisitPostponed`, dispatched once per affected appointment from `PostponementService::publish()` (§7.1 deferral lifted by product decision) | Patient whose appointment moved | new visit id, previous (source) visit id, session id, clinic id, new expected time, queue number (if assigned), `is_different_day` flag, doctor's name (public clinic-directory information, not PHI — deliberately included; the patient's own name is not) | Real-time | `fcm` | Dedupe on `(previous_visit_id, purpose='postponement')` — one notice per moved appointment, keyed on the source appointment it kept its identity from (§11a) |
 
 ### 2.2 Staff-facing
 
@@ -42,6 +42,7 @@ Legend — **Channel today:** always `fcm` per current product direction. **SMS-
 | S2 | Session not started at planned time — repeating every 15 minutes | Scheduled job: planned start has passed and `actual_started_at IS NULL` for the `SessionVisit`. Repeats every 15 minutes until the session is actually started or otherwise resolved (cancelled/closed). **Notification-only** — this job never calls `SessionLifecycleService::start()` and never mutates session state, consistent with "session start is an explicit staff action, never a clock event." | Clinic staff with the **`secretary`** role in that clinic; fall back to the clinic's **`doctor`** staff member if no secretary exists (same rule as S1, applied for consistency) | session id, planned start time, minutes overdue | Real-time | `fcm` | Dedupe by `(session_id, purpose, overdue_bucket)` where `overdue_bucket = floor(overdue_minutes / 15)` |
 | S3 | Patient cancelled their appointment | `VisitStatusService::cancelByPatient()` | Clinic staff with the `secretary` role; fall back to the clinic's `doctor` staff member | visit id, patient/queue info, cancelled time | Queued | `fcm` | Dedupe on `(visit_id, purpose='cancellation', actor=patient)` |
 | S4 | Capacity reached / about to be reached | `BookingService::assertCapacityPermits()` / `CapacityAssessment` — fired when a booking causes the existing live-derived `over_capacity_count` to become `> 0`, or when active booked visits reach `max_patients` exactly | Clinic staff with the `secretary` role; fall back to the clinic's `doctor` staff member | session id, current booked count, `max_patients`, resulting `over_capacity_count` | Queued (informational heads-up — patient bookings over capacity are already hard-refused by the Booking Policy; this does not gate anything) | `fcm` | One notification per session per capacity-threshold crossing (exactly-at-capacity, then each subsequent over-capacity booking), not per request |
+| S5 | Postponement notice — clinic's copy | Same `VisitPostponed` event as P9 | Clinic staff with the `secretary` role; fall back to the clinic's `doctor` staff member | Same payload shape as P9 | Real-time | `fcm` | Dedupe on `(previous_visit_id, purpose='staff_postponement', staff_id)` |
 
 ### 2.3 P6 trigger boundary
 
@@ -92,6 +93,7 @@ Every entry is `['fcm']` today. Moving a type to SMS, or to both, is a one-line 
 | P5 Delay notice | `SessionQueueRecalculated` / `SessionLifecycleChanged` — existing | `SendDelayNotice` (computes the 30-minute bucket, dedupes) |
 | P6 Emergency notice | `SessionLifecycleChanged` (`completed` / `cancelled`) — existing, **no new event** (§2.3) | `SendEmergencyNotice` |
 | S4 Capacity reached | New event `CapacityThresholdReached`, dispatched from `BookingService` inside the existing `DB::afterCommit()` pattern — no existing event carries capacity figures | `SendCapacityAlert` |
+| P9 / S5 Postponement notice | New event `VisitPostponed`, dispatched from `PostponementService::publish()` (itself running after the owning transaction has committed — see that method's own docblock) — no existing event names both the source and the replacement appointment together (§7.1) | `SendPostponementNotice` (dispatches P9 to the patient and S5 to the clinic from the same event) |
 
 Listeners live under `App\Listeners\Notifications\` and are registered explicitly in `AppServiceProvider` following the existing `configureRealtimeListeners()` pattern (e.g. a new `configureNotificationListeners()`). Multiple listeners may subscribe to the same event; the existing SSE `Publish*` listeners are untouched.
 
@@ -175,8 +177,11 @@ No retention rule previously existed in the project docs; these are the adopted 
 ### Phase 4 — Retention and pruning
 15. `PruneOldNotifications` daily job — 90-day notification retention and 60-day stale-token pruning (§3.7).
 
+### Phase 5 — P9 / S5 postponement notice (implemented 2026-09-22)
+16. `App\Events\VisitPostponed` — the one new event this phase introduces, for the same reason `CapacityThresholdReached` was in Phase 2: no existing event named both the source and the replacement appointment together.
+17. `App\Listeners\Notifications\SendPostponementNotice` — dispatches P9 to the patient and S5 to the clinic from the same event.
+
 ### Deferred — not scheduled
-- **P9 postponement notifications** — deferred indefinitely (§7.1).
 - **SMS channel implementation** — on hold; no provider selected (§7.2). The config map already accepts `'sms'`, so adding it later requires no change to any listener, event, or service.
 
 Every phase carries: recipients resolved strictly from the domain event's own IDs (never client input), queued delivery so no HTTP request waits on FCM, and logs that record notification type and IDs but never patient name, phone, or medical detail.
@@ -221,15 +226,17 @@ OTP send/resend keeps using its existing, working delivery path (SMS). It is **n
 
 ## 7. Deferred items
 
-No open questions remain. Two items are deliberately deferred:
+One item remains deferred:
 
-### 7.1 Postponement notifications (P9) — deferred indefinitely
+### 7.1 Postponement notifications (P9 / S5) — implemented
 
-Postponement notifications are **out of scope**. No trigger, payload, recipient, listener, or phase work is defined for them here.
+*(Updated 2026-09-22.)* The product decision this section was waiting on has been made: yes, both the postponed patient and the clinic receive a push, one type covering the same-day and different-day path alike (`is_different_day` on the payload is what distinguishes them), data-only per the existing convention — the client builds the Arabic body text itself, as for every other type. The doctor's name travels in the payload as public clinic-directory information; the patient's own name does not.
 
-*(Reason updated 2026-09-09.)* This deferral no longer rests on a missing contract — postponement is now specified end to end in `STAFF_API_DOCS.md` §7.7. It rests on a **product decision that has not been taken**: whether a patient should be pushed a notice when their appointment moves later, and if so with what wording and at what delay threshold. Until that is decided, nothing is built.
+Per the correction below, `VisitChanged('postponed', ...)` alone doesn't carry enough — a postponement moves a patient from one appointment row to another, and no existing event named both. A dedicated event, `App\Events\VisitPostponed`, is dispatched once per affected appointment from `PostponementService::publish()`, carrying the source visit, the new visit, the `is_different_day` flag, and the already-computed new Expected Time. `App\Listeners\Notifications\SendPostponementNotice` reacts to it, dispatching `NotificationType::Postponement` to the patient and `NotificationType::StaffPostponement` to the clinic (via the same secretary-then-doctor `NotificationRecipientResolver` every other staff type uses).
 
-Note also the correction in §2.3: postponement is an appointment-level event (`visit.changed` with `change_type: "postponed"`), not a session-lifecycle transition, so it cannot simply be folded into P6's trigger set as earlier revisions assumed. P9 would need its own trigger off `VisitChanged`. That is a small piece of work, but it is real work, not a config line.
+One deliberate non-change: a same-day postponement's replacement appointment still fires the ordinary `VisitChanged('booked', ...)`, which still triggers the existing P2 booking-confirmation push exactly as it did before this feature. A postponed patient therefore receives both the confirmation and the postponement notice for the same move — decided explicitly rather than suppressed, so the confirmation-on-booked behavior stays uniform across every path that creates a visit.
+
+The correction from the prior revision still holds as history: postponement is an appointment-level event (`visit.changed` with `change_type: "postponed"`), not a session-lifecycle transition, so it was never something P6's trigger set could absorb — P9 needed its own trigger, which is what `VisitPostponed` now is.
 
 ### 7.2 SMS channel — on hold, no provider selected
 

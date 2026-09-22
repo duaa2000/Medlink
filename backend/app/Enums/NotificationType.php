@@ -12,8 +12,10 @@ namespace App\Enums;
  * entry, so collapsing them would either rename existing column values or
  * duplicate them. purpose() below is the only place that mapping is stated.
  *
- * P9 (postponement) has no case here: it is deferred indefinitely (§7.1), and
- * a case with no trigger would be an invitation to build one.
+ * P9 (postponement) was deferred indefinitely in §7.1 pending a product
+ * decision on whether to notify at all; that decision has since been made
+ * (approved, one type covering both the same-day and different-day path —
+ * see Postponement / StaffPostponement below and PostponementService::publish()).
  */
 enum NotificationType: string
 {
@@ -26,11 +28,25 @@ enum NotificationType: string
     case EmergencyNotice = 'emergency_notice';
     case Cancellation = 'cancellation';
 
+    /**
+     * P9 — a postponed appointment's own notice (Scheduling Spec §11a). Fires
+     * for both the same-day and different-day path alike; the payload's
+     * `is_different_day` flag is what a client would use to phrase the two
+     * differently, not a separate type.
+     */
+    case Postponement = 'postponement';
+
     // Staff-facing (§2.2).
     case StaffConsultationOpen = 'staff_consultation_open';
     case StaffSessionNotStarted = 'staff_session_not_started';
     case StaffPatientCancelled = 'staff_patient_cancelled';
     case StaffCapacityReached = 'staff_capacity_reached';
+
+    /**
+     * S5 — the clinic's own copy of P9, on the same one-type-per-day-shape
+     * basis.
+     */
+    case StaffPostponement = 'staff_postponement';
 
     /**
      * The `notifications.purpose` value a row of this type is stored under.
@@ -55,10 +71,12 @@ enum NotificationType: string
             self::DelayNotice => NotificationPurpose::QueueUpdate,
             self::EmergencyNotice => NotificationPurpose::EmergencyNotice,
             self::Cancellation => NotificationPurpose::Cancellation,
+            self::Postponement => NotificationPurpose::Postponement,
             self::StaffConsultationOpen => NotificationPurpose::StaffConsultationOpen,
             self::StaffSessionNotStarted => NotificationPurpose::StaffSessionNotStarted,
             self::StaffPatientCancelled => NotificationPurpose::StaffPatientCancelled,
             self::StaffCapacityReached => NotificationPurpose::StaffCapacityReached,
+            self::StaffPostponement => NotificationPurpose::StaffPostponement,
         };
     }
 
@@ -92,7 +110,8 @@ enum NotificationType: string
             self::StaffConsultationOpen,
             self::StaffSessionNotStarted,
             self::StaffPatientCancelled,
-            self::StaffCapacityReached => true,
+            self::StaffCapacityReached,
+            self::StaffPostponement => true,
             default => false,
         };
     }

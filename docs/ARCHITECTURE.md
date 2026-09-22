@@ -103,14 +103,15 @@ Two independent uses:
 
 Ensures every team member (and eventually, the production server) runs the exact same PHP version, extensions, and database version — eliminating "works on my machine" issues.
 
-## Notifications (overview — details TBD)
+## Notifications
 
-MedLink sends notifications to patients (and, later, staff) through **two channels**:
+MedLink sends push notifications to patients and clinic staff via **Firebase Cloud Messaging (FCM)** — the only channel actually delivering today. Full design and the notification catalogue live in [`docs/NOTIFICATION_SYSTEM_PLAN.md`](./NOTIFICATION_SYSTEM_PLAN.md); this is the short version.
 
-1. **In-app notifications** — delivered within the Flutter app / Blade dashboard.
-2. **SMS** — delivered to the patient's phone number directly.
+The pipeline is a bespoke, config-driven system rather than Laravel's built-in `Notification`/`Notifiable` facility: a committed domain event (`VisitChanged`, `SessionLifecycleChanged`, `CapacityThresholdReached`, `VisitPostponed`, …) is picked up by a listener under `App\Listeners\Notifications\`, which calls `NotificationDispatcher::dispatch()`. That call claims a `notifications` row through a uniquely-indexed `dedupe_key` (so a retried listener or an overlapping scheduler tick cannot double-send), then queues `App\Jobs\SendFcmNotification`, which sends a **data-only** payload (ids and a type, never message prose or patient name) through `FcmChannel` — FCM's HTTP v1 API, authenticated with an OAuth2 service-account JWT (`FcmAccessToken`), never a legacy server key. A handful of purely time-based types (appointment reminders, staff nag notices) have no domain event to hook and are instead driven by three scheduled commands (`routes/console.php`).
 
-The `notifications` table already tracks purpose (`reminder`, `confirmation_24h`, `queue_update`, `emergency_notice`, `cancellation`) and timing (`requested_at`), independent of which channel(s) actually deliver it. The specific delivery logic, provider choice for SMS, retry/failure handling, and channel-selection rules per notification purpose have **not been discussed yet** and will be documented separately once decided.
+`config/notifications.php` is the single place that maps each notification type to its channel(s) — every type resolves to `fcm` today; `sms` is a valid but unconfigured value, so moving a type to SMS later (once a provider is chosen) is a config edit, not a code change. Patients and clinic staff each register their device's FCM token via `POST /api/v1/{patient,staff}/device-tokens`; a token FCM reports dead (`UNREGISTERED`) is deleted immediately, and a stale, unseen-in-60-days token is pruned daily along with notification rows older than 90 days.
+
+**Push (FCM) is not the same thing as the SSE system** used for the live in-app/Blade queue view (`PATIENT_SSE_DOCS.md` / `STAFF_SSE_DOCS.md`): SSE only reaches a client with an open connection and stops the moment it disconnects; FCM is the only channel that reaches a backgrounded or fully-closed app. Several notification types ride the same underlying domain event as an SSE broadcast, but through entirely separate listeners — one firing never implies the other did.
 
 ## Data Flow Example: Booking an Appointment
 
@@ -123,7 +124,7 @@ The canonical request/response contracts live in [`PATIENT_API_DOCS.md`](./PATIE
 5. Response returned to the client, showing the booking confirmation **with its queue number and expected time**. A patient inserted between two already-numbered appointments is the one case with no number yet. *(Note: there is no "call" step in the operational flow — see [`OPERATIONAL_MODEL_EXAMINE_NOW.md`](./OPERATIONAL_MODEL_EXAMINE_NOW.md). No code path, before or since that change, has assigned this patient a number at any later point either; it stays unassigned, a known open gap against the specification's wording.)*
 6. Later arrivals are placed without disturbing anyone already numbered: a Daily booking claims the next unclaimed pattern position; a staff-directed booking at a time falling between two claimed appointments is a gap insertion, subject to a 3-per-gap cap.
 7. Separately, when the doctor actually arrives, a clinic employee presses **Start Today's Appointment Session**. This is rejected before the planned start, and it assigns and changes no numbers. Until it happens, patients are told the doctor has not started and see a delay accruing in five-minute steps.
-8. A notification (in-app and/or SMS, per rules to be defined) is queued to confirm the booking.
+8. A `booking_confirmation` push notification is queued to the patient (see **Notifications** above) — queued, never sent inline, so the booking response never waits on Firebase.
 
 There is **no booking cutoff window** — bookability is governed by the daily-window state and capacity only.
 

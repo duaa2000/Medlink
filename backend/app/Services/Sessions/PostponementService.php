@@ -5,6 +5,7 @@ namespace App\Services\Sessions;
 use App\Enums\BookingChannel;
 use App\Enums\PlacementRoute;
 use App\Enums\VisitStatus;
+use App\Events\VisitPostponed;
 use App\Exceptions\Booking\BookingRefusedException;
 use App\Exceptions\Booking\SessionNotActiveException;
 use App\Exceptions\Postponement\PostponementConfirmationRequiredException;
@@ -674,19 +675,28 @@ class PostponementService
                 $this->realtime->visitChanged($source, 'postponed', $actor);
             }
 
+            // clinicPatient.patient and clinic.doctor: not needed for the SSE
+            // call below (which only reads clinicPatient), but SendPostponementNotice
+            // (NOTIFICATION_SYSTEM_PLAN.md §2 P9/S5) reads the patient and the
+            // doctor's name, and one eager-loaded fetch here serves both uses.
+            $created = Visit::query()
+                ->with(['clinicPatient.patient', 'clinic.doctor'])
+                ->find($entry['visit_id']);
+
             // The different-day path creates its appointment through
             // BookingService, which announces it itself. The same-day path
             // creates the row directly, so without this the new appointment
             // would exist with nothing on the stream to say so — clients would
             // see a patient vanish and never reappear.
-            if ($request->isDifferentDay()) {
-                continue;
+            if (! $request->isDifferentDay() && $created !== null) {
+                $this->realtime->visitChanged($created, 'booked', $actor);
             }
 
-            $created = Visit::query()->with('clinicPatient')->find($entry['visit_id']);
-
-            if ($created !== null) {
-                $this->realtime->visitChanged($created, 'booked', $actor);
+            // P9/S5 — one postponement notice per moved appointment, same-day
+            // or not; the payload's is_different_day flag is what tells the
+            // two apart, not a separate event.
+            if ($source !== null && $created !== null) {
+                event(new VisitPostponed($source, $created, $request->isDifferentDay(), $entry['expected_time']));
             }
         }
 

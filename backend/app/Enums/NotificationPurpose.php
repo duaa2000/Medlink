@@ -30,4 +30,7 @@ enum NotificationPurpose: string
     case StaffCapacityReached = 'staff_capacity_reached';
 
     case Reminder30m = 'reminder_30m';
+
+    case Postponement = 'postponement';
+    case StaffPostponement = 'staff_postponement';
 }

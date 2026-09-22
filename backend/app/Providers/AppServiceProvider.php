@@ -7,11 +7,13 @@ use App\Events\SessionDelayTicked;
 use App\Events\SessionLifecycleChanged;
 use App\Events\SessionQueueRecalculated;
 use App\Events\VisitChanged;
+use App\Events\VisitPostponed;
 use App\Listeners\Notifications\SendBookingConfirmation;
 use App\Listeners\Notifications\SendCancellationNotice;
 use App\Listeners\Notifications\SendCapacityAlert;
 use App\Listeners\Notifications\SendDelayNotice;
 use App\Listeners\Notifications\SendEmergencyNotice;
+use App\Listeners\Notifications\SendPostponementNotice;
 use App\Listeners\Realtime\PublishSessionDelayTicked;
 use App\Listeners\Realtime\PublishSessionLifecycleChanged;
 use App\Listeners\Realtime\PublishSessionQueueRecalculated;
@@ -91,6 +93,11 @@ class AppServiceProvider extends ServiceProvider
 
         Event::listen(SessionLifecycleChanged::class, SendEmergencyNotice::class);
         Event::listen(CapacityThresholdReached::class, SendCapacityAlert::class);
+
+        // P9 / S5 — one dedicated event per moved appointment; see
+        // PostponementService::publish() and VisitPostponed's own docblock for
+        // why VisitChanged('postponed', ...) isn't enough on its own.
+        Event::listen(VisitPostponed::class, SendPostponementNotice::class);
     }
 
     /**

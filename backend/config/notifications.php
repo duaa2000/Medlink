@@ -31,12 +31,14 @@ return [
         'delay_notice' => ['fcm'],
         'emergency_notice' => ['fcm'],
         'cancellation' => ['fcm'],
+        'postponement' => ['fcm'],
 
         // Staff-facing (§2.2).
         'staff_consultation_open' => ['fcm'],
         'staff_session_not_started' => ['fcm'],
         'staff_patient_cancelled' => ['fcm'],
         'staff_capacity_reached' => ['fcm'],
+        'staff_postponement' => ['fcm'],
     ],
 
     /*
