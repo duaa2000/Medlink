@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\V1\Staff\ClinicPatientController;
 use App\Http\Controllers\Api\V1\Staff\ClinicSettingsController;
 use App\Http\Controllers\Api\V1\Staff\DeviceTokenController;
+use App\Http\Controllers\Api\V1\Staff\NotificationController;
 use App\Http\Controllers\Api\V1\Staff\RealtimeTicketController;
 use App\Http\Controllers\Api\V1\Staff\ScheduleTemplateController;
 use App\Http\Controllers\Api\V1\Staff\SessionController;
@@ -81,11 +82,25 @@ Route::middleware('throttle:api-write')->group(function (): void {
     Route::post('/sessions/{sessionVisit}/resume', [SessionController::class, 'resume'])
         ->whereNumber('sessionVisit')->name('sessions.resume');
 
+    // 7.7. Idempotent because the different-day path creates bookings in the
+    // target session: a retry after a timeout must not move the same patient
+    // twice. The same-day path is refused at the service layer pending a
+    // specification decision (11a.1 versus 12.4).
+    Route::post('/sessions/{sessionVisit}/postpone', [SessionController::class, 'postpone'])
+        ->middleware('idempotent')
+        ->whereNumber('sessionVisit')->name('sessions.postpone');
+
     Route::post('/sessions/{sessionVisit}/cancel-day', [SessionController::class, 'cancelDay'])
         ->whereNumber('sessionVisit')->name('sessions.cancel-day');
 
     Route::patch('/visits/{visit}/status', [VisitController::class, 'updateStatus'])
         ->whereNumber('visit')->name('visits.status');
+
+    // Replaces the removed "call" step. Makes {visit} the session's current
+    // patient; refuses with CURRENT_PATIENT_EXISTS if another visit already is,
+    // unless confirm_end_current is sent.
+    Route::post('/visits/{visit}/examine-now', [VisitController::class, 'examineNow'])
+        ->whereNumber('visit')->name('visits.examine-now');
 
     Route::post('/visits/{visit}/cancel', [VisitController::class, 'cancel'])
         ->whereNumber('visit')->name('visits.cancel');
@@ -103,6 +118,14 @@ Route::post('/device-tokens', [DeviceTokenController::class, 'store'])
     ->middleware('throttle:api-write')
     ->name('device-tokens.store');
 
+// Read-only history of what the FCM dispatcher has recorded for this staff
+// member (NOTIFICATION_SYSTEM_PLAN.md §3.6). No title or body text is
+// persisted anywhere, so NotificationResource derives a label from `purpose`.
+// Mounted here as well as in routes/web/staff-api.php, so the Flutter app and
+// the Blade dashboard read one endpoint rather than two parallel ones.
+Route::get('/notifications', [NotificationController::class, 'index'])
+    ->name('notifications.index');
+
 // STAFF_SSE_DOCS.md §5.1 — mints the single-use ticket the stream endpoint
 // (routes/api/v1/staff-events.php) accepts in place of a bearer token.
 // Behind the normal staff guard, unlike the stream endpoint itself.
@@ -119,14 +142,6 @@ Route::post('/events/ticket', [RealtimeTicketController::class, 'store'])
 | derivation, once none of its appointments is waiting or active — see
 | SessionLifecycleService::completeIfFinished(). The planned end_time is never
 | a deadline (Spec §15). SessionVisitPolicy::complete() denies unconditionally.
-|
-| No postponement route. Unlike everything else here, this one is absent for
-| want of a contract rather than a rule: Spec §11a approves postponement in
-| full, but its route, request schema and error codes are unwritten
-| (STAFF_API_DOCS §7.7), and guessing them would create exactly the
-| unapproved surface CLAUDE.md §7 exists to prevent.
-| SessionVisitPolicy::adjust() denies unconditionally, so the endpoint cannot
-| be enabled by adding a route alone.
 |
 | No timed-interruption route: unnecessary rather than deferred. pause and
 | resume already bound an interruption and their elapsed time is its duration

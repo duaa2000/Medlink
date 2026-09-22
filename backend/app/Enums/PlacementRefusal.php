@@ -22,4 +22,14 @@ enum PlacementRefusal: string
      * and no patient is ever given an Expected Time in the past.
      */
     case NoForwardPositionAvailable = 'no_forward_position_available';
+
+    /**
+     * Spec §8.4 corollary, extended to route (a): an explicit requested time
+     * that has already elapsed is refused outright rather than silently
+     * placed on the nearest gap or slot — the caller asked for a specific
+     * clock time, and a different one must never be substituted without their
+     * knowledge. Automatic placement (no requested time) is unaffected: the
+     * forward search already skips elapsed positions on its own.
+     */
+    case RequestedTimeInPast = 'requested_time_in_past';
 }

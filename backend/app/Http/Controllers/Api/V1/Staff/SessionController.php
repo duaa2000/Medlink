@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1\Staff;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\Staff\CancelSessionDayRequest;
 use App\Http\Requests\Api\V1\Staff\ListSessionVisitsRequest;
+use App\Http\Requests\Api\V1\Staff\PostponeSessionRequest;
 use App\Http\Requests\Api\V1\Staff\StoreSessionVisitRequest;
 use App\Http\Resources\Api\V1\SessionVisitResource;
 use App\Http\Resources\Api\V1\StaffVisitResource;
@@ -15,6 +16,8 @@ use App\Models\Visit;
 use App\Services\Booking\BookingRequest;
 use App\Services\Booking\BookingService;
 use App\Services\Booking\PatientIdentityResolver;
+use App\Services\Sessions\PostponementRequest;
+use App\Services\Sessions\PostponementService;
 use App\Services\Sessions\SessionCapacityCalculator;
 use App\Services\Sessions\SessionLifecycleService;
 use App\Services\Sessions\SessionProvisioner;
@@ -33,6 +36,7 @@ class SessionController extends Controller
         private readonly SessionProvisioner $provisioner,
         private readonly BookingService $booking,
         private readonly PatientIdentityResolver $identity,
+        private readonly PostponementService $postponement,
     ) {}
 
     /**
@@ -179,6 +183,13 @@ class SessionController extends Controller
 
         $visits = $query->get();
 
+        // Additive: `items` keeps carrying every matched visit, in the same
+        // order as before. `current_patient` is a convenience projection of
+        // the one visit in `items` that is `in_progress` (there is never more
+        // than one — VisitStatusService::examineNow() enforces it) so a client
+        // can pin that card without re-deriving it by scanning the array.
+        $current = $visits->firstWhere('status', 'in_progress');
+
         return ApiResponse::success([
             'session' => [
                 'id' => $sessionVisit->id,
@@ -188,6 +199,7 @@ class SessionController extends Controller
                 'status' => $sessionVisit->status,
             ],
             'ordering' => 'internal_queue_number_asc',
+            'current_patient' => $current !== null ? new StaffVisitResource($current) : null,
             'items' => StaffVisitResource::collection($visits),
             'counts' => $this->counts($sessionVisit),
         ]);
@@ -221,6 +233,7 @@ class SessionController extends Controller
             bookedByStaff: $request->user(),
             requestedTime: $requestedTime,
             confirmOverCapacity: $request->boolean('confirm_over_capacity'),
+            confirmScheduleDrift: $request->boolean('confirm_schedule_drift'),
         ));
 
         return ApiResponse::created(
@@ -269,7 +282,7 @@ class SessionController extends Controller
 
     /**
      * Cancel the day. Patients are not moved anywhere — moving them is
-     * postponement, which is not implementable yet.
+     * postponement (§7.7), a separate endpoint.
      */
     public function cancelDay(CancelSessionDayRequest $request, SessionVisit $sessionVisit): JsonResponse
     {
@@ -292,6 +305,52 @@ class SessionController extends Controller
             ],
             'cancelled_visits_count' => $result['cancelled_visits_count'],
         ], 'تم إلغاء دوام اليوم.');
+    }
+
+    /**
+     * Postpone one appointment or a time range of them (STAFF_API_DOCS.md §7.7).
+     *
+     * 200 rather than 201 even though the different-day path creates
+     * appointments: what the employee performed is an adjustment to an existing
+     * session, and the created rows are its consequence rather than the
+     * resource being addressed.
+     *
+     * Authorization is the FormRequest's, against the **source** session. The
+     * target session named in the body is checked in the service, which is the
+     * only layer that has it.
+     */
+    public function postpone(PostponeSessionRequest $request, SessionVisit $sessionVisit): JsonResponse
+    {
+        $validated = $request->validated();
+
+        $result = $this->postponement->postpone(new PostponementRequest(
+            sourceSessionId: (int) $sessionVisit->id,
+            mode: $validated['mode'],
+            staff: $request->user(),
+            visitId: isset($validated['visit_id']) ? (int) $validated['visit_id'] : null,
+            fromTime: $validated['from_time'] ?? null,
+            toTime: $validated['to_time'] ?? null,
+            targetSessionId: isset($validated['target_session_id']) ? (int) $validated['target_session_id'] : null,
+            targetTime: $validated['target_time'] ?? null,
+            shiftMinutes: isset($validated['shift_minutes']) ? (int) $validated['shift_minutes'] : null,
+            confirm: $request->boolean('confirm'),
+            confirmOverCapacity: $request->boolean('confirm_over_capacity'),
+            confirmScheduleDrift: $request->boolean('confirm_schedule_drift'),
+        ));
+
+        return ApiResponse::success([
+            'session' => [
+                'id' => $result['session']->id,
+                'status' => $result['session']->status,
+            ],
+            'adjustment' => [
+                'id' => $result['adjustment']->id,
+                'action' => $result['adjustment']->action,
+                'occurred_at' => $result['adjustment']->occurred_at?->toIso8601String(),
+            ],
+            'affected_count' => count($result['affected']),
+            'affected' => $result['affected'],
+        ], 'تم تأجيل المواعيد.');
     }
 
     private function lifecycleResponse(SessionVisit $session, string $message): JsonResponse

@@ -146,6 +146,13 @@ html { scroll-behavior: smooth; }
 
 .ml-header__logo { display: flex; align-items: center; gap: 10px; }
 
+.ml-header__cta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .ml-header__logo img {
   height: clamp(38px, 9vw, 46px);
   width: auto;
@@ -207,6 +214,19 @@ html { scroll-behavior: smooth; }
 .ml-btn--ghost:hover {
   border-color: var(--ml-teal);
   color: var(--ml-teal-dark);
+}
+
+/* The one actionable "get started" path today — the app has no store listing
+   yet, so this carries the primary visual weight the download button can't. */
+.ml-btn--primary {
+  background: var(--ml-teal);
+  color: #fff;
+  border: none;
+}
+
+.ml-btn--primary:hover {
+  background: var(--ml-teal-dark);
+  color: #fff;
 }
 
 /* The "Download the app" control is deliberately not a link: there is no store

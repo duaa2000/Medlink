@@ -3,6 +3,7 @@
 namespace App\Http\Requests\Api\Patient;
 
 use App\Models\Patient;
+use App\Rules\SyrianMobileNumber;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Validator;
 
@@ -16,7 +17,7 @@ class RequestOtpRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'phone' => ['required', 'string', 'regex:/^\+?[0-9]{8,15}$/'],
+            'phone' => ['required', 'string', new SyrianMobileNumber()],
             'full_name' => ['nullable', 'string', 'max:255'],
         ];
     }

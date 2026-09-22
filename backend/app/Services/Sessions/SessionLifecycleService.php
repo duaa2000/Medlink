@@ -101,6 +101,11 @@ class SessionLifecycleService
             $locked->accumulated_delay_seconds = $this->delay->frozenDelaySeconds($plannedStart, $now);
             $locked->save();
 
+            // OPERATIONAL_MODEL_EXAMINE_NOW.md — the queue advances itself on
+            // start: the first eligible waiting patient by internal ordering
+            // key becomes the current patient, with no separate staff action.
+            $this->admitNextEligibleVisit($locked);
+
             DB::afterCommit(function () use ($locked, $before) {
                 $fresh = $locked->fresh();
 
@@ -208,6 +213,10 @@ class SessionLifecycleService
         return DB::transaction(function () use ($session, $before) {
             $locked = $this->transition($session, from: ['paused'], to: 'open', action: 'resume');
 
+            // Same auto-advance as start(): resuming intake admits the next
+            // eligible patient if the room is free.
+            $this->admitNextEligibleVisit($locked);
+
             $openPause = SessionAdjustment::query()
                 ->where('session_visit_id', $locked->id)
                 ->where('action', 'pause')
@@ -245,7 +254,8 @@ class SessionLifecycleService
     }
 
     /**
-     * Complete the session if, and only if, no appointment still needs working.
+     * Complete the session if, and only if, no appointment still needs working
+     * **and** the planned end has passed.
      *
      * This is the **only** path to `completed`. There is no manual completion:
      * a session is finished when its appointments say so, which removes the
@@ -256,7 +266,22 @@ class SessionLifecycleService
      *   - the session is `open` or `paused`;
      *   - it has at least one appointment (an empty session has nothing to
      *     finish, and completing it would be meaningless);
-     *   - none of its appointments is in a non-terminal state.
+     *   - none of its appointments is in a non-terminal state;
+     *   - **`now >= session.end_time`** *(Amended — Scheduling Spec §15/invariant
+     *     4: early completion now additionally requires the planned end to have
+     *     passed. The other direction is unchanged — a session with outstanding
+     *     work still never auto-closes or warns merely for running past its
+     *     planned end.)*
+     *
+     * **Two trigger paths feed this one derivation.** The ordinary case — the
+     * last appointment turns terminal after the planned end has already passed
+     * — is still caught by the existing mutation-triggered calls below, in the
+     * same transaction as the triggering write. The case this amendment adds a
+     * trigger for — every appointment already terminal *before* the planned
+     * end arrives — has no appointment write left to hang a re-check on once
+     * the clock catches up, so `sessions:complete-finished` (see
+     * `routes/console.php`) sweeps `open` sessions every minute and calls this
+     * same method, which is a no-op for anything not actually eligible.
      *
      * Race safety: the caller runs this inside its own transaction, and the
      * session row is locked before the count is taken. Two staff members
@@ -265,9 +290,11 @@ class SessionLifecycleService
      *
      * Returns true when this call completed the session.
      */
-    public function completeIfFinished(SessionVisit $session): bool
+    public function completeIfFinished(SessionVisit $session, ?CarbonImmutable $now = null): bool
     {
-        return DB::transaction(function () use ($session) {
+        $now ??= CarbonImmutable::now();
+
+        return DB::transaction(function () use ($session, $now) {
             $locked = SessionVisit::query()->lockForUpdate()->find($session->id);
 
             if ($locked === null || ! in_array($locked->status, self::COMPLETABLE_FROM, true)) {
@@ -287,6 +314,20 @@ class SessionLifecycleService
                 return false;
             }
 
+            // New condition (§15, amended): work being done is necessary but no
+            // longer sufficient — the planned end must also have passed.
+            // Compared in the clinic's own timezone, consistent with every
+            // other planned-time comparison in this domain (Spec §1).
+            $plannedEnd = $this->schedule->plannedEndAt(
+                (string) $locked->session_date,
+                (string) $locked->end_time,
+                $locked->clinic?->timezone,
+            );
+
+            if ($now->lessThan($plannedEnd)) {
+                return false;
+            }
+
             $locked->update(['status' => 'completed']);
 
             // No queue-shift diff: completion requires zero non-terminal
@@ -302,9 +343,9 @@ class SessionLifecycleService
      * The doctor cannot work today: record the adjustment and cancel the day's
      * appointments.
      *
-     * Patients are not moved anywhere. Moving them is postponement, which needs
-     * the delay-propagation rules (Spec §12) and the internal ordering key
-     * (§8.2, UNRESOLVED) and is therefore deferred.
+     * Patients are not moved anywhere. Moving them is postponement — a
+     * separate operation with its own service and endpoint
+     * (PostponementService, STAFF_API_DOCS.md §7.7).
      *
      * @return array{session: SessionVisit, adjustment: SessionAdjustment, cancelled_visits_count: int}
      */
@@ -366,6 +407,67 @@ class SessionLifecycleService
                 'cancelled_visits_count' => $cancelled,
             ];
         });
+    }
+
+    /**
+     * OPERATIONAL_MODEL_EXAMINE_NOW.md — the queue advances itself whenever
+     * the consultation room becomes free: session start, session resume, or
+     * (via VisitStatusService::updateStatus()) a consultation being completed.
+     * Deliberately **not** called after a "Did not attend" (`no_show`): that
+     * only frees the room, and the current-patient slot stays empty until
+     * staff explicitly choose who is next via "Examine now" — an out-of-order
+     * choice a no_show is more likely to prompt than an ordinary completion.
+     *
+     * Admits the next `booked`/`deferred`/(legacy)`called` visit by internal
+     * ordering key (`sort_key`) — the same eligibility `examineNow()` allows,
+     * since this is the same transition (something in the queue becomes the
+     * current patient), just staff-chosen there and automatic here. Changes no
+     * `queue_number`, no `sort_key`, and nobody else's status.
+     *
+     * Self-locking: takes the session's row lock itself, so a caller that does
+     * not already hold it (VisitStatusService) can call this directly. A
+     * caller that already holds the lock in the same transaction (start(),
+     * resume()) re-acquires the same lock harmlessly rather than deadlocking
+     * against itself.
+     */
+    public function admitNextIfRoomFree(SessionVisit $session): ?Visit
+    {
+        return DB::transaction(function () use ($session) {
+            $locked = SessionVisit::query()->lockForUpdate()->findOrFail($session->id);
+
+            return $this->admitNextEligibleVisit($locked);
+        });
+    }
+
+    private function admitNextEligibleVisit(SessionVisit $session): ?Visit
+    {
+        $roomOccupied = Visit::query()
+            ->where('session_visit_id', $session->id)
+            ->where('status', 'in_progress')
+            ->exists();
+
+        if ($roomOccupied) {
+            return null;
+        }
+
+        $next = Visit::query()
+            ->where('session_visit_id', $session->id)
+            ->whereIn('status', ['booked', 'deferred', 'called'])
+            ->whereNotNull('sort_key')
+            ->orderBy('sort_key')
+            ->lockForUpdate()
+            ->first();
+
+        if ($next === null) {
+            return null;
+        }
+
+        $next->update([
+            'status' => 'in_progress',
+            'started_at' => $next->started_at ?? now(),
+        ]);
+
+        return $next->fresh();
     }
 
     /**

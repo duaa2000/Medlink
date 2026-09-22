@@ -26,13 +26,41 @@ final class SessionPlacement
 
     /**
      * @param  array<int, DistributionLabel>  $map  1-indexed position => label
-     * @param  list<int>  $claimedKeys  Internal keys already held by active bookings
+     * @param  list<int>  $claimedKeys  Internal keys ever issued in this session —
+     *                                  live or vacated (`cancelled`/`no_show`/
+     *                                  postponed-away). Used everywhere a key must
+     *                                  never be reused: gap-cap counting, route (b)
+     *                                  directed claims, and append-past-the-map
+     *                                  sizing (§8.3.1).
+     * @param  list<int>|null  $liveClaimedKeys  Keys held by a *live* visit only —
+     *                                           `cancelled`/`no_show`/postponed-away
+     *                                           excluded. Used solely by route (c)'s
+     *                                           forward search (v7 §8.3), so a
+     *                                           vacated position is available there
+     *                                           and there only. Defaults to
+     *                                           `$claimedKeys` when omitted, which
+     *                                           reproduces the pre-v7 behaviour
+     *                                           exactly.
+     * @param  int  $highestIssuedQueueNumber  The highest `queue_number` this
+     *                                          session has ever handed out, live
+     *                                          or vacated — never derived from
+     *                                          `claimedKeys`. A vacated-slot
+     *                                          reuse (v7 §8.3, proposed) or a
+     *                                          past-the-map append (§8.3.1)
+     *                                          hands out a number for a position
+     *                                          that is *not* itself a fresh
+     *                                          canonical key, so `claimedKeys`
+     *                                          alone cannot tell a second such
+     *                                          booking in the same session that
+     *                                          the number is already spoken for.
      */
     public function __construct(
         public readonly CarbonImmutable $plannedStart,
         public readonly int $durationMinutes,
         public readonly array $map,
         public readonly array $claimedKeys = [],
+        public readonly ?array $liveClaimedKeys = null,
+        public readonly int $highestIssuedQueueNumber = 0,
     ) {}
 
     public function positionCount(): int
@@ -59,6 +87,23 @@ final class SessionPlacement
     public function isPositionClaimed(int $position): bool
     {
         return in_array($this->keyFor($position), $this->claimedKeys, true);
+    }
+
+    /**
+     * v7 §8.3 (proposed) — whether route (c)'s forward search may take this
+     * position: unclaimed, or claimed only by a visit that is no longer live.
+     *
+     * Deliberately distinct from `isPositionClaimed()`, which everything else
+     * (route (b) directed claims, the gap-insertion cap, §8.3.1's append
+     * sizing) continues to use unchanged — this method exists solely to widen
+     * where route (c) is permitted to look, never to change what counts as
+     * "claimed" for any other purpose.
+     */
+    public function isPositionAvailableForForwardSearch(int $position): bool
+    {
+        $live = $this->liveClaimedKeys ?? $this->claimedKeys;
+
+        return ! in_array($this->keyFor($position), $live, true);
     }
 
     public function labelFor(int $position): ?DistributionLabel

@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import '../OTP/otp_screen.dart';
 import 'package:get/get.dart';
 import '../../../controllers/auth_controller.dart';
+import '../../../core/constants/app_colors.dart';
+import '../../../core/utils/phone_normalizer.dart';
+import '../widgets/dark_header.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -45,8 +48,11 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
 
-    // التحقق من رقم الهاتف
-    if (phone.length != 10 || !phone.startsWith('09')) {
+    // التحقق من رقم الهاتف، وتحويله إلى الصيغة الدولية (+963...) التي
+    // يتوقعها الـ Backend — الرقم المحلي وحده يُرفض بخطأ تحقق (422).
+    final normalizedPhone = PhoneNormalizer.toE164(phone);
+
+    if (normalizedPhone == null) {
       setState(() {
         phoneError = true;
       });
@@ -57,7 +63,7 @@ class _LoginScreenState extends State<LoginScreen> {
     // 🟢 API: إظهار Loading أثناء الاتصال بالـ Backend
     // 🟢 API: إرسال بيانات المريض إلى Backend
     final success = await authController.requestOtp(
-      phone: phone,
+      phone: normalizedPhone,
       fullName: name,
     );
 
@@ -69,7 +75,7 @@ class _LoginScreenState extends State<LoginScreen> {
         context,
         MaterialPageRoute(
           builder: (context) => OtpScreen(
-            phoneNumber: phone,
+            phoneNumber: normalizedPhone,
 
             // 🟢 API - إرسال اسم المريض إلى OTP
             fullName: name,
@@ -94,188 +100,207 @@ class _LoginScreenState extends State<LoginScreen> {
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
-        backgroundColor: Colors.white,
-        body: SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const SizedBox(height: 20),
-
-                // =========================
-                // العنوان
-                // =========================
-                const Text(
-                  'مرحباً بك في MedLink',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 25,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFF0E2E4A),
-                  ),
-                ),
-
-                const SizedBox(height: 8),
-
-                // =========================
-                // الوصف
-                // =========================
-                const Text(
-                  'سجل دخولك للبدء في تنظيم مواعيدك الطبية بكل\nسهولة',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 16,
-                    color: Colors.grey,
-                    height: 1.4,
-                  ),
-                ),
-
-                const SizedBox(height: 24),
-
-                // =========================
-                // صورة العيادة
-                // =========================
-                Container(
-                  height: 220,
-                  decoration: BoxDecoration(
-                    border: Border.all(
-                      color: const Color(0xFF1976D2),
-                      width: 4,
+        backgroundColor: AppColors.lightGreen,
+        body: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // =========================
+              // الرأس الداكن: الشعار، العنوان والوصف
+              // =========================
+              DarkHeader(
+                child: Column(
+                  children: [
+                    Container(
+                      width: 56,
+                      height: 56,
+                      padding: const EdgeInsets.all(8),
+                      decoration: const BoxDecoration(
+                        color: AppColors.white,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Image.asset(
+                        'assets/images/medlink_logo.png',
+                        fit: BoxFit.contain,
+                      ),
                     ),
-                    borderRadius: BorderRadius.circular(28),
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(24),
-                    child: Image.asset(
-                      'assets/images/login.png',
-                      fit: BoxFit.cover,
+                    const SizedBox(height: 14),
+                    const Text(
+                      'مرحباً بك في MedLink',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                        color: AppColors.white,
+                      ),
                     ),
-                  ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'سجل دخولك للبدء في تنظيم مواعيدك الطبية بكل سهولة',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: AppColors.white.withValues(alpha: 0.8),
+                        height: 1.4,
+                      ),
+                    ),
+                  ],
                 ),
+              ),
 
-                const SizedBox(height: 28),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const SizedBox(height: 24),
 
-                // =========================
+                    // =========================
+                    // صورة العيادة
+                    // =========================
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(20),
+                      child: Image.asset(
+                        'assets/images/login.png',
+                        height: 180,
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+
+                    const SizedBox(height: 24),
+
+                    // =========================
                 // الاسم الكامل
                 // =========================
-                const Text(
-                  'الاسم بالكامل',
-                  textAlign: TextAlign.right,
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.black,
-                  ),
-                ),
-
-                const SizedBox(height: 8),
-
-                // =========================
-                // حقل الاسم
-                // =========================
-                Container(
-                  height: 55,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF2F2F2),
-                    borderRadius: BorderRadius.circular(35),
-                  ),
-                  child: TextField(
-                    controller: nameController,
-                    textAlign: TextAlign.right,
-                    decoration: const InputDecoration(
-                      hintText: 'ادخل اسمك الكامل',
-                      hintStyle: TextStyle(
-                        color: Colors.grey,
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: AppColors.white,
+                        borderRadius: BorderRadius.circular(20),
                       ),
-                      prefixIcon: Icon(
-                        Icons.person_outline,
-                        color: Colors.grey,
-                      ),
-                      border: InputBorder.none,
-                      contentPadding: EdgeInsets.symmetric(
-                        vertical: 16,
-                        horizontal: 12,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Text(
+                            'الاسم بالكامل',
+                            textAlign: TextAlign.right,
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: AppColors.navyBlue,
+                            ),
+                          ),
+
+                          const SizedBox(height: 8),
+
+                          // =========================
+                          // حقل الاسم
+                          // =========================
+                          Container(
+                            height: 55,
+                            decoration: BoxDecoration(
+                              color: AppColors.lightGray,
+                              borderRadius: BorderRadius.circular(35),
+                            ),
+                            child: TextField(
+                              controller: nameController,
+                              textAlign: TextAlign.right,
+                              decoration: const InputDecoration(
+                                hintText: 'ادخل اسمك الكامل',
+                                hintStyle: TextStyle(
+                                  color: Colors.grey,
+                                ),
+                                prefixIcon: Icon(
+                                  Icons.person_outline,
+                                  color: Colors.grey,
+                                ),
+                                border: InputBorder.none,
+                                contentPadding: EdgeInsets.symmetric(
+                                  vertical: 16,
+                                  horizontal: 12,
+                                ),
+                              ),
+                            ),
+                          ),
+
+                          const SizedBox(height: 20),
+
+                          // =========================
+                          // رقم الهاتف
+                          // =========================
+                          const Text(
+                            'رقم الهاتف',
+                            textAlign: TextAlign.right,
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: AppColors.navyBlue,
+                            ),
+                          ),
+
+                          const SizedBox(height: 8),
+
+                          // =========================
+                          // حقل رقم الهاتف
+                          // =========================
+                          Container(
+                            height: 55,
+                            decoration: BoxDecoration(
+                              color: AppColors.lightGray,
+                              borderRadius: BorderRadius.circular(35),
+                            ),
+                            child: TextField(
+                              controller: phoneController,
+                              keyboardType: TextInputType.phone,
+                              textAlign: TextAlign.right,
+                              onChanged: (value) {
+                                if (phoneError) {
+                                  setState(() {
+                                    phoneError = false;
+                                  });
+                                }
+                              },
+                              decoration: const InputDecoration(
+                                hintText: 'مثال: 0999999999',
+                                hintStyle: TextStyle(
+                                  color: Colors.grey,
+                                ),
+                                prefixIcon: Icon(
+                                  Icons.phone_outlined,
+                                  color: Colors.grey,
+                                ),
+                                border: InputBorder.none,
+                                contentPadding: EdgeInsets.symmetric(
+                                  vertical: 16,
+                                  horizontal: 12,
+                                ),
+                              ),
+                            ),
+                          ),
+
+                          // =========================
+                          // رسالة خطأ رقم الهاتف
+                          // =========================
+                          if (phoneError)
+                            const Padding(
+                              padding: EdgeInsets.only(
+                                top: 8,
+                                right: 12,
+                              ),
+                              child: Text(
+                                'الرقم خاطئ',
+                                textAlign: TextAlign.right,
+                                style: TextStyle(
+                                  color: AppColors.red,
+                                  fontSize: 14,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
-                  ),
-                ),
 
-                const SizedBox(height: 20),
-
-                // =========================
-                // رقم الهاتف
-                // =========================
-                const Text(
-                  'رقم الهاتف',
-                  textAlign: TextAlign.right,
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.black,
-                  ),
-                ),
-
-                const SizedBox(height: 8),
-
-                // =========================
-                // حقل رقم الهاتف
-                // =========================
-                Container(
-                  height: 55,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF2F2F2),
-                    borderRadius: BorderRadius.circular(35),
-                  ),
-                  child: TextField(
-                    controller: phoneController,
-                    keyboardType: TextInputType.phone,
-                    textAlign: TextAlign.right,
-                    onChanged: (value) {
-                      if (phoneError) {
-                        setState(() {
-                          phoneError = false;
-                        });
-                      }
-                    },
-                    decoration: const InputDecoration(
-                      hintText: 'مثال: 0999999999',
-                      hintStyle: TextStyle(
-                        color: Colors.grey,
-                      ),
-                      prefixIcon: Icon(
-                        Icons.phone_outlined,
-                        color: Colors.grey,
-                      ),
-                      border: InputBorder.none,
-                      contentPadding: EdgeInsets.symmetric(
-                        vertical: 16,
-                        horizontal: 12,
-                      ),
-                    ),
-                  ),
-                ),
-
-                // =========================
-                // رسالة خطأ رقم الهاتف
-                // =========================
-                if (phoneError)
-                  const Padding(
-                    padding: EdgeInsets.only(
-                      top: 8,
-                      right: 12,
-                    ),
-                    child: Text(
-                      'الرقم خاطئ',
-                      textAlign: TextAlign.right,
-                      style: TextStyle(
-                        color: Colors.red,
-                        fontSize: 14,
-                      ),
-                    ),
-                  ),
-
-                const SizedBox(height: 35),
+                    const SizedBox(height: 24),
 
                 // =========================
                 // زر متابعة
@@ -290,7 +315,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     onPressed: _requestOtp,
 
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF1E6262),
+                      backgroundColor: AppColors.dark1Green,
                       foregroundColor: Colors.white,
                       elevation: 0,
                       shape: RoundedRectangleBorder(
@@ -321,9 +346,11 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                 ),
 
-                const SizedBox(height: 20),
-              ],
-            ),
+                    const SizedBox(height: 20),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
       ),

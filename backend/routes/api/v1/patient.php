@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\V1\Patient\AvailabilityController;
 use App\Http\Controllers\Api\V1\Patient\DeviceTokenController;
+use App\Http\Controllers\Api\V1\Patient\NotificationController;
 use App\Http\Controllers\Api\V1\Patient\ProfileController;
 use App\Http\Controllers\Api\V1\Patient\RealtimeTicketController;
 use App\Http\Controllers\Api\V1\Patient\VisitController;
@@ -52,3 +53,11 @@ Route::post('/device-tokens', [DeviceTokenController::class, 'store'])
 Route::post('/events/ticket', [RealtimeTicketController::class, 'store'])
     ->middleware('throttle:api-write')
     ->name('events.ticket');
+
+// NOTIFICATION_SYSTEM_PLAN.md §3.6 — read-only history of what the FCM
+// dispatcher has recorded. Same guard-agnostic controller already mounted
+// for the Blade UI at routes/web/patient-api.php; mirrored here for mobile
+// parity (mobile had no way to fetch notification history at all).
+Route::get('/notifications', [NotificationController::class, 'index'])
+    ->middleware('throttle:api-read')
+    ->name('notifications.index');

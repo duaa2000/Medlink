@@ -79,7 +79,7 @@ They must not share a label, a button, or a place in the layout. The session-lev
 
 **Revision.** "Start an examination" here means moving **one appointment** into consultation. It is not the session-level Start of US-S23. See the table above.
 
-*Also note:* the **postpone** quick action is now specified (Scheduling Spec §11a) but is not yet built — see §3.
+*Also note:* the **postpone** quick action is specified (Scheduling Spec §11a) and now contracted (`STAFF_API_DOCS.md` §7.7), but is not yet built — see §3.
 
 ### US-P14 — the booking number is issued immediately
 
@@ -120,9 +120,11 @@ Recorded here so the gap is explicit rather than silent.
 
 | Story | Status |
 |---|---|
-| **US-S12** — postpone one or more appointments to a new hour or day | **Rule approved, not yet built.** *(Updated: Scheduling Spec §11a now specifies postponement in full, so this is no longer blocked on a missing rule.)* No endpoint exists and the authorization policy still denies it |
-| **US-S13** — choose a postponement strategy (reschedule or cancel) | **Rule approved, not yet built**, with US-S12. Spec §11a.2 covers both branches: a group may be shifted later in place, or cancelled in the source session and re-booked in the target |
-| **US-S22** — postpone from the schedule screen | **Rule approved, not yet built**, with US-S12. The *view* and *cancel* halves of this story are implemented; only postpone is missing |
+| **US-S12** — postpone one or more appointments to a new hour or day | **Built, both halves.** `POST /sessions/{sessionVisit}/postpone` moves one appointment or a time range, to a later hour the same day or to another day. Spec v6.2 unblocked the same-day case by withdrawing v6's rule that it kept the patient's `queue_number`; a postponed patient now always receives a new number, and no other patient is affected |
+| **US-S13** — choose a postponement strategy (reschedule or cancel) | **Built.** Both branches of Spec §11a.2 are live: shift a group later in place within the day, or cancel it in the source session and re-book it in the target under that session's ordinary rules |
+| **US-S22** — postpone from the schedule screen | **Backend built, screen not wired.** The *view* and *cancel* halves already shipped; postpone now has an endpoint, but the Flutter screen still drives in-memory state only |
+
+**What the contract adds.** Beyond the rule, §7.7 settles what the rule deliberately left to the API. A postponement **never moves an appointment's position**: the original is cancelled in place, keeping its internal key so the patient's old slot stays reserved and nobody behind them is pulled earlier, and a second appointment takes the new position. The appointment's id therefore changes in both cases. The required staff confirmation is a **two-step exchange** — an unconfirmed request returns the list of what would change, and only a second, explicitly confirmed request applies it. The vacated slot is not reused automatically; staff fill it deliberately with "Consult this patient now" or by adding a patient at that time.
 
 **What the approved rule gives these stories.** Postponement is same-day or different-day. A postponed patient keeps their `queue_number` when they stay in the same session, and receives a new one under the target session's rules when they move to another day. **No other patient is ever renumbered.** A group may be selected by time range — for example everything from 12:00 onward — and either shifted later as a block or moved to another day. Attempting to move anyone to a time earlier than the time they have already been shown is rejected, as is postponing a finished appointment or one in a closed session. The staff member must confirm explicitly before anything is applied.
 
@@ -134,5 +136,8 @@ Cancelling the whole day is available and is a different operation from postponi
 
 | Version | Date | Change |
 |---|---|---|
+| v1.2 addendum, rev. 5 | 2026-09-12 | **Same-day postponement built.** US-S12 is now complete in both halves and US-S13 in both branches. Scheduling Spec v6.2 withdrew v6's rule that a same-day postponement keeps the patient's `queue_number` — it could not be honoured, since the vacated appointment must keep its own number to keep reserving it. A postponed patient now always receives a new number, in both cases, and no other patient is ever renumbered. |
+| v1.2 addendum, rev. 4 | 2026-09-10 | **Postponement implemented for the different-day case.** US-S12 and US-S13 move to built; US-S22's backend is built and only the Flutter screen remains. The same-day case is refused with `501` because implementation surfaced a contradiction between Spec §11a.1 and §12.4 — a moved position pulls the appointments behind it earlier, which §11a.4 forbids, and the storage §12.4 says would fix it is forbidden by §20.2 F5. |
+| v1.2 addendum, rev. 3 | 2026-09-09 | **Postponement is now contracted.** `STAFF_API_DOCS.md` §7.7 specifies the route, request schema, response, and error codes, so US-S12, US-S13, and US-S22 move from "Rule approved, not yet built" to "Contracted, not yet built" — nothing about these requirements remains open, and what is left is implementation. Adds a note on the two things the contract settles beyond the rule: a different-day postponement cancels and re-books rather than moving the appointment, and confirmation is a two-step exchange. US-S11's note updated to match. No story text otherwise changes. |
 | v1.2 addendum, rev. 2 | 2026-08-25 | **Postponement is no longer blocked.** Scheduling Spec §11a approves the rule in full, so US-S12, US-S13, and US-S22 move from "Deferred — rule not yet approved" to "Rule approved, not yet built", with a summary of what the rule gives them. US-S11's note updated to match. No story text otherwise changes. |
 | v1.2 addendum | 2026-08-25 | Adds US-S23, US-S24, US-S25, US-P20, US-P21 for explicit session start and doctor delay. Revises US-S10 and US-S11 to separate the session-level Start from per-appointment examination actions. Revises US-P14 and US-P18 for booking-time queue numbers and the one remaining unnumbered case. Revises US-P17 and US-P19 for queue tracking during a delayed start. Clarifies US-S14–US-S16 for phone-based patient identity and channel classification. Revises US-S04 and US-S05 so capacity settings are fixed once a session holds bookings. Records US-S12, US-S13, and US-S22 as deferred. |

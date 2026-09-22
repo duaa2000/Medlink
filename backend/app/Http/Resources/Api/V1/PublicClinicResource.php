@@ -31,6 +31,16 @@ class PublicClinicResource extends JsonResource
     {
         return [
             'clinic_id' => $this->id,
+
+            // Guarded like every other relation here (see the class docblock).
+            // Callers that already carry the doctor at a higher level (the
+            // discovery/profile resources) never eager-load it here and this
+            // stays null — the field only fires where nothing else in the
+            // payload names the doctor (e.g. a Visit's embedded clinic).
+            'doctor' => $this->relationLoaded('doctor') && $this->doctor
+                ? ['id' => $this->doctor->id, 'full_name' => $this->doctor->full_name]
+                : null,
+
             'address' => [
                 // Guarded like every other relation here. Unguarded, a caller
                 // that forgot to eager-load would silently trigger one query per

@@ -4,6 +4,7 @@ namespace Tests\Feature\Notifications;
 
 use App\Enums\NotificationPurpose;
 use App\Events\SessionLifecycleChanged;
+use App\Events\VisitPostponed;
 use App\Jobs\SendFcmNotification;
 use App\Models\Clinic;
 use App\Models\ClinicStaff;
@@ -13,8 +14,11 @@ use App\Models\SessionVisit;
 use App\Models\Visit;
 use App\Services\Booking\BookingRequest;
 use App\Services\Booking\BookingService;
+use App\Services\Sessions\PostponementRequest;
+use App\Services\Sessions\PostponementService;
 use App\Services\Sessions\SessionLifecycleService;
 use App\Services\Visits\VisitStatusService;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Queue;
@@ -361,5 +365,143 @@ class NotificationTriggerTest extends TestCase
 
         $this->assertSame(0, Notification::query()->count());
         Queue::assertNothingPushed();
+    }
+
+    /**
+     * P9 / S5 — a same-day postponement notifies both the postponed patient
+     * and the clinic, and the payload carries the doctor's name (public
+     * clinic-directory information) but never the patient's own name.
+     */
+    public function test_a_same_day_postponement_notifies_the_patient_and_the_clinic(): void
+    {
+        $session = $this->openSessionTomorrow();
+        $staff = $this->secretaryFor($session);
+        $patient = Patient::factory()->create();
+        $visit = $this->book($session, $patient);
+
+        app(PostponementService::class)->postpone(new PostponementRequest(
+            sourceSessionId: (int) $session->id,
+            mode: PostponementRequest::MODE_SINGLE,
+            staff: $staff,
+            visitId: (int) $visit->id,
+            targetTime: '11:00',
+            confirm: true,
+        ), CarbonImmutable::now());
+
+        $toPatient = $this->notificationsOf(NotificationPurpose::Postponement);
+        $toStaff = $this->notificationsOf(NotificationPurpose::StaffPostponement);
+
+        $this->assertCount(1, $toPatient);
+        $this->assertSame($patient->id, $toPatient[0]->patient_id);
+
+        $this->assertCount(1, $toStaff);
+        $this->assertSame($staff->id, $toStaff[0]->clinic_staff_id);
+
+        Queue::assertPushed(SendFcmNotification::class, function (SendFcmNotification $job) use ($session): bool {
+            if ($job->data['type'] !== 'postponement') {
+                return true;
+            }
+
+            $this->assertSame('0', $job->data['is_different_day']);
+            $this->assertSame($session->clinic->doctor->full_name, $job->data['doctor_name']);
+            $this->assertArrayNotHasKey('patient_name', $job->data);
+            $this->assertArrayNotHasKey('attendee_name', $job->data);
+
+            return true;
+        });
+    }
+
+    /**
+     * P9 / S5 — a different-day postponement is the same notice, with
+     * `is_different_day` telling a client the two apart, not a separate type.
+     */
+    public function test_a_different_day_postponement_notifies_the_patient_and_the_clinic(): void
+    {
+        $session = $this->openSessionTomorrow();
+        $laterSession = SessionVisit::factory()->create([
+            'clinic_id' => $session->clinic_id,
+            'session_date' => Carbon::today($session->clinic->timezone)->addDays(3)->toDateString(),
+            'start_time' => $session->start_time,
+            'end_time' => $session->end_time,
+            'status' => 'open',
+            'max_patients' => 8,
+            'advance_booking_quota' => 8,
+            'consultation_duration_minutes' => 15,
+        ]);
+        $staff = $this->secretaryFor($session);
+        $patient = Patient::factory()->create();
+        $visit = $this->book($session, $patient);
+
+        app(PostponementService::class)->postpone(new PostponementRequest(
+            sourceSessionId: (int) $session->id,
+            mode: PostponementRequest::MODE_SINGLE,
+            staff: $staff,
+            visitId: (int) $visit->id,
+            targetSessionId: (int) $laterSession->id,
+            confirm: true,
+        ), CarbonImmutable::now());
+
+        $this->assertCount(1, $this->notificationsOf(NotificationPurpose::Postponement));
+        $this->assertCount(1, $this->notificationsOf(NotificationPurpose::StaffPostponement));
+
+        Queue::assertPushed(SendFcmNotification::class, function (SendFcmNotification $job): bool {
+            if ($job->data['type'] !== 'postponement') {
+                return true;
+            }
+
+            $this->assertSame('1', $job->data['is_different_day']);
+
+            return true;
+        });
+    }
+
+    /**
+     * A same-day postponement's replacement visit still fires the ordinary P2
+     * booking confirmation (VisitChanged('booked', ...) does not distinguish a
+     * postponement's replacement from an ordinary new booking) — confirmed as
+     * the intended behaviour rather than something to suppress. This pins that
+     * decision down as a regression test.
+     */
+    public function test_a_same_day_postponement_still_confirms_the_replacement_booking(): void
+    {
+        $session = $this->openSessionTomorrow();
+        $staff = $this->secretaryFor($session);
+        $visit = $this->book($session);
+
+        app(PostponementService::class)->postpone(new PostponementRequest(
+            sourceSessionId: (int) $session->id,
+            mode: PostponementRequest::MODE_SINGLE,
+            staff: $staff,
+            visitId: (int) $visit->id,
+            targetTime: '11:00',
+            confirm: true,
+        ), CarbonImmutable::now());
+
+        $this->assertCount(2, $this->notificationsOf(NotificationPurpose::BookingConfirmation));
+        $this->assertCount(1, $this->notificationsOf(NotificationPurpose::Postponement));
+    }
+
+    /**
+     * P9/S5 dedupe — the same VisitPostponed fact raised twice (a retried
+     * listener, an overlapping queue tick) must not double-notify either
+     * recipient, matching every other type's dedupe-by-insert discipline.
+     */
+    public function test_a_postponement_notice_is_not_duplicated_on_a_repeated_event(): void
+    {
+        $session = $this->openSessionTomorrow();
+        $this->secretaryFor($session);
+        $patient = Patient::factory()->create();
+        $visit = $this->book($session, $patient);
+
+        $source = $visit->fresh(['clinicPatient']);
+        $newVisit = Visit::factory()->forSession($session)->create();
+        $newVisit->clinicPatient()->associate($visit->clinicPatient)->save();
+        $newVisit = $newVisit->fresh(['clinicPatient.patient', 'clinic.doctor']);
+
+        event(new VisitPostponed($source, $newVisit, false, null));
+        event(new VisitPostponed($source, $newVisit, false, null));
+
+        $this->assertCount(1, $this->notificationsOf(NotificationPurpose::Postponement));
+        $this->assertCount(1, $this->notificationsOf(NotificationPurpose::StaffPostponement));
     }
 }

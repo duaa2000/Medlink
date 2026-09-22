@@ -4,6 +4,7 @@ namespace App\Http\Requests\Api\V1\Staff;
 
 use App\Models\SessionVisit;
 use App\Models\Visit;
+use App\Rules\SyrianMobileNumber;
 use Illuminate\Foundation\Http\FormRequest;
 
 /**
@@ -31,7 +32,7 @@ class StoreSessionVisitRequest extends FormRequest
         return [
             // Booking Policy §24: the phone is the identity. A known one reuses
             // the existing patient; an unknown one creates a record.
-            'phone' => ['required', 'string', 'max:20'],
+            'phone' => ['required', 'string', new SyrianMobileNumber()],
 
             // The name goes on the booking, never onto the patient's account
             // (§24) — a clinic cannot rename someone by booking for them.
@@ -44,6 +45,10 @@ class StoreSessionVisitRequest extends FormRequest
             // §18.4: capacity is a warning for staff, not a refusal, and the
             // booking proceeds only once this is explicitly true.
             'confirm_over_capacity' => ['sometimes', 'boolean'],
+
+            // §8.4a (v7, proposed): accepts the alternative slot proposed when
+            // requested_time has been overtaken by schedule drift.
+            'confirm_schedule_drift' => ['sometimes', 'boolean'],
 
             'clinic_id' => ['prohibited'],
             'session_visit_id' => ['prohibited'],

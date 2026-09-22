@@ -43,6 +43,16 @@ event to Redis. A dedicated SSE controller subscribes to the Redis channel scope
 authenticated staff member's own clinic and streams matching events to the open connection as
 they arrive.
 
+**A database commit is not the only trigger.** *(Added 2026-09-20.)* Two Expected-Time-adjacent
+values are, by design, computed on read and never written while they accrue: the pre-start
+delay (§7.4 here; `SessionVisitResource`'s `delay_minutes`) and the cascading model's live
+in-progress-overrun term. Neither causes a commit, so neither has a mutation to hang an event
+off. A scheduled per-minute sweep (`sessions:broadcast-live-delay-ticks`) recomputes both and
+dispatches an event whenever one has actually changed since the last sweep: the new
+`session.delay_ticked` (§7.4) for the pre-start case, and the existing `session.queue_recalculated`
+(§7.3) for the in-progress-overrun case — reusing the identical derivation and, for the latter,
+the identical event a real mutation already produces.
+
 There is no Laravel Echo, no WebSocket, and no Pusher/Reverb involved — the stream is plain
 `text/event-stream` over HTTP, authenticated with a short-lived ticket (§4) rather than a
 broadcast channel handshake, because browser `EventSource` cannot send an `Authorization`
@@ -192,11 +202,24 @@ different staff member than the one connected).
 
 | Field | Notes |
 |---|---|
-| `change_type` | `booked`, `status_changed`, or `cancelled` |
+| `change_type` | `booked`, `status_changed`, `cancelled`, or `postponed` |
 | `status` | Uses the **raw internal status set**, matching `StaffVisitResource` (`STAFF_API_DOCS.md`) — includes `deferred` as-is; unlike the patient stream, this is never remapped |
 | `queue_number` | May be absent/`null` if not yet assigned — same unassigned case as the REST contract |
 | `expected_time` | Same derivation as the REST contract; only ever moves later, never earlier |
 | `actor` | Who made the change — `patient` or `staff` (with the acting staff member's id) |
+
+**`postponed`** is emitted once per affected appointment when staff postpone (`STAFF_API_DOCS.md` §7.7),
+followed by a single `session.queue_recalculated` for any patient who was *not* postponed but whose
+`expected_time` shifted.
+
+A postponement never moves an appointment: the original is cancelled in place and a new one is created.
+So **every** postponement surfaces as a pair — `postponed` on the original, then `booked` on the new
+appointment. Same-day, both arrive on this session's stream; different-day, the `booked` event arrives on
+the target session's. Do not expect one appointment to change its position or its session: follow the new
+`visit_id`.
+
+`actor` is present on this event as it is on every other. That is transport metadata for the client and
+does not contradict Spec §19: **nothing about who postponed is persisted.**
 
 ### 7.2 `session.lifecycle_changed`
 
@@ -241,6 +264,56 @@ actually changed are included — not every appointment in the session.
 
 On the staff channel, `changes` may contain multiple entries — every appointment in the session
 whose Expected Time shifted as a result of the triggering mutation.
+
+**Also fired by the periodic live-delay tick.** *(Added 2026-09-20.)* When a currently
+in-progress consultation keeps running past its assumed end, every later appointment's
+`expected_time` keeps moving purely with the passage of time — no mutation causes it. A
+per-minute sweep (`sessions:broadcast-live-delay-ticks`) recomputes it and fires this identical
+event when it does, using the same derivation and the same payload shape as a mutation would.
+A client cannot tell, and does not need to, which trigger caused a given occurrence.
+
+### 7.4 `session.delay_ticked`
+
+*(New 2026-09-20.)* Fired by the periodic live-delay sweep (§2) when a session's **pre-start
+delay** (Spec §12.3a — the doctor has not yet started, and the Planned Start has passed) crosses
+into a new five-minute step. This is the same value `SessionVisitResource`'s `delay_minutes`
+reports while the session is unstarted (`STAFF_API_DOCS.md` §7.1).
+
+```json
+{
+  "event": "session.delay_ticked",
+  "session_id": 355,
+  "clinic_id": 12,
+  "delay_minutes": 10,
+  "occurred_at": "2026-08-26T09:11:00+03:00"
+}
+```
+
+**Staff-channel only — there is no patient-facing equivalent**, exactly as
+`session.lifecycle_changed` (§7.2): no field in the Patient API exposes a session-level delay
+indicator today, only a patient's own `expected_time`. A change that actually moves a patient's
+own `expected_time` — the in-progress-overrun case — reaches them as `session.queue_recalculated`
+instead (§7.3), which is what a patient actually cares about.
+
+**Amendment (2026-09-21, Scheduling Spec §12.2b Decision A) — known gap, not yet closed.**
+Since this date, the pre-start delay this event carries is *also* a live input to every
+appointment's own `expected_time` while the session is unstarted (previously it affected only
+this session-level figure). The paragraph above ("a change that actually moves a patient's own
+`expected_time`... reaches them as `session.queue_recalculated`") is therefore no longer fully
+accurate for the pre-start case: `tickPreStartDelays()` (the sweep behind this event) was **not**
+updated to also call `queueMayHaveShifted()`, so a pre-start `expected_time` change is not yet
+pushed live via `session.queue_recalculated` — a client only sees the corrected value on its next
+fetch. Closing this gap (teaching `tickPreStartDelays()` to broadcast both events, mirroring
+`tickInProgressOverruns()`) is tracked as a follow-up, out of scope for the backend-derivation
+change that introduced it. See `docs/LIVE_DELAY_SSE_BROADCASTING.md`'s own 2026-09-21 amendment.
+
+Fired only when `delay_minutes` has genuinely stepped to a new five-minute multiple since the
+last tick — never a repeat of an unchanged value, and never before the first full step (a
+session five minutes old is not yet late; see §12.3a's own floor behaviour). Stops entirely once
+the session is started: from that point the pre-start figure is frozen and this event will not
+fire again for that session. The `started` transition (§7.2) does not itself carry the frozen
+minutes — re-fetch the session (`STAFF_API_DOCS.md` §7.1, `delay_minutes`) if the exact frozen
+value is needed at that moment.
 
 ---
 
@@ -323,9 +396,6 @@ the browser's built-in retry.
 - **No mobile push notifications.** This stream only delivers while the app has an open
   connection in the foreground; background/offline delivery (APNs/FCM) is a separate,
   unimplemented feature.
-- **No postponement events yet.** Postponement (Spec §11a) is an approved domain rule, but its
-  endpoint is not yet built (`STAFF_API_DOCS.md` §11), so no `visit.changed` with
-  `change_type: "postponed"` exists yet.
 
 ---
 
@@ -333,4 +403,6 @@ the browser's built-in retry.
 
 | Version | Date | Change |
 |---|---|---|
+| **v3** | **2026-09-20** | **New periodic trigger source, and a new event.** §2 now documents that a database commit is not the only thing that can fire an event: a per-minute scheduled sweep (`sessions:broadcast-live-delay-ticks`) recomputes two values that are derived on read and never written while they accrue — the pre-start delay (§12.3a) and the cascading model's live in-progress-overrun term — and dispatches an event whenever one has changed since the last sweep. The in-progress-overrun case reuses the existing `session.queue_recalculated` (§7.3) verbatim — same derivation, same payload shape, indistinguishable from a mutation-triggered occurrence. The pre-start case gets a **new event, `session.delay_ticked`** (§7.4), staff-only like `session.lifecycle_changed`, because no existing event's payload shape fits a session-level minutes figure with no per-visit change to report. Fired only on an actual five-minute step change, and stops once the session starts. No existing endpoint, field, or connection behaviour changed. |
+| v2 draft | 2026-09-09 | **`postponed` added to `visit.changed`.** Postponement is now contracted in `STAFF_API_DOCS.md` §7.7, so the "No postponement events yet" non-goal is removed. A postponement emits one `postponed` event per affected appointment plus a single `session.queue_recalculated` for the patients who were not postponed but whose `expected_time` shifted behind them. A different-day postponement cancels the source and creates a new appointment, so it surfaces as `postponed` on the source and `booked` in the target session's stream rather than as one appointment changing session. No other event, field, or connection behaviour changed. |
 | v1 draft | 2026-08-26 | Initial contract: ticket-based authentication, `visit.changed`, `session.lifecycle_changed`, and `session.queue_recalculated` events, clinic-scoped channel, connection lifecycle, and client notes for Flutter and Blade/JS. |

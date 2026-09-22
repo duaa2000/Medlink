@@ -5,9 +5,15 @@ namespace App\Events;
 use App\Models\Visit;
 
 /**
- * An appointment was booked, changed status, or was cancelled — by the
- * patient themselves or by clinic staff (PATIENT_SSE_DOCS.md §7.1,
+ * An appointment was booked, changed status, was cancelled, or was postponed
+ * — by the patient themselves or by clinic staff (PATIENT_SSE_DOCS.md §7.1,
  * STAFF_SSE_DOCS.md §7.1).
+ *
+ * `postponed` is dispatched for the **source** appointment of a postponement
+ * (STAFF_API_DOCS.md §7.7). Because a different-day postponement cancels the
+ * source and creates a new appointment in the target, the move surfaces as
+ * `postponed` here and `booked` in the target session's stream, rather than
+ * as one appointment changing session.
  *
  * Dispatched only from App\Services\Realtime\RealtimeNotifier, itself called
  * only from inside `DB::afterCommit()` in the owning Service — so a listener
@@ -21,7 +27,7 @@ use App\Models\Visit;
 final class VisitChanged
 {
     /**
-     * @param  'booked'|'status_changed'|'cancelled'  $changeType
+     * @param  'booked'|'status_changed'|'cancelled'|'postponed'  $changeType
      * @param  array{type: 'patient'|'staff', id: int}  $actor
      */
     public function __construct(

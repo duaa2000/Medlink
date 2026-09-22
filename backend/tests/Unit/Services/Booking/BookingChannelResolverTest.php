@@ -126,44 +126,59 @@ class BookingChannelResolverTest extends TestCase
      */
     public function test_a_staff_booking_is_not_automatically_daily(): void
     {
-        foreach ([DailyWindowState::NotYetOpen, DailyWindowState::Closed, DailyWindowState::Disabled] as $state) {
-            $decision = $this->resolver->forStaff(isFutureSession: false, windowState: $state);
+        $decision = $this->resolver->forStaff(isFutureSession: false, hasOpened: false);
 
-            $this->assertSame(
-                BookingChannel::Advance,
-                $decision->channel,
-                "A staff booking with the window {$state->value} must be Advance."
-            );
-        }
+        $this->assertSame(
+            BookingChannel::Advance,
+            $decision->channel,
+            'A staff booking made before the window opens must be Advance.'
+        );
     }
 
     public function test_a_staff_booking_while_the_window_is_open_is_daily(): void
     {
-        $decision = $this->resolver->forStaff(false, DailyWindowState::Open);
+        $decision = $this->resolver->forStaff(false, true);
 
         $this->assertSame(BookingChannel::Daily, $decision->channel);
+    }
+
+    /**
+     * §7.7, §9: staff are gated only by whether the window has opened, never
+     * by its later close or by capacity. A staff booking made after the
+     * window opened stays Daily even once the window has since closed - this
+     * is the bug this fix corrects (it previously fell back to Advance).
+     */
+    public function test_a_staff_booking_after_the_window_has_closed_is_still_daily(): void
+    {
+        $decision = $this->resolver->forStaff(false, true);
+
+        $this->assertSame(
+            BookingChannel::Daily,
+            $decision->channel,
+            'A staff booking made after the window opened must stay Daily, even past the midpoint close or with capacity exhausted.'
+        );
     }
 
     public function test_a_staff_booking_for_a_future_session_is_advance(): void
     {
         $this->assertSame(
             BookingChannel::Advance,
-            $this->resolver->forStaff(true, DailyWindowState::Open)->channel
+            $this->resolver->forStaff(true, true)->channel
         );
     }
 
     /**
-     * §7.4 and §9: staff may add a patient at any time. Every window state must
-     * yield a channel rather than a refusal - staff are never blocked by the
-     * gate that applies to patients.
+     * §7.4 and §9: staff may add a patient at any time. Both opened-states
+     * must yield a channel rather than a refusal - staff are never blocked by
+     * the gate that applies to patients.
      */
     public function test_staff_are_never_refused_by_the_window(): void
     {
-        foreach (DailyWindowState::cases() as $state) {
+        foreach ([true, false] as $hasOpened) {
             foreach ([true, false] as $future) {
                 $this->assertTrue(
-                    $this->resolver->forStaff($future, $state)->isAllowed(),
-                    "Staff must not be gated by window state {$state->value}."
+                    $this->resolver->forStaff($future, $hasOpened)->isAllowed(),
+                    "Staff must not be gated by hasOpened={$hasOpened}."
                 );
             }
         }

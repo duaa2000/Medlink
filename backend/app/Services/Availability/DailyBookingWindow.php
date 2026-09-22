@@ -15,10 +15,13 @@ use Illuminate\Support\Carbon;
  * `null` for the rest rather than guessing.
  *
  * **Defined — `opens_at`.** Scheduling Spec §7.1: the opening time is configured
- * by the clinic employee and may fall on the previous day or the same day. The
- * configuration is `clinics.daily_booking_opens_minutes_before`, counted back
- * from the session's planned start. This is the same derivation already published
- * as `daily_booking_opening_time` on the public doctor profile.
+ * by the clinic employee and may fall on the previous day or the same day. Two
+ * configurations express that choice and a clinic uses exactly one — a fixed
+ * wall-clock time (`daily_booking_opens_at` + `daily_booking_opens_days_before`),
+ * or an offset from the session's planned start
+ * (`daily_booking_opens_minutes_before`). See opensAt() for which wins and why.
+ * This is the same derivation already published as `daily_booking_opening_time`
+ * on the public doctor profile, so that value follows whichever shape is set.
  *
  * **Defined — `closes_at`.** Spec §7.2 closes the window at the *earliest* of
  * three events. Two are now determinable and the third does not exist yet:
@@ -200,13 +203,48 @@ class DailyBookingWindow
     }
 
     /**
-     * `null` when the clinic accepts no Daily bookings, or has not configured an
-     * opening offset — in both cases there is no opening moment to report.
+     * Whether the Daily window's opening moment has passed — independent of
+     * capacity or the midpoint close. Staff are gated only by this (§7.7,
+     * §9); unlike state(), it never falls back to "closed" once opened.
+     */
+    public function hasOpened(Clinic $clinic, string $sessionDate, string $startTime, Carbon $now): bool
+    {
+        $opensAt = $this->opensAt($clinic, $sessionDate, $startTime);
+
+        return $opensAt !== null && $now->greaterThanOrEqualTo($opensAt);
+    }
+
+    /**
+     * `null` when the clinic accepts no Daily bookings, or has configured no
+     * opening at all — in both cases there is no opening moment to report.
+     *
+     * Two configurations express the same choice (Spec §7.1), and a clinic uses
+     * exactly one of them:
+     *
+     *   1. `daily_booking_opens_at` (+ `daily_booking_opens_days_before`) — a
+     *      fixed wall-clock time, identical on every working day regardless of
+     *      when that day's session starts. `days_before` is 0 for that morning
+     *      and 1 for the evening before.
+     *   2. `daily_booking_opens_minutes_before` — an offset from *this*
+     *      session's planned start, which therefore lands at a different clock
+     *      time on a day that starts later.
+     *
+     * The clock time wins when set, because it is the more specific statement:
+     * a clinic that named an hour meant that hour. Falling back to the offset
+     * when it is null is what keeps every pre-existing clinic on exactly the
+     * behaviour it had before the column existed.
      */
     private function opensAt(Clinic $clinic, string $sessionDate, string $startTime): ?Carbon
     {
         if (! $clinic->daily_booking_enabled) {
             return null;
+        }
+
+        $clockTime = $clinic->daily_booking_opens_at;
+
+        if ($clockTime !== null && $clockTime !== '') {
+            return $this->clinicInstantAt($clinic, $sessionDate, (string) $clockTime)
+                ->subDays((int) $clinic->daily_booking_opens_days_before);
         }
 
         $offset = $clinic->daily_booking_opens_minutes_before;
@@ -215,12 +253,17 @@ class DailyBookingWindow
             return null;
         }
 
-        return $this->sessionStart($clinic, $sessionDate, $startTime)->subMinutes((int) $offset);
+        return $this->clinicInstantAt($clinic, $sessionDate, $startTime)->subMinutes((int) $offset);
     }
 
-    private function sessionStart(Clinic $clinic, string $sessionDate, string $startTime): Carbon
+    /**
+     * A bare "HH:MM" or "HH:MM:SS" read as an instant on `$sessionDate` in the
+     * clinic's own timezone. Used for both opening shapes — the session's
+     * planned start, and a configured opening clock time.
+     */
+    private function clinicInstantAt(Clinic $clinic, string $sessionDate, string $clockTime): Carbon
     {
-        $time = strlen($startTime) === 5 ? $startTime.':00' : $startTime;
+        $time = strlen($clockTime) === 5 ? $clockTime.':00' : $clockTime;
 
         return Carbon::parse(
             substr($sessionDate, 0, 10).' '.substr($time, 0, 8),

@@ -1,6 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <!-- Android 13+ (API 33) يتطلب إذنًا وقت التشغيل لعرض الإشعارات. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+
     <application
-        android:label="scrmedlink"
+        android:label="MedLink"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

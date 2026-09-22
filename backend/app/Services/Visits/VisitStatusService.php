@@ -4,14 +4,12 @@ namespace App\Services\Visits;
 
 use App\Exceptions\Booking\CancellationNotAllowedException;
 use App\Exceptions\Booking\InvalidStatusTransitionException;
+use App\Exceptions\Visits\CurrentPatientExistsException;
 use App\Models\ClinicStaff;
+use App\Models\SessionVisit;
 use App\Models\Visit;
 use App\Services\Realtime\RealtimeNotifier;
-use App\Services\Scheduling\ExpectedTimeCalculator;
-use App\Services\Sessions\SessionDelayService;
 use App\Services\Sessions\SessionLifecycleService;
-use App\Services\Sessions\SessionSchedule;
-use Carbon\CarbonImmutable;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -23,35 +21,50 @@ use Illuminate\Support\Facades\DB;
  *  - No transition ever changes a queue number, anyone's or its own
  *    (Scheduling Spec §3 rule 5, §11).
  *  - Nothing is pulled forward. Cancelling or marking a no-show frees clock time
- *    but advances nobody (§11, §13). Completing a consultation may add to the
- *    session's delay, never subtract from it, so this service can only ever push
- *    later times later.
+ *    but advances nobody (§11, §13).
+ *
+ * **v7 §12.2a (proposed): this class no longer accumulates ordinary
+ * consultation slip.** Before v7, completing a consultation late added the
+ * overrun to the session's single `Δ` scalar here (`accumulateSlip()`,
+ * removed). Under the cascading recurrence, slip is derived on read directly
+ * from `started_at`/`ended_at` (`ExpectedTimeCalculator::cascadingStartTimes()`)
+ * — nothing is written at completion time any more. `SessionLifecycleService`
+ * still writes `accumulated_delay_seconds` for the two sources §12.2a keeps
+ * flat: the frozen pre-start seed (`start()`) and pause/resume interruptions
+ * (`resume()`).
  */
 class VisitStatusService
 {
     public function __construct(
         private readonly SessionLifecycleService $sessions,
-        private readonly SessionSchedule $schedule,
-        private readonly SessionDelayService $delay,
-        private readonly ExpectedTimeCalculator $expectedTime,
         private readonly RealtimeNotifier $realtime,
     ) {}
 
     /**
      * Reachable statuses, keyed by current status.
      *
+     * `called` has no remaining writer. It stays as a *source* only, so a row
+     * already in `called` from before this operational-model change can still
+     * be examined or marked a no-show/deferred — it is never produced again by
+     * any code path (see `examineNow()` and `UpdateVisitStatusRequest`, which
+     * together are the only ways `in_progress` and `called` are ever reached
+     * or would have been reached).
+     *
      * `deferred` means "turn passed, patient present and waiting" (Spec §10) —
      * a late patient keeps their number and is never auto-moved or auto-marked a
-     * no-show. It is reachable from called/in_progress and can return to
-     * in_progress when staff choose to consult them.
+     * no-show. It can return to in_progress when staff choose to examine them.
+     *
+     * `in_progress` reaches `no_show` directly: the current-patient card's "Did
+     * not attend" action targets whoever is currently being examined, and there
+     * is no intermediate status for that.
      *
      * @var array<string, list<string>>
      */
     private const TRANSITIONS = [
-        'booked' => ['called', 'no_show', 'deferred'],
+        'booked' => ['in_progress', 'no_show', 'deferred'],
         'called' => ['in_progress', 'no_show', 'deferred'],
-        'in_progress' => ['completed', 'deferred'],
-        'deferred' => ['called', 'in_progress', 'no_show'],
+        'in_progress' => ['completed', 'no_show', 'deferred'],
+        'deferred' => ['in_progress', 'no_show'],
         'completed' => [],
         'no_show' => [],
         'cancelled' => [],
@@ -72,6 +85,12 @@ class VisitStatusService
         $before = $this->realtime->snapshotExpectedTimes((int) $visit->session_visit_id);
 
         return DB::transaction(function () use ($visit, $status, $actor, $before) {
+            // Locked first, in the same order examineNow() uses (session, then
+            // visit) — completing the current patient can trigger auto-advance
+            // below, which takes the session lock itself; locking it here too
+            // keeps every path through this session ordered the same way, so
+            // two concurrent operations can never deadlock on the reverse order.
+            $session = SessionVisit::query()->lockForUpdate()->findOrFail($visit->session_visit_id);
             $locked = Visit::query()->lockForUpdate()->findOrFail($visit->id);
             $current = $locked->status;
 
@@ -84,17 +103,23 @@ class VisitStatusService
                 ...$this->timestampsFor($status, $locked),
             ]);
 
-            // Spec §12.2 — a finished consultation is the primary delay signal,
-            // and the only one needed for the ordinary case.
+            // v7 §12.2a (proposed): ordinary slip is no longer accumulated
+            // here — it is derived on read from started_at/ended_at. See the
+            // class docblock.
             if ($status === 'completed') {
-                $this->accumulateSlip($locked->fresh());
+                // OPERATIONAL_MODEL_EXAMINE_NOW.md — "End consultation" auto-
+                // advances the queue: the room just freed, so the next eligible
+                // patient by internal ordering key becomes current automatically.
+                // Deliberately not done for `no_show` ("Did not attend") — that
+                // only frees the room; staff choose who is next via examineNow().
+                $this->sessions->admitNextIfRoomFree($session);
             }
 
             // A status change is the only thing that can leave a session with
             // nothing left to work, so this is where completion is evaluated.
             // Inside the same transaction, so the appointment write and the
             // session write either both land or neither does.
-            $this->sessions->completeIfFinished($locked->sessionVisit);
+            $this->sessions->completeIfFinished($session);
 
             if ($actor !== null) {
                 DB::afterCommit(function () use ($locked, $actor, $before) {
@@ -106,6 +131,78 @@ class VisitStatusService
             }
 
             return $locked->fresh();
+        });
+    }
+
+    /**
+     * Make `$visit` the session's single current patient.
+     *
+     * Replaces the removed "call" step: there is no intermediate "called"
+     * status produced by this or any other code path, and no automatic advance
+     * — staff choose who is examined next by calling this directly on any
+     * eligible visit, in or out of internal-key order.
+     *
+     * At most one visit per session may be `in_progress` at a time. That is a
+     * session-wide invariant, not a single-row one, so the session is locked
+     * first (same ordering as booking creation and session start) before the
+     * sibling scan for an existing current patient below it can be trusted.
+     *
+     * If another visit is already current, this either refuses
+     * (`$confirmEndCurrent === false`, carrying both patients' identity so the
+     * caller can render a confirmation prompt) or completes it first and then
+     * starts `$visit`, atomically, exactly as an explicit staff confirmation to
+     * do so requires. Nothing here changes any `queue_number` or `sort_key`,
+     * for `$visit` or the patient it replaces.
+     */
+    public function examineNow(Visit $visit, ClinicStaff $actor, bool $confirmEndCurrent = false): Visit
+    {
+        $before = $this->realtime->snapshotExpectedTimes((int) $visit->session_visit_id);
+
+        return DB::transaction(function () use ($visit, $actor, $confirmEndCurrent, $before) {
+            $session = SessionVisit::query()->lockForUpdate()->findOrFail($visit->session_visit_id);
+
+            $target = Visit::query()->lockForUpdate()->findOrFail($visit->id);
+
+            if (! in_array('in_progress', self::TRANSITIONS[$target->status] ?? [], true)) {
+                throw InvalidStatusTransitionException::between($target->status, 'in_progress');
+            }
+
+            $current = Visit::query()
+                ->where('session_visit_id', $session->id)
+                ->where('status', 'in_progress')
+                ->where('id', '!=', $target->id)
+                ->lockForUpdate()
+                ->first();
+
+            $endedCurrent = null;
+
+            if ($current !== null) {
+                if (! $confirmEndCurrent) {
+                    throw CurrentPatientExistsException::between($current, $target);
+                }
+
+                $current->update(['status' => 'completed', 'ended_at' => now()]);
+                $endedCurrent = $current->fresh();
+            }
+
+            $target->update([
+                'status' => 'in_progress',
+                ...$this->timestampsFor('in_progress', $target),
+            ]);
+
+            DB::afterCommit(function () use ($target, $endedCurrent, $actor, $before, $session) {
+                $freshTarget = $target->fresh()->load(['clinicPatient', 'sessionVisit']);
+                $this->realtime->visitChanged($freshTarget, 'status_changed', ['type' => 'staff', 'id' => (int) $actor->id]);
+
+                if ($endedCurrent !== null) {
+                    $freshEnded = $endedCurrent->fresh()->load(['clinicPatient', 'sessionVisit']);
+                    $this->realtime->visitChanged($freshEnded, 'status_changed', ['type' => 'staff', 'id' => (int) $actor->id]);
+                }
+
+                $this->realtime->queueMayHaveShifted($session, $before, excludeVisitId: $target->id);
+            });
+
+            return $target->fresh();
         });
     }
 
@@ -198,54 +295,6 @@ class VisitStatusService
 
             return $locked->fresh();
         });
-    }
-
-    /**
-     * Spec §12.2/§12.3 — compare a finished consultation against the end time
-     * the schedule assumed for it, and add any overrun to the session's `Δ`.
-     *
-     * Skipped when the appointment has no internal ordering key: without one it
-     * has no rank, so there is no assumed end to compare against. Booking
-     * creation writes `sort_key`, so this now means a row predating it; guessing
-     * a rank from `queue_number` would make a derived value authoritative for
-     * ordering, which §12.7 rule 7 forbids outright.
-     */
-    private function accumulateSlip(Visit $visit): void
-    {
-        $session = $visit->sessionVisit;
-
-        if ($session === null || $visit->sort_key === null || $visit->ended_at === null) {
-            return;
-        }
-
-        $orderedKeys = $session->visits()
-            ->whereNotNull('sort_key')
-            ->orderBy('sort_key')
-            ->pluck('sort_key')
-            ->map(static fn ($key): int => (int) $key)
-            ->all();
-
-        $rank = $this->expectedTime->rankOf($orderedKeys, (int) $visit->sort_key);
-
-        if ($rank === null) {
-            return;
-        }
-
-        $assumedEnd = $this->expectedTime->assumedEndFor(
-            $this->schedule->plannedStartAt(
-                (string) $session->session_date,
-                (string) $session->start_time,
-                $session->clinic?->timezone,
-            ),
-            $session->consultationDurationMinutes(),
-            (int) $session->accumulated_delay_seconds,
-            $rank,
-        );
-
-        $this->sessions->accumulateDelay($session, $this->delay->slipSeconds(
-            $assumedEnd,
-            CarbonImmutable::parse($visit->ended_at),
-        ));
     }
 
     /**

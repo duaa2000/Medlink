@@ -47,13 +47,6 @@ class AuthController extends Controller
         return redirect()->intended(route('staff.dashboard'));
     }
 
-    public function dashboard(): View
-    {
-        return view('staff.dashboard', [
-            'staff' => Auth::guard('staff_web')->user(),
-        ]);
-    }
-
     public function logout(Request $request): RedirectResponse
     {
         Auth::guard('staff_web')->logout();

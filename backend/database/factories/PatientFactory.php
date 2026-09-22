@@ -15,7 +15,7 @@ class PatientFactory extends Factory
     public function definition(): array
     {
         return [
-            'phone' => $this->faker->unique()->e164PhoneNumber(),
+            'phone' => $this->faker->unique()->numerify('09########'),
             'full_name' => $this->faker->name(),
             'phone_verified_at' => now(),
         ];

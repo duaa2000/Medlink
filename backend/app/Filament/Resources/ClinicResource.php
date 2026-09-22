@@ -12,6 +12,7 @@ use Filament\Actions\ViewAction;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TimePicker;
 use Filament\Forms\Components\Toggle;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Resources\Resource;
@@ -53,6 +54,23 @@ class ClinicResource extends Resource
                 TextInput::make('advance_booking_window_days')->numeric()->default(7)->minValue(1),
                 TextInput::make('daily_booking_opens_minutes_before')->numeric()->nullable(),
                 TextInput::make('daily_booking_closes_minutes_before')->numeric()->nullable(),
+                TimePicker::make('daily_booking_opens_at')
+                    ->label('Daily Window Opens At')
+                    ->native(false)
+                    ->seconds(false)
+                    ->displayFormat('H:i')
+                    ->nullable()
+                    ->helperText('Setting this makes it the authority for this clinic; clearing it returns to the offset above.')
+                    ->rule('date_format:H:i'),
+                Select::make('daily_booking_opens_days_before')
+                    ->label('Daily Window Opens')
+                    ->options([
+                        0 => 'Same day',
+                        1 => 'The evening before',
+                    ])
+                    ->default(0)
+                    ->required()
+                    ->rule('in:0,1'),
                 Select::make('status')
                     ->options([
                         'active' => 'Active',
@@ -82,6 +100,10 @@ class ClinicResource extends Resource
                 TextEntry::make('advance_booking_window_days')->label('Advance Booking Window (days)'),
                 TextEntry::make('daily_booking_opens_minutes_before')->label('Daily Window Opens (min before)')->placeholder('—'),
                 TextEntry::make('daily_booking_closes_minutes_before')->label('Daily Window Closes (min before)')->placeholder('—'),
+                TextEntry::make('daily_booking_opens_at')->label('Daily Window Opens At')->placeholder('—')->time('H:i'),
+                TextEntry::make('daily_booking_opens_days_before')
+                    ->label('Daily Window Opens')
+                    ->formatStateUsing(fn ($state) => $state == 1 ? 'The evening before' : 'Same day'),
             ]);
     }
 
@@ -117,6 +139,7 @@ class ClinicResource extends Resource
     public static function getRelations(): array
     {
         return [
+            RelationManagers\ScheduleTemplatesRelationManager::class,
             RelationManagers\ClinicStaffRelationManager::class,
         ];
     }

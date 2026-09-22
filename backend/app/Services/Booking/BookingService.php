@@ -4,20 +4,23 @@ namespace App\Services\Booking;
 
 use App\Enums\BookingChannel;
 use App\Enums\ChannelRefusal;
+use App\Enums\PlacementRefusal;
+use App\Enums\PlacementRoute;
 use App\Events\CapacityThresholdReached;
 use App\Exceptions\Booking\BookingRefusedException;
 use App\Exceptions\Booking\DuplicateAttendeeException;
 use App\Exceptions\Booking\OverCapacityConfirmationRequiredException;
+use App\Exceptions\Booking\ScheduleDriftConfirmationRequiredException;
 use App\Exceptions\Booking\SessionNotActiveException;
 use App\Models\Clinic;
 use App\Models\SessionVisit;
 use App\Models\Visit;
 use App\Services\Availability\DailyBookingWindow;
 use App\Services\Realtime\RealtimeNotifier;
-use App\Services\Scheduling\PlacementMapBuilder;
+use App\Services\Scheduling\PlacementResult;
 use App\Services\Scheduling\PositionClaimService;
 use App\Services\Scheduling\SessionPlacement;
-use App\Services\Sessions\SessionSchedule;
+use App\Services\Scheduling\SessionPlacementBuilder;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -43,9 +46,8 @@ use Illuminate\Support\Facades\DB;
 class BookingService
 {
     public function __construct(
-        private readonly PlacementMapBuilder $map,
+        private readonly SessionPlacementBuilder $placements,
         private readonly PositionClaimService $claim,
-        private readonly SessionSchedule $schedule,
         private readonly DailyBookingWindow $window,
         private readonly BookingChannelResolver $channels,
         private readonly CapacityGuard $capacity,
@@ -83,9 +85,12 @@ class BookingService
 
             $this->assertAttendeeNotAlreadyBooked($session, (int) $clinicPatient->id, $normalized, $attendeeName);
             $this->assertCapacityPermits($request, $assessment);
+            $this->assertRequestedTimeNotInPast($request, $now);
+
+            $sessionPlacement = $this->placements->forSession($session);
 
             $placement = $this->claim->claim(
-                $this->placementFor($session, $clinic),
+                $sessionPlacement,
                 $now,
                 $request->requestedTime,
                 // §9: "A clinic employee may add a patient manually at any
@@ -97,7 +102,19 @@ class BookingService
                 // to add in both. A patient has no such guarantee and is
                 // refused, which is why this turns on the actor.
                 mayExtendBeyondMap: $request->isStaffBooking(),
+                // §8.4 route (c): the forward search may only take a position
+                // this channel is allowed to hold, which is what spreads
+                // Advance across the session instead of clustering it (§6.3.2).
+                channel: $channel,
+                confirmProposedAlternative: $request->confirmScheduleDrift,
             );
+
+            if ($placement->needsConfirmation()) {
+                throw ScheduleDriftConfirmationRequiredException::forAlternative(
+                    $placement->proposedAlternative,
+                    $sessionPlacement->nominalTimeFor($placement->proposedAlternative->position),
+                );
+            }
 
             if (! $placement->isPlaced()) {
                 throw BookingRefusedException::placement($placement->refusal);
@@ -111,6 +128,19 @@ class BookingService
                 'sort_key' => $placement->sortKey,
                 'status' => 'booked',
                 'booked_at' => $now,
+                // Spec §12.2b — persisted only for an explicit staff-directed
+                // request; never for an ordinary forward-search (route c)
+                // booking, which never carries a requestedTime.
+                //
+                // ->utc(): Eloquent's datetime cast writes whatever wall-clock
+                // digits the Carbon instance currently displays, without
+                // converting to UTC first — every other persisted timestamp in
+                // this codebase already carries no explicit offset (built from
+                // bare `now()`/app-default tz), so this is the one column that
+                // must be normalized explicitly, or its stored instant would
+                // silently disagree with its own displayed clock digits by the
+                // clinic's UTC offset the moment it round-trips through the DB.
+                'requested_slot_time' => $this->requestedSlotTimeFor($session, $sessionPlacement, $request->requestedTime, $placement)?->utc(),
                 'booked_by_staff_id' => $request->bookedByStaff?->id,
                 'attendee_name' => $request->attendeeName,
                 // Always populated, even for a self-booking: MySQL permits many
@@ -149,6 +179,71 @@ class BookingService
     }
 
     /**
+     * Spec §12.2b — the literal clock-time input a directed/gap-inserted rank's
+     * Expected Time is derived from. Null for every ordinary forward-search
+     * (route c) placement, including the case where a `requestedTime` was
+     * given but fell outside the session's positions and the forward search
+     * took over instead — that placement is route c in substance, and giving
+     * it a `requested_slot_time` would wrongly exclude it from the flat-Δ term
+     * every other route c appointment carries.
+     */
+    private function requestedSlotTimeFor(
+        SessionVisit $session,
+        SessionPlacement $sessionPlacement,
+        ?CarbonImmutable $requestedTime,
+        PlacementResult $placement,
+    ): ?CarbonImmutable {
+        if ($requestedTime === null) {
+            return null;
+        }
+
+        return match ($placement->route) {
+            // A directed slot claim snaps to the claimed position's own
+            // undelayed grid time — unchanged placement arithmetic
+            // (SessionPlacement::nominalTimeFor()), now also the rank's
+            // nominal_slot_time, with no Δ term added.
+            PlacementRoute::DirectedSlotClaim => $sessionPlacement->nominalTimeFor((int) $placement->position),
+            // A gap insertion has no position and so no grid to snap to
+            // (§12.1a); its baseline is the literal requested time as typed,
+            // shifted later only when Decision B's same-gap spacing rule
+            // (§12.7 rules 1/3, scoped to this gap) requires it.
+            PlacementRoute::GapInsertion => $this->claim->resolveGapInsertionTime(
+                $requestedTime,
+                $this->existingGapSiblingTimes($session, (int) $placement->sortKey),
+                $session->consultationDurationMinutes(),
+            ),
+            default => null,
+        };
+    }
+
+    /**
+     * The `requested_slot_time` of every live visit already inserted into the
+     * same gap as `$sortKey` — Decision B's comparison set, scoped to the gap
+     * only (§8.5's originally-adjacent pair this key falls between).
+     *
+     * @return list<CarbonImmutable>
+     */
+    private function existingGapSiblingTimes(SessionVisit $session, int $sortKey): array
+    {
+        $low = intdiv($sortKey, SessionPlacement::KEY_STEP) * SessionPlacement::KEY_STEP;
+        $high = $low + SessionPlacement::KEY_STEP;
+
+        // ->get()->pluck() (Collection::pluck), never Builder::pluck(): the
+        // latter can bypass the model's `requested_slot_time` datetime cast
+        // and return a naive value, silently losing the clinic's timezone
+        // offset and comparing against the wrong instant.
+        return Visit::query()
+            ->where('session_visit_id', $session->id)
+            ->where('status', '!=', 'cancelled')
+            ->whereNotNull('requested_slot_time')
+            ->whereBetween('sort_key', [$low + 1, $high - 1])
+            ->get(['requested_slot_time'])
+            ->pluck('requested_slot_time')
+            ->map(static fn ($time): CarbonImmutable => CarbonImmutable::parse($time))
+            ->all();
+    }
+
+    /**
      * §7.7 — the channel follows the selected session and the creation time,
      * never the creator. Staff are held to the same classification but not to
      * the patient's gate: they may add at any time (§7.4, §9).
@@ -180,7 +275,10 @@ class BookingService
         $isFuture = $sessionDate->greaterThan($today);
 
         $decision = $request->isStaffBooking()
-            ? $this->channels->forStaff($isFuture, $windowState)
+            ? $this->channels->forStaff(
+                $isFuture,
+                $this->window->hasOpened($clinic, (string) $session->session_date, (string) $session->start_time, Carbon::parse($now->toIso8601String())),
+            )
             : $this->channels->forPatient(
                 $isFuture,
                 $windowState,
@@ -242,6 +340,23 @@ class BookingService
     }
 
     /**
+     * Scheduling Spec §8.4 corollary, extended to routes (a)/(b)'s claimed-slot
+     * branch. An explicit `requested_time` (staff only — patients never send
+     * one) that has already elapsed is refused outright: silently redirecting
+     * it to the nearest open slot would confirm a different appointment than
+     * the one the employee asked for. Automatic placement (no requested time)
+     * is unaffected — the forward search already skips elapsed positions.
+     */
+    private function assertRequestedTimeNotInPast(BookingRequest $request, CarbonImmutable $now): void
+    {
+        if ($request->requestedTime === null || ! $request->requestedTime->lessThan($now)) {
+            return;
+        }
+
+        throw BookingRefusedException::placement(PlacementRefusal::RequestedTimeInPast);
+    }
+
+    /**
      * §4.1 — an account may hold several bookings in one session for different
      * attendees, but never two for the same one.
      */
@@ -261,33 +376,5 @@ class BookingService
         if ($exists) {
             throw DuplicateAttendeeException::forAttendee($attendeeName);
         }
-    }
-
-    /**
-     * The session's placement state as the claim logic needs to see it.
-     *
-     * Cancelled bookings keep their keys in `claimedKeys` deliberately: §11 says
-     * a cancelled visit's internal key is not reclaimed, so its position is not
-     * handed to someone else and the queue does not shuffle up behind it.
-     */
-    private function placementFor(SessionVisit $session, ?Clinic $clinic): SessionPlacement
-    {
-        $claimedKeys = Visit::query()
-            ->where('session_visit_id', $session->id)
-            ->whereNotNull('sort_key')
-            ->pluck('sort_key')
-            ->map(static fn ($key): int => (int) $key)
-            ->all();
-
-        return new SessionPlacement(
-            plannedStart: $this->schedule->plannedStartAt(
-                (string) $session->session_date,
-                (string) $session->start_time,
-                $clinic?->timezone,
-            ),
-            durationMinutes: $session->consultationDurationMinutes(),
-            map: $this->map->forSession($session),
-            claimedKeys: $claimedKeys,
-        );
     }
 }

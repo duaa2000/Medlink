@@ -15,13 +15,19 @@ use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
 
 /**
- * P3 and P4 — the two appointment reminders
- * (NOTIFICATION_SYSTEM_PLAN.md §2.1).
+ * P3, P3a and P4 — the appointment reminders (NOTIFICATION_SYSTEM_PLAN.md §2.1).
  *
  * P3 goes to everyone two hours before their Expected Time. P4 goes only to
  * Advance bookings, a day before the session — a Daily booking is created
  * inside the same-day window and has no meaningful point 24 hours earlier, so
  * it is excluded by the booking's own channel rather than by a date heuristic.
+ *
+ * P3a, half an hour before, is the one that replaces being called in. Nobody
+ * calls the patient: they follow their own Expected Time, and this is the
+ * notice that their turn is near and they should be at the clinic. It is the
+ * only reminder that requires the patient to still be waiting — telling
+ * somebody already in the consultation room that their turn is coming would
+ * be nonsense.
  *
  * Read-only with respect to the domain: it derives Expected Time exactly as the
  * API does and writes nothing but notification rows. Expected Time in
@@ -34,10 +40,13 @@ use Illuminate\Console\Command;
 class SendAppointmentReminders extends Command
 {
     /** §2.1 P3. */
-    private const HOURS_BEFORE_EXPECTED_TIME = 2;
+    private const MINUTES_BEFORE_EXPECTED_TIME = 2 * 60;
+
+    /** §2.1 P3a — the turn is near, be at the clinic. */
+    private const MINUTES_TURN_IS_NEAR = 30;
 
     /** §2.1 P4, Advance bookings only. */
-    private const HOURS_BEFORE_SESSION = 24;
+    private const MINUTES_BEFORE_SESSION = 24 * 60;
 
     protected $signature = 'notifications:send-appointment-reminders';
 
@@ -59,6 +68,7 @@ class SendAppointmentReminders extends Command
             }
 
             $sent += $this->remindBeforeExpectedTime($dispatcher, $expectedTimes, $visit, $patient, $now);
+            $sent += $this->remindTurnIsNear($dispatcher, $expectedTimes, $visit, $patient, $now);
             $sent += $this->remindDayBefore($dispatcher, $schedule, $visit, $patient, $now);
         }
 
@@ -80,7 +90,7 @@ class SendAppointmentReminders extends Command
     ): int {
         $expectedAt = $expectedTimes->forVisit($visit);
 
-        if ($expectedAt === null || ! $this->fallsInWindow($expectedAt, $now, self::HOURS_BEFORE_EXPECTED_TIME)) {
+        if ($expectedAt === null || ! $this->fallsInWindow($expectedAt, $now, self::MINUTES_BEFORE_EXPECTED_TIME)) {
             return 0;
         }
 
@@ -88,6 +98,52 @@ class SendAppointmentReminders extends Command
             NotificationType::AppointmentReminder,
             $patient,
             NotificationDedupeKey::appointmentReminder(NotificationType::AppointmentReminder, $patient, (int) $visit->id),
+            [
+                'visit_id' => (string) $visit->id,
+                'session_id' => (string) $visit->session_visit_id,
+                'clinic_id' => (string) $visit->clinic_id,
+                'expected_time' => $expectedAt->toIso8601String(),
+            ],
+            ['clinic_id' => (int) $visit->clinic_id, 'visit_id' => (int) $visit->id],
+        );
+
+        return 1;
+    }
+
+    /**
+     * P3a — half an hour before the Expected Time, to a patient who is still
+     * waiting.
+     *
+     * The status check is what keeps this honest. `booked` is the only state
+     * in which "your turn is near, please be at the clinic" is true: a patient
+     * already `in_progress` is in the room, and a `deferred` one is late and
+     * present, so both would be told to come to a place they are standing in.
+     *
+     * Expected Time only ever moves later (Spec §12.6), so a reminder sent on
+     * the value current at this moment can only ever turn out to have been
+     * early — never late. Being told to set off early is the safe direction.
+     */
+    private function remindTurnIsNear(
+        NotificationDispatcher $dispatcher,
+        ExpectedTimeResolver $expectedTimes,
+        Visit $visit,
+        Patient $patient,
+        CarbonImmutable $now,
+    ): int {
+        if ($visit->status !== VisitStatus::Booked->value) {
+            return 0;
+        }
+
+        $expectedAt = $expectedTimes->forVisit($visit);
+
+        if ($expectedAt === null || ! $this->fallsInWindow($expectedAt, $now, self::MINUTES_TURN_IS_NEAR)) {
+            return 0;
+        }
+
+        $dispatcher->dispatch(
+            NotificationType::AppointmentReminder30m,
+            $patient,
+            NotificationDedupeKey::appointmentReminder(NotificationType::AppointmentReminder30m, $patient, (int) $visit->id),
             [
                 'visit_id' => (string) $visit->id,
                 'session_id' => (string) $visit->session_visit_id,
@@ -122,7 +178,7 @@ class SendAppointmentReminders extends Command
             $session->clinic?->timezone,
         );
 
-        if (! $this->fallsInWindow($plannedStart, $now, self::HOURS_BEFORE_SESSION)) {
+        if (! $this->fallsInWindow($plannedStart, $now, self::MINUTES_BEFORE_SESSION)) {
             return 0;
         }
 
@@ -149,10 +205,10 @@ class SendAppointmentReminders extends Command
      * appointment whose time has come and gone, and a patient could be reminded
      * about an appointment they are already sitting in.
      */
-    private function fallsInWindow(CarbonImmutable $moment, CarbonImmutable $now, int $hoursBefore): bool
+    private function fallsInWindow(CarbonImmutable $moment, CarbonImmutable $now, int $minutesBefore): bool
     {
         return $moment->greaterThan($now)
-            && $moment->lessThanOrEqualTo($now->addHours($hoursBefore));
+            && $moment->lessThanOrEqualTo($now->addMinutes($minutesBefore));
     }
 
     /**

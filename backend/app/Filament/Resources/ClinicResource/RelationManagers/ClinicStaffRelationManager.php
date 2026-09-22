@@ -18,6 +18,15 @@ class ClinicStaffRelationManager extends RelationManager
 {
     protected static string $relationship = 'clinicStaff';
 
+    /**
+     * Rendered with the page rather than lazily, for the reason documented on
+     * ScheduleTemplatesRelationManager: a repeated `x-intersect` resume of a
+     * lazy relation manager reaches the component as an unhandled
+     * `__lazyLoad` call. This relation manager shares the clinic page's tabs
+     * and so shares the failure mode.
+     */
+    protected static bool $isLazy = false;
+
     public static function getTitle(Model $ownerRecord, string $pageClass): string
     {
         return 'Clinic Staff';

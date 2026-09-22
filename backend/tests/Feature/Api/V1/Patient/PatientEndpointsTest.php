@@ -430,15 +430,30 @@ class PatientEndpointsTest extends TestCase
      * Spec §5 and §12: both are real values from the moment of booking. The
      * former assertion that they were null described the removed queue run.
      */
+    /**
+     * Frozen at exactly the planned start (Spec §12.2b Decision A,
+     * 2026-09-21): a not-yet-started session's Expected Time now also
+     * incorporates the session's live pre-start delay rather than staying
+     * pinned at nominal — freezing "now" to the instant nothing has elapsed
+     * yet keeps this test about what it always was (a real, non-null
+     * queue_number/expected_time before Start), not about the live delay
+     * term itself, which has its own dedicated coverage.
+     */
     public function test_a_patient_payload_carries_a_real_queue_number_and_expected_time(): void
     {
+        $timezone = 'Asia/Damascus';
+        $sessionDate = Carbon::today($timezone)->addDay()->toDateString();
+
+        Carbon::setTestNow(Carbon::parse($sessionDate.' 09:00:00', $timezone));
+
         $patient = Patient::factory()->create();
         $session = SessionVisit::factory()->create([
-            'session_date' => '2026-08-25',
+            'session_date' => $sessionDate,
             'start_time' => '09:00:00',
             'end_time' => '13:00:00',
             'consultation_duration_minutes' => 15,
         ]);
+        $session->clinic()->update(['timezone' => $timezone]);
         $visit = Visit::factory()->forSession($session)->forPatient($patient)->create();
 
         $this->actingAsPatient($patient);
@@ -452,6 +467,8 @@ class PatientEndpointsTest extends TestCase
                 ->setTimezone($session->clinic->timezone)
                 ->format('H:i'),
         );
+
+        Carbon::setTestNow();
     }
 
     /**

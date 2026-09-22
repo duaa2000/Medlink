@@ -322,7 +322,7 @@ Each entry in `clinics[]`:
 | `working_hours[].day_of_week` | string | `sunday` … `saturday` |
 | `working_hours[].start_time` | string | `HH:MM` |
 | `working_hours[].end_time` | string | `HH:MM` |
-| `working_hours[].daily_booking_opening_time` | string \| null | **When daily booking opens for that session.** The clinic employee configures this, and it may fall **one day before the session or on the same day** — so treat it as an absolute point in time, not necessarily a same-day clock time. `null` when the clinic does not accept daily bookings or has not configured an opening. Computed **per entry** — a clinic with a morning and an evening session has two different opening times |
+| `working_hours[].daily_booking_opening_time` | string \| null | **When daily booking opens for that session.** The clinic employee configures this, and it may fall **one day before the session or on the same day** — so treat it as an absolute point in time, not necessarily a same-day clock time. `null` when the clinic does not accept daily bookings or has not configured an opening. Computed **per entry** — a clinic with a morning and an evening session has two different opening times. *(2026-09-16:* the clinic may now state its opening either as a fixed wall-clock time or as an offset from the session start — Scheduling Spec §7.1. This value follows whichever it configured, and its shape and meaning here are unchanged.*)* |
 | `is_available` | boolean | **Whether the clinic's MedLink subscription is active.** `false` means the clinic is not currently subscribed and cannot be booked at all — hide it, or show it as unavailable with no booking action. It is **not** an opening-hours flag and **not** a capacity flag: a subscribed clinic outside its working hours, or one that is fully booked today, still returns `true`. For real bookability use §7 |
 | `notes` | string \| null | Instructions for visitors. **Render as plain text, never as HTML** |
 | `examination_fee` | string \| null | Decimal string, e.g. `"50000.00"` |
@@ -738,6 +738,8 @@ Never compute either value locally, and never sort by `expected_time` — order 
 
 **Worked example.** Planned start `09:00`. At `09:00`–`09:04` the patient sees *not started, delay 0*; at `09:05` *not started, delay 5*; if staff press Start at `09:07`, the patient sees *started*, and `5` minutes of delay is carried into every subsequent Expected Time — not 7. The residual is absorbed naturally by the first consultation.
 
+**Amendment (2026-09-21, Scheduling Spec §12.2b Decision A):** before this date, an appointment's own `expected_time` stayed pinned at its nominal time throughout the pre-start wait, so the client had to combine it with `delay_minutes` above to know the true picture. That is no longer true — while unstarted, `expected_time` already reflects this same live, floored pre-start delay directly, exactly as it does once the session is started. `delay_minutes`/`doctor_started`/`message` remain the correct source for the *session's* own state and copy; only the appointment's own `expected_time` no longer needs manual combining with it.
+
 ### 7.6 Get one appointment
 
 ```
@@ -1002,7 +1004,7 @@ The scheduling rules are now approved in [`SCHEDULING_ALGORITHM_SPECIFICATION.md
 
 ### Endpoint status
 
-**Booking creation is documented and unblocked** (§7.8). Rescheduling remains unwritten. The persistence supporting the nullable `queue_number` state, the internal ordering key, and idempotency-key storage is specified in Spec §20 and is no longer deferred.
+**Booking creation is documented and unblocked** (§7.8). **Rescheduling is not a patient capability at all** — postponement is staff-only and fully contracted on the staff side (`STAFF_API_DOCS.md` §7.7); a patient's own action remains cancellation. The persistence supporting the nullable `queue_number` state, the internal ordering key, and idempotency-key storage is specified in Spec §20 and is no longer deferred.
 
 **For client developers:** the rules above are stable and safe to design against — in particular, build on the guarantee that `expected_time` never moves earlier, that an assigned `queue_number` never changes, and that `doctor_started` — never the clock — is the only signal that examinations have begun.
 

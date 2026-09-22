@@ -1,0 +1,328 @@
+/**
+ * Add a walk-in or phone booking (design 1e).
+ *
+ * POST /staff/api/sessions/{id}/visits, which is the only way to create an
+ * appointment — a booking always belongs to exactly one session and the
+ * session is never inferred (STAFF_API_DOCS.md §10).
+ *
+ * Two things this screen deliberately does not do:
+ *
+ *  - It does not decide the appointment's channel. `booking_channel` is
+ *    determined server-side by when the booking is created relative to the
+ *    Daily window; a staff booking is never automatically Daily (§7.9).
+ *  - It does not decide placement. `requested_time` is a request, and the
+ *    server answers with the real position and queue number — which may be
+ *    null when the appointment lands between two numbered neighbours.
+ */
+(function () {
+  'use strict';
+
+  const Api = window.MedLinkStaffApi;
+  const Ui = window.MedLinkStaffUi;
+
+  const form = document.getElementById('mlAddPatientForm');
+  const nameInput = document.getElementById('mlAttendeeName');
+  const phoneInput = document.getElementById('mlPhone');
+  const dayGrid = document.getElementById('mlDayGrid');
+  const exactDate = document.getElementById('mlExactDate');
+  const timeToggle = document.getElementById('mlTimeToggle');
+  const timeSection = document.getElementById('mlTimeSection');
+  const noTimeHint = document.getElementById('mlNoTimeHint');
+  const exactTime = document.getElementById('mlExactTime');
+  const submit = document.getElementById('mlAddSubmit');
+  const summaryLine = document.getElementById('mlSummaryLine');
+  const summaryHint = document.getElementById('mlSummaryHint');
+  const sessionInfo = document.getElementById('mlSelectedSessionInfo');
+
+  const topbarDate = document.getElementById('mlTopbarDate');
+  const topbarCount = document.getElementById('mlTopbarCount');
+
+  const params = new URLSearchParams(window.location.search);
+  const today = Api.clinicToday();
+
+  let templates = [];
+  let selectedDate = params.get('date') || today;
+  let selectedTime = null;
+  let session = null;
+  let submitting = false;
+
+  /**
+   * One key per logical booking attempt, reused across that attempt's retries
+   * *and* across its over-capacity confirmation. It is cleared after a
+   * success so the next patient is a new logical action (§2, §7.9).
+   */
+  let idempotencyKey = Api.newIdempotencyKey();
+
+  /* --------------------------------------------------------- day picker */
+
+  function templateFor(date) {
+    return Ui.templateForDate(templates, date);
+  }
+
+  // The next seven calendar days, kept only where the weekly templates
+  // schedule a working day — a closed day earns no button at all rather
+  // than a disabled "مغلق" one. Reading templates rather than probing each
+  // date keeps this picker free of side effects — asking for a session by
+  // date materializes it (§7.1), and merely drawing a calendar must not.
+  // Shared with the postpone screen via Ui.renderDayGrid().
+  function renderDays() {
+    Ui.renderDayGrid(dayGrid, {
+      templates,
+      fromDate: today,
+      selected: selectedDate,
+      zeroLabel: 'اليوم',
+      onSelect: selectDate,
+    });
+  }
+
+  function selectDate(date) {
+    selectedDate = date;
+    selectedTime = null;
+    exactTime.value = '';
+    renderDays();
+    loadSession();
+  }
+
+  /* --------------------------------------------------------- time picker */
+
+  function renderTimeSection() {
+    const on = timeToggle.checked;
+    timeSection.hidden = !on;
+    noTimeHint.hidden = on;
+    if (!on) {
+      selectedTime = null;
+      exactTime.value = '';
+    }
+    renderSummary();
+  }
+
+  /* --------------------------------------------------------- summary */
+
+  function renderSummary() {
+    topbarDate.textContent = Api.formatLongDate(selectedDate) || selectedDate;
+
+    if (!session) {
+      sessionInfo.textContent = '';
+      topbarCount.textContent = '';
+      summaryLine.textContent = templateFor(selectedDate)
+        ? 'جارٍ تحميل بيانات اليوم…'
+        : 'لا دوام في هذا اليوم';
+      submit.disabled = true;
+      return;
+    }
+
+    const capacity = session.capacity || {};
+    sessionInfo.textContent = Api.formatClockTime(session.start_time) + ' — ' + Api.formatClockTime(session.end_time);
+    topbarCount.textContent = (capacity.booked_count || 0) + ' موعد محجوز';
+
+    const when = selectedTime
+      ? ' الساعة ' + Api.formatClockTime(selectedTime)
+      : ' في أول موعد متاح';
+    summaryLine.textContent = 'سيُضاف إلى ' + (Api.formatSessionDate(selectedDate) || selectedDate) + when;
+
+    // remaining_capacity may be negative when over-capacity bookings exist —
+    // that is correct and expected (§7.2), so it is shown as a warning rather
+    // than clamped to zero and hidden.
+    const remaining = capacity.remaining_capacity;
+    summaryHint.textContent = typeof remaining === 'number' && remaining <= 0
+      ? 'اكتملت السعة المخططة (' + capacity.booked_count + ' من ' + capacity.max_patients + ') — ستُطلب موافقتك.'
+      : 'سيتلقى المريض إشعاراً بالحجز.';
+
+    submit.disabled = submitting || !nameInput.value.trim() || !phoneInput.value.trim();
+  }
+
+  /* --------------------------------------------------------- loading */
+
+  function loadSession() {
+    session = null;
+    renderSummary();
+
+    if (!templateFor(selectedDate)) {
+      return Promise.resolve();
+    }
+
+    return Api.sessionByDate(selectedDate)
+      .then((res) => {
+        session = res.data;
+        renderSummary();
+      })
+      .catch((error) => {
+        if (error.status === 404) {
+          renderSummary();
+          return;
+        }
+        Ui.toastError(error);
+      });
+  }
+
+  /* --------------------------------------------------------- submit */
+
+  function fieldError(groupId, errorId, message) {
+    document.getElementById(groupId).classList.toggle('is-invalid', Boolean(message));
+    const node = document.getElementById(errorId);
+    node.textContent = message || '';
+    node.hidden = !message;
+  }
+
+  function clearFieldErrors() {
+    fieldError('mlAttendeeNameGroup', 'mlAttendeeNameError', null);
+    fieldError('mlPhoneGroup', 'mlPhoneError', null);
+  }
+
+  function applyFieldErrors(error) {
+    const details = error.fieldErrors;
+    if (!details) return false;
+    let shown = false;
+    if (details.attendee_name) {
+      fieldError('mlAttendeeNameGroup', 'mlAttendeeNameError', details.attendee_name[0]);
+      shown = true;
+    }
+    if (details.phone) {
+      fieldError('mlPhoneGroup', 'mlPhoneError', details.phone[0]);
+      shown = true;
+    }
+    return shown;
+  }
+
+  function payload(confirmOverCapacity) {
+    return {
+      phone: phoneInput.value.trim(),
+      attendee_name: nameInput.value.trim(),
+      requested_time: timeToggle.checked && selectedTime ? selectedTime : null,
+      confirm_over_capacity: Boolean(confirmOverCapacity),
+    };
+  }
+
+  /**
+   * `expected_time`'s clock reading in the clinic's own timezone, as 24-hour
+   * "HH:MM" — the same normalisation `postpone.js`'s `clockOf()` uses, so it
+   * can be compared against the requested "HH:MM" wall-clock value directly.
+   * Comparing the two *display* strings instead (12-hour Arabic vs. bare
+   * "HH:MM") would differ on digits/format even for the identical instant
+   * and falsely flag every booking as diverging.
+   */
+  function clockOf(iso) {
+    return new Date(iso).toLocaleTimeString('en-GB', {
+      hour: '2-digit', minute: '2-digit', hour12: false, timeZone: Api.timezone,
+    });
+  }
+
+  /**
+   * `requestedTime` is the "HH:MM" staff typed for this exact submission
+   * (captured in `send()` before the form resets it), never re-read from
+   * current form state — by the time a slow request resolves, the form may
+   * already be cleared for the next patient.
+   *
+   * A directed booking placed hours into a delayed session correctly
+   * resolves to an Expected Time well past the literal time requested
+   * (Spec §12.1/§12.2a — placement is undelayed, Expected Time is not); this
+   * is expected behaviour, not a fault, so surfacing both values together
+   * with a short reason is a UI clarification only, not a warning.
+   */
+  function announce(visit, requestedTime) {
+    // A gap insertion has no number of its own and receives one when called
+    // (§7.9). The employee is told that rather than shown a placeholder.
+    const where = visit.queue_number === null || visit.queue_number === undefined
+      ? 'وسيحصل على رقمه عند المناداة'
+      : 'بالرقم ' + visit.queue_number;
+    const expected = Api.formatTime(visit.expected_time);
+
+    let message = 'تمت إضافة الموعد ' + where + (expected ? ' — الوقت المتوقع ' + expected : '') + '.';
+
+    if (requestedTime && visit.expected_time && requestedTime !== clockOf(visit.expected_time)) {
+      message += ' (تم طلب الساعة ' + Api.formatClockTime(requestedTime) + '، لكن الجلسة متأخرة عن موعدها المخطط.)';
+    }
+
+    Ui.toast(message);
+  }
+
+  function send(confirmOverCapacity) {
+    submitting = true;
+    submit.disabled = true;
+
+    const body = payload(confirmOverCapacity);
+
+    return Api.addVisit(session.id, body, idempotencyKey)
+      .then((res) => {
+        announce(res.data, body.requested_time);
+        // A new logical booking gets a new key; the form resets for the next
+        // patient rather than navigating away, which is how a queue of
+        // walk-ins is actually entered.
+        idempotencyKey = Api.newIdempotencyKey();
+        form.reset();
+        selectedTime = null;
+        timeToggle.checked = false;
+        renderTimeSection();
+        clearFieldErrors();
+        nameInput.focus();
+        return loadSession();
+      })
+      .catch((error) => {
+        if (error.status === 409 && error.code === 'OVER_CAPACITY_CONFIRMATION_REQUIRED') {
+          // Warn, then confirm. Never an automatic retry with the flag set:
+          // the employee decides, against the server's own figures (§7.9).
+          return Ui.confirmOverCapacity(error.details.capacity).then((confirmed) => {
+            if (confirmed) return send(true);
+            return null;
+          });
+        }
+
+        if (!applyFieldErrors(error)) Ui.toastError(error);
+        return null;
+      })
+      .then((result) => {
+        submitting = false;
+        renderSummary();
+        return result;
+      });
+  }
+
+  /* --------------------------------------------------------- wiring */
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    clearFieldErrors();
+
+    if (!session || submitting) return;
+
+    if (!nameInput.value.trim()) {
+      fieldError('mlAttendeeNameGroup', 'mlAttendeeNameError', 'اسم المريض مطلوب.');
+      nameInput.focus();
+      return;
+    }
+    if (!phoneInput.value.trim()) {
+      fieldError('mlPhoneGroup', 'mlPhoneError', 'رقم الهاتف مطلوب.');
+      phoneInput.focus();
+      return;
+    }
+
+    send(false);
+  });
+
+  nameInput.addEventListener('input', renderSummary);
+  phoneInput.addEventListener('input', renderSummary);
+  timeToggle.addEventListener('change', renderTimeSection);
+
+  exactTime.addEventListener('change', () => {
+    selectedTime = exactTime.value || null;
+    renderSummary();
+  });
+
+  exactDate.addEventListener('change', () => {
+    if (exactDate.value) selectDate(exactDate.value);
+  });
+
+  if (window.MedLinkStaffShortcuts) {
+    window.MedLinkStaffShortcuts.bind({ escape: '/staff/dashboard' });
+  }
+
+  exactDate.min = today;
+
+  Api.templates()
+    .then((res) => {
+      templates = (res.data && res.data.items) || [];
+      renderDays();
+      return loadSession();
+    })
+    .catch((error) => Ui.toastError(error));
+})();

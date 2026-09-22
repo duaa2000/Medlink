@@ -2,16 +2,20 @@
 
 namespace App\Providers\Filament;
 
+use Filament\Actions\Action;
 use Filament\FontProviders\LocalFontProvider;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
 use Filament\Http\Middleware\DisableBladeIconComponents;
 use Filament\Http\Middleware\DispatchServingFilamentEvent;
+use App\Filament\Pages\Auth\Login;
 use App\Filament\Pages\Dashboard;
+use Filament\Facades\Filament;
 use Filament\Panel;
 use Filament\PanelProvider;
 use Filament\Support\Colors\Color;
 use Filament\Support\Enums\Width;
+use Filament\Support\Icons\Heroicon;
 use Filament\Widgets\AccountWidget;
 use Filament\Widgets\FilamentInfoWidget;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
@@ -29,7 +33,7 @@ class AdminPanelProvider extends PanelProvider
             ->default()
             ->id('admin')
             ->path('admin')
-            ->login()
+            ->login(Login::class)
             ->brandName('MedLink')
             ->brandLogo(asset('images/brands/MedLink.png'))
             ->brandLogoHeight('2.5rem')
@@ -69,6 +73,22 @@ class AdminPanelProvider extends PanelProvider
             ])
             ->authMiddleware([
                 Authenticate::class,
+            ])
+            ->userMenuItems([
+                // Same label, icon, and postToUrl() behaviour as Filament's
+                // default logout item — only a confirmation step is added in
+                // front of the existing, unmodified logout mechanism.
+                'logout' => Action::make('logout')
+                    ->label(__('filament-panels::layout.actions.logout.label'))
+                    ->icon(Heroicon::ArrowLeftEndOnRectangle)
+                    // Resolved lazily: at panel registration time (when this
+                    // array literal is built) no panel is yet the registered
+                    // default, so Filament::getLogoutUrl() would throw.
+                    ->url(fn (): string => Filament::getLogoutUrl())
+                    ->postToUrl()
+                    ->requiresConfirmation()
+                    ->modalHeading('Log out')
+                    ->modalDescription('Are you sure you want to log out?'),
             ]);
     }
 }

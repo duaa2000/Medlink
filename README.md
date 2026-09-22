@@ -80,6 +80,7 @@ For full setup instructions and troubleshooting, see [`docs/SETUP.md`](./docs/SE
 | [`docs/PATIENT_API_DOCS.md`](./docs/PATIENT_API_DOCS.md) | Patient-facing API contract for the Flutter app |
 | [`docs/STAFF_API_DOCS.md`](./docs/STAFF_API_DOCS.md) | Clinic-staff API contract |
 | [`docs/SCHEDULING_ALGORITHM_SPECIFICATION.md`](./docs/SCHEDULING_ALGORITHM_SPECIFICATION.md) | Approved scheduling rules — queue ordering, distribution, Expected Time |
+| [`docs/OPERATIONAL_MODEL_EXAMINE_NOW.md`](./docs/OPERATIONAL_MODEL_EXAMINE_NOW.md) | The "Examine now" operational model — replaces the old call step |
 | `docs/MedLink_Booking_Policy.docx` | Booking, capacity, and queue domain policy |
 
 ## Project Scope

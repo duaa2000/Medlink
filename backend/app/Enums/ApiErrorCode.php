@@ -30,6 +30,76 @@ enum ApiErrorCode: string
      * figures rather than treat it as a dead end.
      */
     case OVER_CAPACITY_CONFIRMATION_REQUIRED = 'OVER_CAPACITY_CONFIRMATION_REQUIRED';
+
+    /**
+     * "Examine now" targeted a visit while another one is already the
+     * session's current patient. Not a refusal: the response carries both
+     * patients' identity, and the same request with `confirm_end_current`
+     * completes the current patient and starts the target.
+     */
+    case CURRENT_PATIENT_EXISTS = 'CURRENT_PATIENT_EXISTS';
+
+    /**
+     * STAFF_API_DOCS.md §7.7 — a postponement described but not yet accepted.
+     * Like OVER_CAPACITY_CONFIRMATION_REQUIRED and unlike CONFLICT, it is not
+     * a refusal: the response carries what would change, and the same request
+     * with `confirm` succeeds.
+     */
+    case POSTPONE_CONFIRMATION_REQUIRED = 'POSTPONE_CONFIRMATION_REQUIRED';
+
+    /**
+     * Scheduling Spec §11a.3 rejection 1 — the requested target is earlier
+     * than an affected appointment's already-published Expected Time. Nothing
+     * in MedLink moves a patient earlier than the time they were given
+     * (§12.6), so this is refused outright rather than clamped.
+     */
+    case POSTPONE_WOULD_MOVE_EARLIER = 'POSTPONE_WOULD_MOVE_EARLIER';
+
+    /**
+     * Scheduling Spec §11a.3 rejection 3 — the appointment has reached a
+     * final outcome and there is nothing left to move.
+     */
+    case VISIT_ALREADY_FINISHED = 'VISIT_ALREADY_FINISHED';
+
+    /**
+     * Scheduling Spec §8.4 corollary, extended to gap insertion (§8.5) and
+     * beyond-map append (§8.3.1) — an explicit requested time (a manual
+     * booking's `requested_time`, or a same-day single postponement's
+     * `target_time`) that has already elapsed when the request is made.
+     * Refused outright rather than silently redirected to the nearest
+     * available slot, so the caller is never told a different outcome than
+     * the one they asked for.
+     */
+    case REQUESTED_TIME_IN_PAST = 'REQUESTED_TIME_IN_PAST';
+
+    /**
+     * Same rule as REQUESTED_TIME_IN_PAST, kept as its own code within the
+     * postponement error family (alongside POSTPONE_CONFIRMATION_REQUIRED and
+     * POSTPONE_WOULD_MOVE_EARLIER) so a client branching on postponement
+     * outcomes does not also need to recognise a booking-shaped code.
+     */
+    case POSTPONE_TIME_IN_PAST = 'POSTPONE_TIME_IN_PAST';
+
+    /**
+     * Scheduling Spec §8.4a (v7, proposed) — a staff-directed booking's
+     * requested time is itself still in the future, but accumulated schedule
+     * drift has moved that position's real slot later than the literal clock
+     * value typed. Not a refusal: the response carries the nearest actually
+     * available alternative, and the same request with `confirm_schedule_drift`
+     * succeeds against it. Distinct from REQUESTED_TIME_IN_PAST, which is for a
+     * requested time that is itself already before `now`.
+     */
+    case SCHEDULE_DRIFT_CONFIRMATION_REQUIRED = 'SCHEDULE_DRIFT_CONFIRMATION_REQUIRED';
+
+    /**
+     * Same situation as SCHEDULE_DRIFT_CONFIRMATION_REQUIRED, kept as its own
+     * code within the postponement error family — alongside
+     * POSTPONE_CONFIRMATION_REQUIRED and POSTPONE_TIME_IN_PAST — so a client
+     * branching on postponement outcomes does not also need to recognise a
+     * booking-shaped code.
+     */
+    case POSTPONE_SCHEDULE_DRIFT_CONFIRMATION_REQUIRED = 'POSTPONE_SCHEDULE_DRIFT_CONFIRMATION_REQUIRED';
+
     case RATE_LIMITED = 'RATE_LIMITED';
     case SCHEDULING_RULE_NOT_SPECIFIED = 'SCHEDULING_RULE_NOT_SPECIFIED';
     case SERVER_ERROR = 'SERVER_ERROR';
@@ -57,7 +127,15 @@ enum ApiErrorCode: string
             self::INVALID_STATUS_TRANSITION,
             self::CANCELLATION_NOT_ALLOWED,
             self::PATIENT_BANNED,
-            self::OVER_CAPACITY_CONFIRMATION_REQUIRED => 409,
+            self::OVER_CAPACITY_CONFIRMATION_REQUIRED,
+            self::CURRENT_PATIENT_EXISTS,
+            self::POSTPONE_CONFIRMATION_REQUIRED,
+            self::POSTPONE_WOULD_MOVE_EARLIER,
+            self::VISIT_ALREADY_FINISHED,
+            self::SCHEDULE_DRIFT_CONFIRMATION_REQUIRED,
+            self::POSTPONE_SCHEDULE_DRIFT_CONFIRMATION_REQUIRED,
+            self::POSTPONE_TIME_IN_PAST => 409,
+            self::REQUESTED_TIME_IN_PAST => 422,
             self::RATE_LIMITED => 429,
             self::SCHEDULING_RULE_NOT_SPECIFIED => 501,
             self::SERVER_ERROR => 500,

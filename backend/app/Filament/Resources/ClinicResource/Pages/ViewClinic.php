@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\ClinicResource\Pages;
 
 use App\Filament\Resources\ClinicResource;
+use Filament\Actions\EditAction;
 use Filament\Resources\Pages\ViewRecord;
 
 class ViewClinic extends ViewRecord
@@ -12,5 +13,12 @@ class ViewClinic extends ViewRecord
     public function getTitle(): string
     {
         return 'Clinic Details';
+    }
+
+    protected function getHeaderActions(): array
+    {
+        return [
+            EditAction::make(),
+        ];
     }
 }

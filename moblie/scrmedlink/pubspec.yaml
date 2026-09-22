@@ -21,6 +21,15 @@ version: 1.0.0+1
 environment:
   sdk: ^3.8.1
 
+# Launcher icon source — generated into the Android mipmap-* and iOS
+# AppIcon.appiconset folders by `dart run flutter_launcher_icons`. Re-run that
+# command after changing app_icon.png; it is not regenerated automatically.
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/icon/app_icon.png"
+  remove_alpha_ios: true
+
 # Dependencies specify other packages that your package needs in order to work.
 # To automatically upgrade your package dependencies to the latest versions
 # consider running `flutter pub upgrade --major-versions`. Alternatively,
@@ -29,7 +38,11 @@ environment:
 # versions available, run `flutter pub outdated`.
 dependencies:
   http: ^1.2.2
-  shared_preferences: ^2.3.2
+  flutter_secure_storage: ^9.2.2
+  # إشعارات FCM — راجع docs/NOTIFICATION_SYSTEM_PLAN.md §5.1
+  firebase_core: ^3.8.0
+  firebase_messaging: ^15.1.5
+  flutter_local_notifications: ^18.0.1
   flutter:
     sdk: flutter
 
@@ -48,6 +61,11 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^5.0.0
+
+  # Generates the launcher icon (Android mipmaps + iOS AppIcon.appiconset)
+  # from assets/icon/app_icon.png — see the `flutter_launcher_icons:` config
+  # below. Dev-only: not needed at app runtime.
+  flutter_launcher_icons: ^0.14.3
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -74,6 +92,7 @@ flutter:
   assets:
     - assets/images/medlink_logo.png
     - assets/images/login.png
+    - assets/icon/app_icon.png
 
   #   - images/a_dot_burr.jpeg
   #   - images/a_dot_ham.jpeg

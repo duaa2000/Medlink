@@ -1,4 +1,4 @@
-package com.example.scrmedlink
+package com.medlink.patient
 
 import io.flutter.embedding.android.FlutterActivity
 

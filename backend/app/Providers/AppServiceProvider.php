@@ -3,23 +3,29 @@
 namespace App\Providers;
 
 use App\Events\CapacityThresholdReached;
+use App\Events\SessionDelayTicked;
 use App\Events\SessionLifecycleChanged;
 use App\Events\SessionQueueRecalculated;
 use App\Events\VisitChanged;
+use App\Events\VisitPostponed;
 use App\Listeners\Notifications\SendBookingConfirmation;
 use App\Listeners\Notifications\SendCancellationNotice;
 use App\Listeners\Notifications\SendCapacityAlert;
 use App\Listeners\Notifications\SendDelayNotice;
 use App\Listeners\Notifications\SendEmergencyNotice;
+use App\Listeners\Notifications\SendPostponementNotice;
+use App\Listeners\Realtime\PublishSessionDelayTicked;
 use App\Listeners\Realtime\PublishSessionLifecycleChanged;
 use App\Listeners\Realtime\PublishSessionQueueRecalculated;
 use App\Listeners\Realtime\PublishVisitChanged;
 use App\Models\ClinicStaff;
 use App\Models\Patient;
 use App\Services\Scheduling\ExpectedTimeResolver;
+use Illuminate\Auth\SessionGuard;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
@@ -47,6 +53,24 @@ class AppServiceProvider extends ServiceProvider
         $this->configureRealtimeListeners();
         $this->configureNotificationListeners();
         $this->configureMorphMap();
+        $this->configureRememberMeDuration();
+    }
+
+    /**
+     * `staff_web` is deliberately excluded — see config/auth.php's
+     * `remember_ttl_days` doc block.
+     */
+    private function configureRememberMeDuration(): void
+    {
+        $days = (int) config('auth.remember_ttl_days', 20);
+
+        foreach (['web', 'patient_web'] as $guardName) {
+            $guard = Auth::guard($guardName);
+
+            if ($guard instanceof SessionGuard) {
+                $guard->setRememberDuration($days * 24 * 60);
+            }
+        }
     }
 
     /**
@@ -69,6 +93,11 @@ class AppServiceProvider extends ServiceProvider
 
         Event::listen(SessionLifecycleChanged::class, SendEmergencyNotice::class);
         Event::listen(CapacityThresholdReached::class, SendCapacityAlert::class);
+
+        // P9 / S5 — one dedicated event per moved appointment; see
+        // PostponementService::publish() and VisitPostponed's own docblock for
+        // why VisitChanged('postponed', ...) isn't enough on its own.
+        Event::listen(VisitPostponed::class, SendPostponementNotice::class);
     }
 
     /**
@@ -97,6 +126,11 @@ class AppServiceProvider extends ServiceProvider
         Event::listen(VisitChanged::class, PublishVisitChanged::class);
         Event::listen(SessionLifecycleChanged::class, PublishSessionLifecycleChanged::class);
         Event::listen(SessionQueueRecalculated::class, PublishSessionQueueRecalculated::class);
+
+        // Live-delay ticks (BroadcastLiveDelayTicks) dispatch SessionQueueRecalculated
+        // itself for the in-progress-overrun case, so it needs no extra
+        // registration here — only the new event this task adds.
+        Event::listen(SessionDelayTicked::class, PublishSessionDelayTicked::class);
     }
 
     /**

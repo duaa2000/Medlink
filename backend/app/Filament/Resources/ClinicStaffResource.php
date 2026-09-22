@@ -5,11 +5,14 @@ namespace App\Filament\Resources;
 use App\Filament\Resources\ClinicStaffResource\Pages;
 use App\Models\Clinic;
 use App\Models\ClinicStaff;
+use App\Rules\SyrianMobileNumber;
+use Filament\Actions\Action;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Infolists\Components\TextEntry;
+use Filament\Notifications\Notification;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
@@ -39,7 +42,7 @@ class ClinicStaffResource extends Resource
                 ])
                 ->required(),
             TextInput::make('full_name')->required()->maxLength(150),
-            TextInput::make('phone')->required()->tel()->maxLength(20),
+            TextInput::make('phone')->required()->tel()->maxLength(20)->rules([new SyrianMobileNumber()]),
             TextInput::make('password')
                 ->password()
                 ->required($passwordRequired)
@@ -59,6 +62,50 @@ class ClinicStaffResource extends Resource
                 ->default('active')
                 ->required(),
         ];
+    }
+
+    /**
+     * A staff account's password can never be displayed (it is stored
+     * hashed and is not reversible — see the model's `'password' =>
+     * 'hashed'` cast), so the only server-side remedy for a lost or
+     * compromised password is setting a new one. Shared by the View page
+     * header action so the modal's fields and write path have one
+     * definition.
+     */
+    public static function resetPasswordAction(): Action
+    {
+        return Action::make('resetPassword')
+            ->label('Reset Password')
+            ->icon(Heroicon::OutlinedKey)
+            ->color('warning')
+            ->authorize('update')
+            ->modalHeading('Reset Password')
+            ->modalSubmitActionLabel('Reset Password')
+            ->form([
+                TextInput::make('password')
+                    ->label('New Password')
+                    ->password()
+                    ->revealable()
+                    ->required()
+                    ->confirmed()
+                    ->maxLength(255),
+                TextInput::make('password_confirmation')
+                    ->label('Confirm New Password')
+                    ->password()
+                    ->revealable()
+                    ->required()
+                    ->maxLength(255),
+            ])
+            ->action(function (ClinicStaff $record, array $data): void {
+                // The 'hashed' cast on ClinicStaff::password hashes this on
+                // assignment, the same as every other write path.
+                $record->update(['password' => $data['password']]);
+
+                Notification::make()
+                    ->title('Password reset')
+                    ->success()
+                    ->send();
+            });
     }
 
     /**
