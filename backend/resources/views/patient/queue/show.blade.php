@@ -34,14 +34,13 @@
                         <div id="ml-live-expected" class="fs-4 fw-bold">—</div>
                         <div id="ml-live-session-msg" class="small opacity-75 mt-1"></div>
                     </div>
-                    <span class="ml-lock-pill align-self-start"><i class="bi bi-lock"></i> رقمك ثابت ولن يتغيّر حتى نهاية الجلسة</span>
                 </div>
             </div>
         </div>
 
         <div class="col-lg-4 d-flex flex-column gap-3">
             <div class="ml-card ml-card-lg p-4">
-                <h2 class="h6 fw-bold mb-3">حالة الجلسة</h2>
+                <h2 class="h6 fw-bold mb-3">حالة الدور في العيادة</h2>
                 <div id="ml-track-steps" class="d-flex flex-column gap-3"></div>
             </div>
             <a id="ml-dashboard-link" href="{{ route('patient.dashboard') }}" class="btn ml-btn-outline py-2">

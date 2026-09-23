@@ -78,7 +78,9 @@ class SessionVisitResource extends JsonResource
     private function delayMinutes(): int
     {
         if ($this->actual_started_at !== null) {
-            return intdiv((int) $this->accumulated_delay_seconds, 60);
+            return app(SessionDelayService::class)->startedDelayMinutes(
+                (int) $this->accumulated_delay_seconds,
+            );
         }
 
         return app(SessionDelayService::class)->preStartDelayMinutes(

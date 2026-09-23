@@ -2,6 +2,7 @@
 
 namespace App\Services\Sessions;
 
+use App\Models\SessionVisit;
 use Carbon\CarbonImmutable;
 
 /**
@@ -61,6 +62,41 @@ class SessionDelayService
     public function frozenDelaySeconds(CarbonImmutable $plannedStart, CarbonImmutable $startedAt): int
     {
         return $this->preStartDelayMinutes($plannedStart, $startedAt) * 60;
+    }
+
+    /**
+     * Minutes of delay already frozen into a started session.
+     *
+     * The stored accumulator is in seconds because later scheduling logic
+     * needs that precision; the patient-facing state reports whole minutes.
+     */
+    public function startedDelayMinutes(int $accumulatedDelaySeconds): int
+    {
+        return intdiv(max(0, $accumulatedDelaySeconds), 60);
+    }
+
+    /**
+     * Build the patient-facing state from the session's operational facts.
+     *
+     * @return array{doctor_started: bool, delay_minutes: int, message: string}
+     */
+    public function patientState(
+        SessionVisit $session,
+        CarbonImmutable $plannedStart,
+        ?CarbonImmutable $now = null,
+    ): array {
+        $started = $session->actual_started_at !== null;
+        $now ??= CarbonImmutable::now();
+
+        return [
+            'doctor_started' => $started,
+            'delay_minutes' => $started
+                ? $this->startedDelayMinutes((int) $session->accumulated_delay_seconds)
+                : $this->preStartDelayMinutes($plannedStart, $now),
+            'message' => $started
+                ? 'بدأ الطبيب باستقبال المرضى.'
+                : 'لم يبدأ الطبيب باستقبال المرضى بعد.',
+        ];
     }
 
     /**

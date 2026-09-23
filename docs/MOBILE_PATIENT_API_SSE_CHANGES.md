@@ -1,6 +1,6 @@
 # Mobile Patient API & SSE — Parity Change Log
 
-**Status:** Applied · **Date:** 2026-09-22 · **Audience:** Flutter patient app developers
+**Status:** Applied · **Date:** 2026-09-23 · **Audience:** Flutter patient app developers
 
 ---
 
@@ -23,16 +23,17 @@ Patient web capabilities were enumerated from `backend/routes/web.php` and `back
 | Method & path | Auth | Purpose | Request/response highlights | Change |
 |---|---|---|---|---|
 | `GET /api/v1/patient/notifications` | `Authorization: Bearer <access_token>` (patient guard + verified phone) | The patient's own notification history (what the FCM dispatcher has recorded — bookings, reminders, cancellations, queue updates, emergency notices). Previously only reachable from the Blade UI at `patient/api/notifications`; mobile had **no route to this controller at all**. | Query params: `page`, `per_page` (default 20). Standard paginated envelope: `data.items[]` of `{id, purpose, label, status, visit_id, sent_at, requested_at}` plus `data.pagination`. `label` is Arabic presentation copy derived from `purpose` (no raw title/body text is ever persisted — see `NOTIFICATION_SYSTEM_PLAN.md` §5.1). Scoped strictly to the caller's own `patient_id`; 401 if unauthenticated. | **Added** (route only — the controller, `App\Http\Controllers\Api\V1\Patient\NotificationController::index`, and its resource already existed and were already covered by tests via the web route) |
+| `GET /api/v1/patient/visits` and `GET /api/v1/patient/visits/{visit}` | `Authorization: Bearer <access_token>` (patient guard + verified phone) | Patient appointment responses now include the additive `session_state` object: one `doctor_started` boolean, server-derived `delay_minutes` in five-minute steps, and localized `message`. | No request changes. Existing response fields are unchanged. The same field is returned to the web client because both surfaces share `VisitResource`. Existing Flutter clients can safely ignore it immediately; to show the same status as web, consume the single `doctor_started` boolean and its `message`, not two separate booleans or client-composed state. | **Added field** |
 
 No other endpoint's request shape, response shape, status codes, or auth requirement changed.
 
 ## 4. New or modified SSE events
 
-None. The patient SSE contract (`visit.changed`, `session.queue_recalculated`, ticket-mint at `POST /api/v1/patient/events/ticket`, stream at `GET /api/v1/patient/events`) is unchanged. See §6 for a known pre-existing limitation that is **not** part of this change.
+No SSE payload changed. The patient SSE contract (`visit.changed`, `session.queue_recalculated`, ticket-mint at `POST /api/v1/patient/events/ticket`, stream at `GET /api/v1/patient/events`) remains a notification-and-refresh contract; clients fetch the additive `session_state` field from the shared REST resource.
 
 ## 5. Breaking vs non-breaking
 
-**Non-breaking, additive only.** No existing endpoint, field, status code, or event changed. Existing mobile clients continue to work unmodified; only a new route became available.
+**Non-breaking, additive only.** Existing mobile clients continue to work unmodified because unknown response fields are safely ignored. No request, status code, or event changed. Mobile should consume the single `session_state.doctor_started` boolean and its server-supplied `message` when adopting the new status display; it should not model two separate start booleans.
 
 ## 6. Auth/guard reminders
 

@@ -27,17 +27,14 @@
     container.innerHTML = '';
 
     const started = !!(sessionState && sessionState.doctor_started);
+    const statusMessage = (sessionState && sessionState.message) || (
+      started ? 'بدأ الطبيب باستقبال المرضى' : 'لم يبدأ الطبيب باستقبال المرضى'
+    );
 
     container.appendChild(step(
-      'بدأ الطبيب باستقبال المرضى',
-      started ? 'تم' : 'لم يبدأ بعد',
+      statusMessage,
+      '',
       started ? 'is-done' : 'is-pending'
-    ));
-
-    container.appendChild(step(
-      started ? 'الجلسة جارية الآن' : 'بانتظار بدء الجلسة',
-      (sessionState && sessionState.message) || '',
-      'is-current'
     ));
 
     if (visitStatus === 'in_progress') {

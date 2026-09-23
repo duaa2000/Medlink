@@ -471,6 +471,67 @@ class PatientEndpointsTest extends TestCase
         Carbon::setTestNow();
     }
 
+    public function test_patient_payload_reports_accruing_pre_start_session_state(): void
+    {
+        $timezone = 'Asia/Damascus';
+        $sessionDate = Carbon::today($timezone)->toDateString();
+        Carbon::setTestNow(Carbon::parse($sessionDate.' 09:07:00', $timezone));
+
+        $patient = Patient::factory()->create();
+        $session = SessionVisit::factory()->today()->create([
+            'session_date' => $sessionDate,
+            'start_time' => '09:00:00',
+            'end_time' => '13:00:00',
+        ]);
+        $session->clinic()->update(['timezone' => $timezone]);
+        $visit = Visit::factory()->forSession($session)->forPatient($patient)->create();
+
+        $this->actingAsPatient($patient);
+
+        $response = $this->getJson('/api/v1/patient/visits/'.$visit->id)->assertOk();
+
+        $this->assertArrayNotHasKey('session_state', $response->json('data.session'));
+        $this->assertSame([
+            'doctor_started' => false,
+            'delay_minutes' => 5,
+            'message' => 'لم يبدأ الطبيب باستقبال المرضى بعد.',
+        ], $response->json('data.session_state'));
+
+        Carbon::setTestNow();
+    }
+
+    public function test_patient_payload_freezes_session_delay_after_start(): void
+    {
+        $timezone = 'Asia/Damascus';
+        $sessionDate = Carbon::today($timezone)->toDateString();
+        Carbon::setTestNow(Carbon::parse($sessionDate.' 09:30:00', $timezone));
+
+        $patient = Patient::factory()->create();
+        $session = SessionVisit::factory()->today()->create([
+            'session_date' => $sessionDate,
+            'start_time' => '09:00:00',
+            'end_time' => '13:00:00',
+        ]);
+        $session->clinic()->update(['timezone' => $timezone]);
+        $session->forceFill([
+            'actual_started_at' => Carbon::parse($sessionDate.' 09:07:00', $timezone),
+            'accumulated_delay_seconds' => 5 * 60,
+        ])->save();
+        $visit = Visit::factory()->forSession($session)->forPatient($patient)->create();
+
+        $this->actingAsPatient($patient);
+
+        $response = $this->getJson('/api/v1/patient/visits/'.$visit->id)->assertOk();
+
+        $this->assertSame([
+            'doctor_started' => true,
+            'delay_minutes' => 5,
+            'message' => 'بدأ الطبيب باستقبال المرضى.',
+        ], $response->json('data.session_state'));
+
+        Carbon::setTestNow();
+    }
+
     /**
      * §8.5's one unnumbered case: an insertion between two numbered
      * appointments has no number of its own but does hold an ordering key, so

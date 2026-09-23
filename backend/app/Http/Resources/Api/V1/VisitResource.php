@@ -4,6 +4,8 @@ namespace App\Http\Resources\Api\V1;
 
 use App\Models\Visit;
 use App\Services\Scheduling\ExpectedTimeResolver;
+use App\Services\Sessions\SessionDelayService;
+use App\Services\Sessions\SessionSchedule;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -68,9 +70,34 @@ class VisitResource extends JsonResource
             'attendee_name' => $this->attendee_name,
             'queue_number' => $this->queue_number,
             'expected_time' => app(ExpectedTimeResolver::class)->forVisit($this->resource)?->toIso8601String(),
+            'session_state' => $this->sessionState(),
             'booked_at' => $this->booked_at?->toIso8601String(),
             'checked_in_at' => $this->checked_in_at?->toIso8601String(),
             'cancellation_reason' => $this->cancellation_reason,
         ];
+    }
+
+    /**
+     * The patient resource is also used by the session-authenticated web API,
+     * so both web and mobile receive the same server-derived state.
+     *
+     * @return array{doctor_started: bool, delay_minutes: int, message: string}|null
+     */
+    private function sessionState(): ?array
+    {
+        if (! $this->relationLoaded('sessionVisit') || ! $this->sessionVisit) {
+            return null;
+        }
+
+        $plannedStart = app(SessionSchedule::class)->plannedStartAt(
+            (string) $this->sessionVisit->session_date,
+            (string) $this->sessionVisit->start_time,
+            $this->clinic?->timezone,
+        );
+
+        return app(SessionDelayService::class)->patientState(
+            $this->sessionVisit,
+            $plannedStart,
+        );
     }
 }
