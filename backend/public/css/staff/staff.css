@@ -775,6 +775,13 @@
 
 /* Settings screens use the cooler accent family on their own canvas. */
 .ml-cfg { background: var(--ml-cfg-canvas); }
+.ml-cfg-hint {
+  white-space: normal;
+  line-height: 1.7;
+}
+@media (max-width: 767.98px) {
+  .ml-cfg-hint { font-size: .7rem; }
+}
 .ml-cfg-row {
   display: flex;
   align-items: center;

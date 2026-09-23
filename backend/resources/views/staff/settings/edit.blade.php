@@ -24,7 +24,7 @@
                 </label>
             </div>
             <div class="p-3" id="mlDailyFields">
-                <p class="ml-topbar-count mb-3">
+                <p class="ml-topbar-count ml-cfg-hint mb-3">
                     متى يُفتح حجز مواعيد نفس اليوم للمرضى؟ الوقت ثابت لكل أيام الأسبوع،
                     مهما اختلف وقت بدء دوام كل يوم.
                 </p>

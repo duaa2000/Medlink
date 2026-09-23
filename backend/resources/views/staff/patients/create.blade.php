@@ -79,7 +79,7 @@
                             <span class="ml-ico" aria-hidden="true">schedule</span>
                             <input type="time" id="mlExactTime" aria-label="الوقت الجديد">
                         </div>
-                        <p class="ml-topbar-count mt-3 mb-0">
+                        <p class="ml-topbar-count ml-cfg-hint mt-3 mb-0">
                             يحدّد النظام الموضع النهائي في القائمة؛ قد يُدرج الموعد بين موعدين قائمين
                             دون تغيير أرقامهما.
                         </p>
