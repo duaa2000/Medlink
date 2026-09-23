@@ -1,0 +1,165 @@
+/// حالة الموعد كما يرسلها الخادم (STAFF_API_DOCS §7.3/§8.1).
+///
+/// `called` لم يعد يُنتَج من أي مسار في الخادم، لكنه يبقى مقبولًا كمصدر
+/// للصفوف القديمة السابقة لتغيير النموذج التشغيلي (2026-09-20)، لذا نقرؤه
+/// ولا نُنتجه.
+enum VisitStatus {
+  booked,
+  called,
+  inProgress,
+  completed,
+  noShow,
+  cancelled,
+  deferred;
+
+  static VisitStatus fromJson(String? value) {
+    switch (value) {
+      case 'called':
+        return VisitStatus.called;
+      case 'in_progress':
+        return VisitStatus.inProgress;
+      case 'completed':
+        return VisitStatus.completed;
+      case 'no_show':
+        return VisitStatus.noShow;
+      case 'cancelled':
+        return VisitStatus.cancelled;
+      case 'deferred':
+        return VisitStatus.deferred;
+      default:
+        return VisitStatus.booked;
+    }
+  }
+
+  /// الحالات التي ما زالت العيادة مدينة فيها بمعاينة للمريض (§7.5).
+  bool get isActive =>
+      this == VisitStatus.booked ||
+      this == VisitStatus.called ||
+      this == VisitStatus.inProgress ||
+      this == VisitStatus.deferred;
+
+  /// نص عربي للعرض. `booked` بلا شارة (الحالة الطبيعية).
+  String? get label {
+    switch (this) {
+      case VisitStatus.inProgress:
+        return 'قيد المعاينة';
+      case VisitStatus.deferred:
+        return 'متأخر — بانتظار دوره';
+      case VisitStatus.completed:
+        return 'انتهت المعاينة';
+      case VisitStatus.noShow:
+        return 'لم يحضر';
+      case VisitStatus.cancelled:
+        return 'ملغى';
+      case VisitStatus.called:
+      case VisitStatus.booked:
+        return null;
+    }
+  }
+}
+
+/// موعد واحد في طابور جلسة (STAFF_API_DOCS §7.3).
+class QueueVisit {
+  const QueueVisit({
+    required this.id,
+    required this.internalQueueNumber,
+    required this.status,
+    required this.patientName,
+    required this.patientPhone,
+    required this.bookingChannel,
+    required this.isOverCapacity,
+    this.queueNumber,
+    this.expectedTime,
+    this.attendeeName,
+    this.cancellationReason,
+  });
+
+  factory QueueVisit.fromJson(Map<String, dynamic> json) {
+    final patient = json['patient'] as Map<String, dynamic>?;
+    return QueueVisit(
+      id: json['id'] as int,
+      internalQueueNumber: json['internal_queue_number'] as int? ?? 0,
+      queueNumber: json['queue_number'] as int?,
+      expectedTime: DateTime.tryParse(json['expected_time'] as String? ?? ''),
+      status: VisitStatus.fromJson(json['status'] as String?),
+      patientName: patient?['full_name'] as String? ?? '',
+      patientPhone: patient?['phone'] as String? ?? '',
+      attendeeName: json['attendee_name'] as String?,
+      bookingChannel: json['booking_channel'] as String? ?? 'advance',
+      isOverCapacity: json['is_over_capacity'] as bool? ?? false,
+      cancellationReason: json['cancellation_reason'] as String?,
+    );
+  }
+
+  final int id;
+
+  /// مفتاح الترتيب الداخلي — **للفرز فقط، لا يُعرض أبدًا**: قيمه تسير بخطوة
+  /// 1000 فعرضها يُظهر للمريض رقمًا مثل 2000 (§7.3 قاعدة 3).
+  final int internalQueueNumber;
+
+  /// الرقم الذي يُعرض للمريض، **كما هو تمامًا**: لا فهرس مصفوفة ولا إعادة
+  /// ترقيم لسدّ فجوة. `null` للمريض المُدخَل في فجوة بين موعدين مرقَّمين —
+  /// ويُمنع عرض رقم مؤقت له (§7.3 قواعد 3 و5).
+  final int? queueNumber;
+
+  /// وقت مشتق من الخادم، قد يتأخر ولا يتقدّم أبدًا. لا يُحسب محليًا (§12).
+  final DateTime? expectedTime;
+
+  final VisitStatus status;
+  final String patientName;
+  final String patientPhone;
+
+  /// اسم المرافق حين يحضر غير المريض نفسه — يُعرض بجانب اسم المريض (§7.3).
+  final String? attendeeName;
+
+  final String bookingChannel;
+
+  /// لقطة لحظة الإنشاء لا الحالة الحالية للجلسة — تُعرض كتاريخ لا كتحذير
+  /// راهن (§7.3).
+  final bool isOverCapacity;
+
+  final String? cancellationReason;
+
+  /// ما يُعرض في دائرة الرقم: الرقم الحقيقي أو شرطة للحالة غير المرقَّمة.
+  String get displayNumber => queueNumber?.toString() ?? '—';
+
+  bool get hasQueueNumber => queueNumber != null;
+}
+
+/// طابور جلسة كامل كما يرجع من `GET /sessions/{id}/visits` (§7.3).
+class SessionQueue {
+  const SessionQueue({
+    required this.items,
+    required this.total,
+    this.currentPatient,
+  });
+
+  factory SessionQueue.fromJson(Map<String, dynamic> json) {
+    final items = (json['items'] as List<dynamic>? ?? const [])
+        .map((item) => QueueVisit.fromJson(item as Map<String, dynamic>))
+        .toList();
+    final current = json['current_patient'] as Map<String, dynamic>?;
+    final counts = json['counts'] as Map<String, dynamic>?;
+
+    return SessionQueue(
+      items: items,
+      currentPatient: current == null ? null : QueueVisit.fromJson(current),
+      total: counts?['total'] as int? ?? items.length,
+    );
+  }
+
+  /// مرتَّبة تصاعديًا بـ`internal_queue_number` من الخادم — لا يُعاد فرزها
+  /// محليًا ولا تُجمَّع حسب قناة الحجز (§7.3 قاعدة 1).
+  final List<QueueVisit> items;
+
+  /// الموعد الوحيد الذي حالته `in_progress`، أو `null` إن كانت الغرفة
+  /// شاغرة. إسقاط جاهز من الخادم لا يحتاج مسح [items] (§7.3 قاعدة 8).
+  final QueueVisit? currentPatient;
+
+  final int total;
+
+  /// المنتظرون: كل ما لم ينتهِ بعد، عدا من هو قيد المعاينة الآن.
+  List<QueueVisit> get waiting => items
+      .where((v) => v.status.isActive && v.status != VisitStatus.inProgress)
+      .toList();
+}

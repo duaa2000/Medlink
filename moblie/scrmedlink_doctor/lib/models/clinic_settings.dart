@@ -18,6 +18,8 @@ class ClinicSettings {
     this.examinationFee,
     this.patientNotes,
     this.dailyBookingOpensMinutesBefore,
+    this.dailyBookingOpensAt,
+    this.dailyBookingOpensDaysBefore = 0,
     this.dailyBookingClosesMinutesBefore,
   });
 
@@ -37,6 +39,9 @@ class ClinicSettings {
       dailyBookingEnabled: json['daily_booking_enabled'] as bool? ?? false,
       dailyBookingOpensMinutesBefore:
           json['daily_booking_opens_minutes_before'] as int?,
+      dailyBookingOpensAt: json['daily_booking_opens_at'] as String?,
+      dailyBookingOpensDaysBefore:
+          json['daily_booking_opens_days_before'] as int? ?? 0,
       dailyBookingClosesMinutesBefore:
           json['daily_booking_closes_minutes_before'] as int?,
       allowPatientTimeSelection:
@@ -61,6 +66,17 @@ class ClinicSettings {
   final int advanceBookingWindowDays;
   final bool dailyBookingEnabled;
   final int? dailyBookingOpensMinutesBefore;
+
+  /// وقت مطلق "HH:mm" لفتح نافذة الحجز اليومي، **وهو المرجع حين يُضبَط**
+  /// (STAFF_API_DOCS §5.1، أُضيف 2026-09-16). `null` يعني أن العيادة تعتمد
+  /// [dailyBookingOpensMinutesBefore] بدلًا منه — وهو سلوك كل العيادات قبل
+  /// وجود هذا الحقل.
+  final String? dailyBookingOpensAt;
+
+  /// أي يوم يقع فيه [dailyBookingOpensAt]: `0` صباح يوم الجلسة نفسه، `1`
+  /// مساء اليوم السابق. ليس عدد أيام حرًّا — الخادم يقبل 0 أو 1 فقط.
+  final int dailyBookingOpensDaysBefore;
+
   final int? dailyBookingClosesMinutesBefore;
   final bool allowPatientTimeSelection;
 

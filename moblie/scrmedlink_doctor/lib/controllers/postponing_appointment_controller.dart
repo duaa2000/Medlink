@@ -2,7 +2,6 @@ import 'package:get/get.dart';
 
 import '../core/utils/arabic_date.dart';
 import '../models/patient_appointment.dart';
-import 'home_controller.dart';
 import 'notifications_controller.dart';
 
 /// أي تبويب مفعّل حاليًا في شاشة "تأجيل المواعيد": ليوم آخر (تُعرض معه
@@ -91,27 +90,24 @@ class PostponingAppointmentController extends GetxController {
     return timeError.value == null;
   }
 
-  /// يُستدعى عند "حفظ". يُعيد true عند النجاح (وعندها يكون قد حدَّث تاريخ/
-  /// وقت كل موعد في [appointments] فعليًا عبر [HomeController]، وسجَّل
-  /// إشعارًا)، أو false مع رسائل خطأ تحت الحقول المعنية.
+  /// يُستدعى عند "حفظ".
+  ///
+  /// **لم يُربط بعد** بـ`POST /sessions/{session}/postpone` (§7.7)، فهو
+  /// حاليًا يتحقق محليًا ويسجّل إشعارًا فقط ولا يُحرّك أي موعد على الخادم.
+  /// التأجيل الحقيقي (فردي/جماعي، نفس اليوم أو يوم آخر، بحوار التأكيد
+  /// الإلزامي) هو المرحلة التالية مباشرة.
   bool save() {
     if (!_validate()) return false;
 
-    final home = Get.find<HomeController>();
     final notifications = Get.find<NotificationsController>();
 
     if (mode.value == PostponeMode.day) {
       final date = dateOptions[selectedDateIndex.value!];
 
-      Map<PatientAppointment, String>? newTimes;
-      String timeLabel = '';
-      if (isTimeOptionalSectionEnabled.value && selectedTimeIndexForDay.value != null) {
-        final anchorTime = timeOptions[selectedTimeIndexForDay.value!];
-        newTimes = _shiftedTimesByDelay(anchorTime);
-        timeLabel = ' الساعة $anchorTime';
-      }
-
-      home.postponeToDay(appointments: appointments, newDate: date, newTimes: newTimes);
+      final timeLabel =
+          (isTimeOptionalSectionEnabled.value && selectedTimeIndexForDay.value != null)
+          ? ' الساعة ${timeOptions[selectedTimeIndexForDay.value!]}'
+          : '';
 
       final target = 'يوم ${ArabicDate.dayName(date)} بتاريخ ${ArabicDate.shortDate(date)}$timeLabel';
       notifications.addCustom(
@@ -121,7 +117,6 @@ class PostponingAppointmentController extends GetxController {
       );
     } else {
       final time = timeOptions[selectedTimeIndexOnly.value!];
-      home.postponeToTime(appointments: appointments, newTime: time);
 
       notifications.addCustom(
         isBulk
@@ -131,38 +126,5 @@ class PostponingAppointmentController extends GetxController {
     }
 
     return true;
-  }
-
-  /// يحسب مدة التأخير بين [anchorTime] والوقت الأصلي لأبكر موعد ضمن
-  /// [appointments]، ثم يُطبِّق نفس مقدار الإزاحة على وقت كل موعد فيها —
-  /// فيحافظ على ترتيبها الأصلي وتباعدها النسبي بدل تسويتها كلها على وقت
-  /// واحد. لموعد واحد فقط (تأجيل فردي)، هذا يُكافئ عمليًا تعيين وقته
-  /// الجديد = anchorTime مباشرة.
-  Map<PatientAppointment, String> _shiftedTimesByDelay(String anchorTime) {
-    if (appointments.isEmpty) return {};
-
-    final earliestOriginalMinutes = appointments
-        .map((a) => _parseMinutes(a.time))
-        .reduce((a, b) => a < b ? a : b);
-    final delayMinutes = _parseMinutes(anchorTime) - earliestOriginalMinutes;
-
-    return {
-      for (final appointment in appointments)
-        appointment: _formatMinutes(_parseMinutes(appointment.time) + delayMinutes),
-    };
-  }
-
-  static int _parseMinutes(String hhmm) {
-    if (hhmm.isEmpty) return 0;
-    final parts = hhmm.split(':');
-    return int.parse(parts[0]) * 60 + int.parse(parts[1]);
-  }
-
-  static String _formatMinutes(int minutes) {
-    const minutesPerDay = 24 * 60;
-    final wrapped = ((minutes % minutesPerDay) + minutesPerDay) % minutesPerDay;
-    final hour = wrapped ~/ 60;
-    final minute = wrapped % 60;
-    return '${hour.toString().padLeft(2, '0')}:${minute.toString().padLeft(2, '0')}';
   }
 }

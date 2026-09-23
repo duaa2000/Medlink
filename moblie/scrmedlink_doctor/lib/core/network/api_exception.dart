@@ -9,6 +9,7 @@ class ApiException implements Exception {
     this.code,
     this.fieldErrors,
     this.capacityDetails,
+    this.details,
   });
 
   final String message;
@@ -17,6 +18,12 @@ class ApiException implements Exception {
   final String? code;
 
   final Map<String, String>? fieldErrors;
+
+  /// `errors.details` كما وصل تمامًا. [fieldErrors] يُسطِّحه لرسالة نصية لكل
+  /// حقل، وهو ما يكفي لفشل التحقق (422) لكنه يُسقط القيم المركَّبة — مثل
+  /// `CURRENT_PATIENT_EXISTS` التي تحمل كائنَي مريض كاملين (§8.1a). تُقرأ
+  /// هذه عند الحاجة لتلك البنية.
+  final Map<String, dynamic>? details;
 
   /// `errors.capacity` — يصل حصرًا مع الكود `OVER_CAPACITY_CONFIRMATION_REQUIRED`
   /// (STAFF_API_DOCS.md §7.9): `{max_patients, current:{...}, resulting:{...}}`.

@@ -2,9 +2,10 @@ import '../core/constants/api_constants.dart';
 import '../core/network/staff_api_client.dart';
 import '../models/schedule_template.dart';
 
-/// الجدول الأسبوعي (`GET /api/v1/staff/schedule-templates`، STAFF_API_DOCS
-/// §6.1). قراءة فقط في هذه المرحلة — الإنشاء/التعديل/الحذف (§6.2) يبقى
-/// محليًا في شاشة setting2 حتى تُربط في مرحلة منفصلة لاحقة.
+/// الجدول الأسبوعي (`/api/v1/staff/schedule-templates`، STAFF_API_DOCS §6).
+///
+/// لا يحمل أي طلب هنا `clinic_id` — فهو `prohibited` (§6.2)، والخادم يشتق
+/// العيادة من التوكن وحده.
 class ScheduleTemplateService {
   ScheduleTemplateService({StaffApiClient? client})
     : _client = client ?? StaffApiClient();
@@ -17,5 +18,70 @@ class ScheduleTemplateService {
     return items
         .map((item) => ScheduleTemplate.fromJson(item as Map<String, dynamic>))
         .toList();
+  }
+
+  /// `max_patients` يُرسَل دائمًا: حذف المفتاح يُطبّق الافتراضي 60، وإرسال
+  /// `null` صراحةً خطأ تحقق — فالسعة إلزامية بلا حالة "غير محدودة" (§6.2).
+  Future<ScheduleTemplate> create({
+    required String dayOfWeek,
+    required String startTime,
+    required String endTime,
+    required int maxPatients,
+    int? advanceBookingQuota,
+  }) async {
+    final data = await _client.post(
+      ApiConstants.scheduleTemplatesEndpoint,
+      body: _body(
+        dayOfWeek: dayOfWeek,
+        startTime: startTime,
+        endTime: endTime,
+        maxPatients: maxPatients,
+        advanceBookingQuota: advanceBookingQuota,
+      ),
+    );
+    return ScheduleTemplate.fromJson(data);
+  }
+
+  Future<ScheduleTemplate> update(
+    int templateId, {
+    required String dayOfWeek,
+    required String startTime,
+    required String endTime,
+    required int maxPatients,
+    int? advanceBookingQuota,
+  }) async {
+    final data = await _client.patch(
+      ApiConstants.scheduleTemplateEndpoint(templateId),
+      body: _body(
+        dayOfWeek: dayOfWeek,
+        startTime: startTime,
+        endTime: endTime,
+        maxPatients: maxPatients,
+        advanceBookingQuota: advanceBookingQuota,
+      ),
+    );
+    return ScheduleTemplate.fromJson(data);
+  }
+
+  /// حذف ناعم — الجلسات المولَّدة سابقًا من هذا القالب تحتفظ بسعتها
+  /// الملتقَطة، فلا يتأثر يوم محجوز أو قيد التشغيل (§6.2).
+  Future<void> delete(int templateId) async {
+    await _client.delete(ApiConstants.scheduleTemplateEndpoint(templateId));
+  }
+
+  Map<String, dynamic> _body({
+    required String dayOfWeek,
+    required String startTime,
+    required String endTime,
+    required int maxPatients,
+    int? advanceBookingQuota,
+  }) {
+    return <String, dynamic>{
+      'day_of_week': dayOfWeek,
+      'start_time': startTime,
+      'end_time': endTime,
+      'max_patients': maxPatients,
+      'advance_booking_quota': advanceBookingQuota,
+    };
   }
 }

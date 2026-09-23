@@ -52,16 +52,43 @@ class ApiConstants {
   static String clinicSettingsEndpoint(int clinicId) =>
       '$_normalizedBaseUrl/api/v1/staff/clinics/$clinicId/settings';
 
-  /// الجدول الأسبوعي للعيادة (STAFF_API_DOCS §6.1). قراءة فقط في هذه
-  /// المرحلة — الإنشاء/التعديل/الحذف من setting2 يبقى محليًا حتى الآن.
+  /// الجدول الأسبوعي للعيادة (STAFF_API_DOCS §6.1) — القائمة والإنشاء.
   static String get scheduleTemplatesEndpoint =>
       '$_normalizedBaseUrl/api/v1/staff/schedule-templates';
+
+  /// قالب يوم واحد بعينه، للتعديل أو الحذف (STAFF_API_DOCS §6.2).
+  static String scheduleTemplateEndpoint(int templateId) =>
+      '$_normalizedBaseUrl/api/v1/staff/schedule-templates/$templateId';
 
   /// `date` بصيغة `YYYY-MM-DD` (STAFF_API_DOCS §7.1).
   static String sessionByDateEndpoint(String date) =>
       '$_normalizedBaseUrl/api/v1/staff/sessions/by-date/$date';
 
-  /// إنشاء موعد داخل جلسة محددة (STAFF_API_DOCS §7.9).
+  /// طابور الجلسة: قائمة المواعيد (§7.3) وإنشاء موعد جديد (§7.9) — نفس
+  /// المسار بفعلين مختلفين.
   static String sessionVisitsEndpoint(int sessionId) =>
       '$_normalizedBaseUrl/api/v1/staff/sessions/$sessionId/visits';
+
+  /// بدء استقبال المواعيد فعليًا (STAFF_API_DOCS §7.8).
+  static String sessionStartEndpoint(int sessionId) =>
+      '$_normalizedBaseUrl/api/v1/staff/sessions/$sessionId/start';
+
+  /// إيقاف مؤقت واستئناف (STAFF_API_DOCS §7.4).
+  static String sessionPauseEndpoint(int sessionId) =>
+      '$_normalizedBaseUrl/api/v1/staff/sessions/$sessionId/pause';
+
+  static String sessionResumeEndpoint(int sessionId) =>
+      '$_normalizedBaseUrl/api/v1/staff/sessions/$sessionId/resume';
+
+  /// تحديث حالة موعد — `completed`/`no_show`/`deferred` فقط (§8.1).
+  static String visitStatusEndpoint(int visitId) =>
+      '$_normalizedBaseUrl/api/v1/staff/visits/$visitId/status';
+
+  /// "معاينة الآن": جعل هذا الموعد المريض الحالي للجلسة (§8.1a).
+  static String visitExamineNowEndpoint(int visitId) =>
+      '$_normalizedBaseUrl/api/v1/staff/visits/$visitId/examine-now';
+
+  /// إلغاء موعد — يتطلب سببًا نصيًا (§8.2).
+  static String visitCancelEndpoint(int visitId) =>
+      '$_normalizedBaseUrl/api/v1/staff/visits/$visitId/cancel';
 }

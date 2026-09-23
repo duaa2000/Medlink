@@ -50,6 +50,8 @@ class ClinicSession {
     required this.canStart,
     required this.delayMinutes,
     required this.capacity,
+    this.plannedStartAt,
+    this.actualStartedAt,
   });
 
   factory ClinicSession.fromJson(Map<String, dynamic> json) {
@@ -62,6 +64,12 @@ class ClinicSession {
       isStarted: json['is_started'] as bool? ?? false,
       canStart: json['can_start'] as bool? ?? false,
       delayMinutes: json['delay_minutes'] as int? ?? 0,
+      plannedStartAt: DateTime.tryParse(
+        json['planned_start_at'] as String? ?? '',
+      ),
+      actualStartedAt: DateTime.tryParse(
+        json['actual_started_at'] as String? ?? '',
+      ),
       capacity: SessionCapacity.fromJson(
         json['capacity'] as Map<String, dynamic>,
       ),
@@ -87,4 +95,17 @@ class ClinicSession {
   final int delayMinutes;
 
   final SessionCapacity capacity;
+
+  /// البدء **المخطط** — خطة لا حدث. يُعرض تحت الزر المعطَّل ليعرف الطاقم
+  /// متى يصبح البدء ممكنًا (§7.8).
+  final DateTime? plannedStartAt;
+
+  /// لحظة تأكيد الطاقم أن الطبيب بدأ فعلًا. `null` تعني أن المعاينات لم
+  /// تبدأ مهما قالت الساعة (§7.8).
+  final DateTime? actualStartedAt;
+
+  /// الجلسة متوقفة مؤقتًا — لا تُقبل فيها حجوزات جديدة حتى الاستئناف (§7.4).
+  bool get isPaused => status == 'paused';
+
+  bool get isOpen => status == 'open';
 }

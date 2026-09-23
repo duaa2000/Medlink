@@ -17,6 +17,8 @@ class WeeklyScheduleController extends GetxController {
 
   final RxBool isLoading = false.obs;
   final RxnString loadError = RxnString();
+  final RxBool isSaving = false.obs;
+  final RxnString saveError = RxnString();
 
   /// كل الأيام معطّلة افتراضيًا عند الوصول لهذه الشاشة أول مرة (الحالة
   /// الابتدائية للجدول الأسبوعي — لا يوجد يوم مفعّل قبل أن يختار المستخدم).
@@ -53,10 +55,19 @@ class WeeklyScheduleController extends GetxController {
     'sunday': DateTime.sunday,
   };
 
+  static final Map<int, String> _nameByWeekday = {
+    for (final entry in _weekdayByName.entries) entry.value: entry.key,
+  };
+
   static TimeOfDay _parseTime(String hhmm) {
     final parts = hhmm.split(':');
     return TimeOfDay(hour: int.parse(parts[0]), minute: int.parse(parts[1]));
   }
+
+  /// `H:i` كما يشترط الخادم (§6.2) — لا صيغة 12 ساعة ولا ثوانٍ.
+  static String _formatTime(TimeOfDay time) =>
+      '${time.hour.toString().padLeft(2, '0')}:'
+      '${time.minute.toString().padLeft(2, '0')}';
 
   /// يجلب الجدول الأسبوعي الحقيقي من الخادم (STAFF_API_DOCS §6.1) ويُحدِّث
   /// [days] بناءً عليه: كل يوم له Template مطابق يُصبح مفعّلاً بفترته
@@ -81,9 +92,11 @@ class WeeklyScheduleController extends GetxController {
         final template = templatesByWeekday[day.weekday];
         if (template == null) {
           day.isEnabled = false;
+          day.templateId = null;
           continue;
         }
         day.isEnabled = true;
+        day.templateId = template.id;
         day.range = TimeRange(
           from: _parseTime(template.startTime),
           to: _parseTime(template.endTime),
@@ -174,6 +187,70 @@ class WeeklyScheduleController extends GetxController {
     }
     days.refresh();
     return isValid;
+  }
+
+  /// يُستدعى عند "حفظ البيانات": يُحوّل حالة الشاشة إلى عمليات §6.2 الثلاث
+  /// بحسب الفرق بين اليوم على الشاشة وقالبه على الخادم —
+  /// مفعّل بلا قالب → إنشاء، مفعّل بقالب → تعديل، معطَّل بقالب → حذف.
+  /// يُعيد true فقط عند نجاح التحقق المحلي **و** كل نداءات الخادم.
+  ///
+  /// الأيام تُعالَج بالتسلسل لا بالتوازي: تعارض الفترات يُرفَض بـ422 لكل
+  /// يوم على حدة (§6.2)، فالتسلسل يُبقي رسالة الخطأ منسوبة ليومها بوضوح.
+  Future<bool> save() async {
+    if (!validate()) return false;
+
+    isSaving.value = true;
+    saveError.value = null;
+
+    try {
+      for (final day in days) {
+        final dayOfWeek = _nameByWeekday[day.weekday];
+        if (dayOfWeek == null) continue;
+
+        if (!day.isEnabled) {
+          final existingId = day.templateId;
+          if (existingId != null) {
+            await _templates.delete(existingId);
+            day.templateId = null;
+          }
+          continue;
+        }
+
+        final maxPatients = int.parse(day.totalPatientsController.text.trim());
+        final advanceQuota = int.parse(
+          day.advancePatientsController.text.trim(),
+        );
+        final startTime = _formatTime(day.range.from);
+        final endTime = _formatTime(day.range.to);
+        final existingId = day.templateId;
+
+        final saved = existingId == null
+            ? await _templates.create(
+                dayOfWeek: dayOfWeek,
+                startTime: startTime,
+                endTime: endTime,
+                maxPatients: maxPatients,
+                advanceBookingQuota: advanceQuota,
+              )
+            : await _templates.update(
+                existingId,
+                dayOfWeek: dayOfWeek,
+                startTime: startTime,
+                endTime: endTime,
+                maxPatients: maxPatients,
+                advanceBookingQuota: advanceQuota,
+              );
+        day.templateId = saved.id;
+      }
+      days.refresh();
+      return true;
+    } on ApiException catch (e) {
+      saveError.value = e.message;
+      days.refresh();
+      return false;
+    } finally {
+      isSaving.value = false;
+    }
   }
 
   @override

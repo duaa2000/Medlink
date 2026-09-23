@@ -76,6 +76,13 @@ class StaffApiClient {
     return _unwrap(response);
   }
 
+  Future<Map<String, dynamic>> delete(String url) async {
+    final response = await _send(
+      () async => http.delete(Uri.parse(url), headers: await _headers()),
+    );
+    return _unwrap(response);
+  }
+
   Future<http.Response> _send(Future<http.Response> Function() request) async {
     try {
       // بلا مهلة (timeout) — نفس الاتفاق المعتمَد في auth_service.dart:
@@ -123,6 +130,7 @@ class StaffApiClient {
       code: errors?['code'] as String?,
       fieldErrors: fieldErrors.isEmpty ? null : fieldErrors,
       capacityDetails: errors?['capacity'] as Map<String, dynamic>?,
+      details: rawDetails,
     );
   }
 }

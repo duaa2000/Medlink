@@ -9,13 +9,18 @@ import '../services/clinic_settings_service.dart';
 /// يدير حالة شاشة "الإعدادات العامة" (الخطوة 1 من 2)، ومربوطة بـ
 /// `GET|PATCH /api/v1/staff/clinics/{clinic}/settings` (STAFF_API_DOCS §5).
 ///
-/// **حقول هذه الشاشة غير المربوطة بعد بهذا الـendpoint، وسبب ذلك:**
-/// - "من الساعة"/"إلى الساعة" (فترة قبول المواعيد): الحقلان المقابلان على
-///   الخادم (`daily_booking_opens/closes_minutes_before`) عددا **دقائق قبل
-///   بدء الجلسة**، لا وقتًا مطلقًا كـ"9:00 صباحًا" — ولا جلسة واحدة ثابتة
-///   يُقاس منها هذا الفارق أصلًا (تختلف الجلسة حسب اليوم). تحويل وقت مطلق
-///   لدقائق-قبل-الجلسة قرار تصميم يحتاج توضيحًا صريحًا قبل تنفيذه، فبقي
-///   هذان الحقلان محليّين حتى يُحسم.
+/// **"من الساعة" مربوط الآن** بـ`daily_booking_opens_at` — وهو وقت مطلق
+/// "HH:mm" أضافه الخادم في 2026-09-16 ليعبّر عمّا عجز عنه
+/// `daily_booking_opens_minutes_before` (إزاحة نسبية لبدء كل جلسة، فتقع عند
+/// ساعة مختلفة كل يوم). حين يُضبَط فهو **المرجع**، ويرافقه
+/// `daily_booking_opens_days_before` (0 صباح اليوم نفسه، 1 مساء اليوم السابق).
+///
+/// **حقول ما زالت محلية، وسببها:**
+/// - "إلى الساعة": لا مقابل حقيقي له. الإغلاق يقرره الخادم تلقائيًا كأبكر
+///   ثلاثة أحداث (منتصف الجلسة، إيقاف الموظف للاستقبال، اكتمال السعة
+///   اليومية — STAFF_API_DOCS §7.2)، و`daily_booking_closes_minutes_before`
+///   "لم يعد يحكم الإغلاق" ومصيره (إعادة توظيف أو إلغاء) قرار مفتوح في §5.1.
+///   ربطه به سيوهم الموظفة بتحكّم لا وجود له، لذا بقي محليًا حتى يُحسم.
 /// - "عدد المرضى" (لم يعد لهما حقل في هذه الشاشة) ينتميان أصلًا إلى
 ///   `schedule-templates` (لكل يوم أسبوع سعته الخاصة)، لا إلى إعدادات
 ///   العيادة العامة هنا.
@@ -42,9 +47,17 @@ class GeneralSettingsController extends GetxController {
 
   final RxBool isDailySettingsEnabled = false.obs;
 
-  /// محليان بالكامل حاليًا — راجع تعليق الصنف أعلاه لسبب عدم ربطهما.
+  /// "من الساعة" — يُحفَظ في `daily_booking_opens_at`.
   final Rx<TimeOfDay> fromTime = const TimeOfDay(hour: 9, minute: 0).obs;
+
+  /// "إلى الساعة" — محلي فقط، راجع تعليق الصنف أعلاه.
   final Rx<TimeOfDay> toTime = const TimeOfDay(hour: 13, minute: 0).obs;
+
+  /// `daily_booking_opens_days_before`: 0 صباح يوم الجلسة، 1 مساء اليوم
+  /// السابق. الخادم لا يقبل غيرهما.
+  final RxInt opensDaysBefore = 0.obs;
+
+  void setOpensDaysBefore(int value) => opensDaysBefore.value = value;
 
   void toggleDailySettings(bool value) => isDailySettingsEnabled.value = value;
 
@@ -131,7 +144,27 @@ class GeneralSettingsController extends GetxController {
       settings.standardAppointmentDurationMinutes,
     );
     isDailySettingsEnabled.value = settings.dailyBookingEnabled;
+
+    // وقت مطلق فقط؛ العيادة التي ما زالت تعتمد الإزاحة النسبية تصل بـnull
+    // فنُبقي القيمة المعروضة كما هي بدل اختلاق ساعة لا تعبّر عن إعداداتها.
+    final opensAt = _parseHhMm(settings.dailyBookingOpensAt);
+    if (opensAt != null) fromTime.value = opensAt;
+    opensDaysBefore.value = settings.dailyBookingOpensDaysBefore;
   }
+
+  static TimeOfDay? _parseHhMm(String? value) {
+    if (value == null || value.isEmpty) return null;
+    final parts = value.split(':');
+    if (parts.length < 2) return null;
+    final hour = int.tryParse(parts[0]);
+    final minute = int.tryParse(parts[1]);
+    if (hour == null || minute == null) return null;
+    return TimeOfDay(hour: hour, minute: minute);
+  }
+
+  static String _formatHhMm(TimeOfDay time) =>
+      '${time.hour.toString().padLeft(2, '0')}:'
+      '${time.minute.toString().padLeft(2, '0')}';
 
   // ===========================================================================
   // الحفظ — كل الحقول هنا مطلوبة عدا instructionsController
@@ -174,6 +207,8 @@ class GeneralSettingsController extends GetxController {
         examinationFee: int.parse(examinationCostController.text.trim()),
         standardAppointmentDurationMinutes: appointmentDuration.value,
         dailyBookingEnabled: isDailySettingsEnabled.value,
+        dailyBookingOpensAt: _formatHhMm(fromTime.value),
+        dailyBookingOpensDaysBefore: opensDaysBefore.value,
       );
       return true;
     } on ApiException catch (e) {

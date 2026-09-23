@@ -1,83 +1,107 @@
 import 'package:get/get.dart';
 
-import '../models/patient_appointment.dart';
-import 'home_controller.dart';
+import '../core/network/api_exception.dart';
+import '../models/queue_visit.dart';
+import '../services/session_service.dart';
 import 'weekly_schedule_controller.dart';
 
-/// يدير حالة شاشة "جدول المواعيد": اليوم المعروض حاليًا، والتنقّل
-/// بينه وبين الأيام التالية/السابقة، والبحث باسم المريض. يقرأ قائمة
-/// المواعيد من [HomeController] نفسه (نفس مصدر بيانات الرئيسية، مُفلترة
-/// حسب اليوم المعروض) بدل الاحتفاظ بنسخة منفصلة.
+/// شاشة "جدول المواعيد": تعرض طابور أي يوم يختاره الطاقم، مقروءًا من
+/// الخادم مباشرة (`GET /sessions/by-date/{date}` ثم `/visits`، §7.1/§7.3).
+///
+/// لا تحتفظ بنسخة محلية من المواعيد: كل تغيير يوم هو نداء جديد، فالطابور
+/// المعروض هو حالة الخادم الحقيقية لذلك اليوم لا لقطة قديمة.
 class TableAppointmentsController extends GetxController {
+  TableAppointmentsController({SessionService? sessionService})
+    : _sessions = sessionService ?? SessionService();
+
+  final SessionService _sessions;
+
   final Rx<DateTime> viewedDate = _dateOnly(DateTime.now()).obs;
   final RxString searchQuery = ''.obs;
 
-  static DateTime _dateOnly(DateTime date) => DateTime(date.year, date.month, date.day);
+  final RxList<QueueVisit> visits = <QueueVisit>[].obs;
+  final RxBool isLoading = false.obs;
+  final RxnString loadError = RxnString();
 
-  HomeController get _home => Get.find<HomeController>();
+  static DateTime _dateOnly(DateTime date) =>
+      DateTime(date.year, date.month, date.day);
+
   WeeklyScheduleController get _schedule => Get.find<WeeklyScheduleController>();
 
   bool get isViewingToday => viewedDate.value == _dateOnly(DateTime.now());
 
-  /// سهم "اليوم التالي" يظهر دائمًا. سهم "اليوم السابق" يظهر دائمًا أثناء
-  /// التنقّل للأمام (للعودة نحو اليوم الحالي)، وأيضًا من اليوم الحالي نفسه
-  /// إن وُجدت مواعيد سابقة له فعلاً (معاينات سابقة منجزة أو غير منجزة) —
-  /// حتى يمكن مراجعتها، لا حجب أي تاريخ فيه بيانات فعلية.
-  bool get canGoToPreviousDay {
-    if (!isViewingToday) return true;
-    final dayBefore = viewedDate.value.subtract(const Duration(days: 1));
-    return _home.queue.any((a) => !_dateOnly(a.date).isAfter(dayBefore));
-  }
+  /// التنقّل للخلف متاح دومًا: مراجعة يوم ماضٍ قراءة مشروعة، والخادم يرفض
+  /// توليد جلسة لتاريخ ماضٍ لم يعمل أصلًا فيظهر كيوم بلا دوام.
+  bool get canGoToPreviousDay => true;
 
-  List<PatientAppointment> get appointmentsForViewedDate {
-    final matching = _home.queue.where((a) => _dateOnly(a.date) == viewedDate.value);
+  List<QueueVisit> get appointmentsForViewedDate {
     final query = searchQuery.value.trim();
-    if (query.isEmpty) return matching.toList();
-    return matching.where((a) => a.name.contains(query)).toList();
+    if (query.isEmpty) return visits.toList();
+    return visits.where((v) => v.patientName.contains(query)).toList();
   }
 
   int get bookedCount => appointmentsForViewedDate.length;
 
+  @override
+  void onInit() {
+    super.onInit();
+    load();
+  }
+
+  Future<void> load() async {
+    isLoading.value = true;
+    loadError.value = null;
+
+    try {
+      final session = await _sessions.forDate(viewedDate.value);
+      final queue = await _sessions.visits(session.id);
+      visits.assignAll(queue.items);
+    } on ApiException catch (e) {
+      // يوم بلا دوام ليس فشلًا تقنيًا — يُعرض كرسالة لا كخطأ اتصال.
+      visits.clear();
+      loadError.value = e.message;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
   void goToNextDay() {
     viewedDate.value = viewedDate.value.add(const Duration(days: 1));
+    load();
   }
 
   void goToPreviousDay() {
-    if (!canGoToPreviousDay) return;
     viewedDate.value = viewedDate.value.subtract(const Duration(days: 1));
+    load();
   }
 
   void goToToday() {
     viewedDate.value = _dateOnly(DateTime.now());
+    load();
   }
 
   void goToDate(DateTime date) {
     viewedDate.value = _dateOnly(date);
+    load();
   }
 
   void setSearchQuery(String value) {
     searchQuery.value = value;
   }
 
-  /// لقائمة "اختر تاريخ": اتحاد (أ) الأيام القادمة المفعّلة بالجدول
-  /// الأسبوعي (للحجز المستقبلي، حتى بلا مواعيد فيها بعد) و(ب) كل يوم فيه
-  /// موعد فعليًا — ماضيًا أو مستقبلًا، مفعّلاً بالجدول الأسبوعي أو لا —
-  /// حتى لا يُحجب أي يوم فيه حجوزات فعلية عن هذه القائمة.
+  /// أيام العمل القادمة حسب الجدول الأسبوعي الحقيقي للعيادة — اليوم غير
+  /// المفعّل لا جلسة له أصلًا فلا معنى لعرضه للاختيار.
   List<DateTime> get selectableDates {
-    final result = <DateTime>{};
-
+    final result = <DateTime>[];
     var cursor = _dateOnly(DateTime.now());
-    var scanned = 0;
-    while (scanned < 60) {
+
+    for (var scanned = 0; scanned < 60; scanned++) {
       if (_schedule.isDayEnabled(cursor)) result.add(cursor);
       cursor = cursor.add(const Duration(days: 1));
-      scanned++;
     }
 
-    for (final appointment in _home.queue) {
-      result.add(_dateOnly(appointment.date));
-    }
-
-    return result.toList()..sort();
+    if (!result.contains(viewedDate.value)) result.add(viewedDate.value);
+    result.sort();
+    return result;
   }
 }

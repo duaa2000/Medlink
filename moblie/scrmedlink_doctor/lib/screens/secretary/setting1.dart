@@ -281,7 +281,85 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
                 ],
               ),
             ),
+            const SizedBox(height: 16),
+            _buildOpensDaySelector(),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// `daily_booking_opens_days_before` — الخادم يقبل 0 أو 1 حصرًا، فالخياران
+  /// هنا ليسا تبسيطًا للواجهة بل كامل ما يقبله العقد (STAFF_API_DOCS §5.1).
+  Widget _buildOpensDaySelector() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Align(
+          alignment: Alignment.centerRight,
+          child: Text(
+            'يبدأ قبول المواعيد في',
+            textAlign: TextAlign.right,
+            style: TextStyle(
+              fontFamily: 'Tajawal',
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: secondaryText,
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Obx(
+          () => Row(
+            children: [
+              Expanded(
+                child: _buildDayChoice(
+                  label: 'صباح اليوم نفسه',
+                  selected: controller.opensDaysBefore.value == 0,
+                  onTap: () => controller.setOpensDaysBefore(0),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _buildDayChoice(
+                  label: 'مساء اليوم السابق',
+                  selected: controller.opensDaysBefore.value == 1,
+                  onTap: () => controller.setOpensDaysBefore(1),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDayChoice({
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        height: 46,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: selected ? primary : fieldBackground,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: selected ? primary : fieldBackground),
+        ),
+        child: Text(
+          label,
+          textDirection: TextDirection.rtl,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontFamily: 'Tajawal',
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: selected ? Colors.white : primary,
+          ),
         ),
       ),
     );

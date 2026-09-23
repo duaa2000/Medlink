@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
-import '../../controllers/home_controller.dart';
 import '../../controllers/table_appointments_controller.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/utils/arabic_date.dart';
 import '../../models/patient_appointment.dart';
+import '../../models/queue_visit.dart';
+import '../../services/session_service.dart';
 import '../../widgets/appointment_list_item.dart';
 import 'postponing_appointments.dart';
 import 'setting1.dart';
@@ -36,43 +37,89 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
     );
   }
 
-  void _openPostponeScreen(PatientAppointment patient) {
+  /// شاشة التأجيل ما زالت محلية — تُمرَّر لها نسخة عرض بالشكل القديم حتى
+  /// تُربط بـ`POST /sessions/{id}/postpone` في المرحلة التالية.
+  void _openPostponeScreen(QueueVisit visit) {
+    final expected = visit.expectedTime;
+    final appointment = PatientAppointment(
+      name: visit.patientName,
+      phone: visit.patientPhone,
+      date: controller.viewedDate.value,
+      time: expected == null
+          ? ''
+          : '${expected.hour.toString().padLeft(2, '0')}:'
+                '${expected.minute.toString().padLeft(2, '0')}',
+    );
+
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => PostponingAppointmentsScreen(appointments: [patient]),
+        builder: (context) =>
+            PostponingAppointmentsScreen(appointments: [appointment]),
       ),
     );
   }
 
-  Future<void> _confirmCancel(PatientAppointment patient) async {
-    final confirmed = await showDialog<bool>(
+  /// الإلغاء يتطلب سببًا نصيًا مطلوبًا على الخادم (§8.2).
+  Future<void> _confirmCancel(QueueVisit visit) async {
+    final reasonController = TextEditingController();
+    final reason = await showDialog<String>(
       context: context,
       builder: (dialogContext) {
         return Directionality(
           textDirection: TextDirection.rtl,
-          child: AlertDialog(
-            title: const Text('إلغاء الموعد', textDirection: TextDirection.rtl),
-            content: Text(
-              'هل أنت متأكد من إلغاء موعد ${patient.name} نهائيًا؟',
-              textDirection: TextDirection.rtl,
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext, false),
-                child: const Text('تراجع'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext, true),
-                child: const Text('إلغاء الموعد', style: TextStyle(color: Color(0xFFD32F2F))),
-              ),
-            ],
+          child: StatefulBuilder(
+            builder: (context, setDialogState) {
+              final canSubmit = reasonController.text.trim().isNotEmpty;
+              return AlertDialog(
+                title: const Text('إلغاء الموعد'),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text('إلغاء موعد ${visit.patientName} نهائيًا.'),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: reasonController,
+                      textDirection: TextDirection.rtl,
+                      maxLength: 255,
+                      onChanged: (_) => setDialogState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'سبب الإلغاء (مطلوب)',
+                      ),
+                    ),
+                  ],
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext),
+                    child: const Text('تراجع'),
+                  ),
+                  TextButton(
+                    onPressed: canSubmit
+                        ? () => Navigator.pop(
+                            dialogContext,
+                            reasonController.text.trim(),
+                          )
+                        : null,
+                    child: const Text(
+                      'إلغاء الموعد',
+                      style: TextStyle(color: Color(0xFFD32F2F)),
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         );
       },
     );
 
-    if (confirmed == true) Get.find<HomeController>().cancelAppointment(patient);
+    reasonController.dispose();
+    if (reason == null) return;
+
+    await SessionService().cancelVisit(visit.id, reason);
+    await controller.load();
   }
 
   Future<void> _openDatePicker() async {
@@ -432,19 +479,17 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
       }
 
       return Column(
-        children: List.generate(items.length, (index) {
-          final patient = items[index];
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 11),
-            child: AppointmentListItem(
-              patient: patient,
-              displayNumber: index + 1,
-              onPreview: () => Get.find<HomeController>().moveToCurrent(patient),
-              onPostpone: () => _openPostponeScreen(patient),
-              onCancel: () => _confirmCancel(patient),
+        children: [
+          for (final visit in items)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 11),
+              child: AppointmentListItem(
+                visit: visit,
+                onPostpone: () => _openPostponeScreen(visit),
+                onCancel: () => _confirmCancel(visit),
+              ),
             ),
-          );
-        }),
+        ],
       );
     });
   }

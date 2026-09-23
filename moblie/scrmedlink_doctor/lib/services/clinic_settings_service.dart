@@ -54,6 +54,8 @@ class ClinicSettingsService {
     num? examinationFee,
     int? standardAppointmentDurationMinutes,
     bool? dailyBookingEnabled,
+    String? dailyBookingOpensAt,
+    int? dailyBookingOpensDaysBefore,
   }) async {
     final body = <String, dynamic>{
       if (patientNotes != null) 'patient_notes': patientNotes,
@@ -63,6 +65,10 @@ class ClinicSettingsService {
             standardAppointmentDurationMinutes,
       if (dailyBookingEnabled != null)
         'daily_booking_enabled': dailyBookingEnabled,
+      if (dailyBookingOpensAt != null)
+        'daily_booking_opens_at': dailyBookingOpensAt,
+      if (dailyBookingOpensDaysBefore != null)
+        'daily_booking_opens_days_before': dailyBookingOpensDaysBefore,
     };
 
     final response = await _send(
