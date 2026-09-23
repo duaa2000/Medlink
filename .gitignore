@@ -26,3 +26,8 @@ backend/.DS_Store
 # ملفات إنتاج حقيقية — لا تُرفع أبداً (القوالب .example فقط تُتابَع بـ git)
 deploy/env.production
 deploy/.env
+
+
+output
+tools
+.codex_video_deps
