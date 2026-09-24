@@ -75,6 +75,27 @@ window.MedLinkStaffUi = (function () {
     return el('span', 'ml-qnum' + (muted ? ' ml-qnum-muted' : ''), String(visit.queue_number));
   }
 
+  const TERMINAL_STATUSES = ['completed', 'cancelled', 'no_show'];
+
+  /**
+   * The queue row's time-column text.
+   *
+   * `expected_time` is correctly null for a terminal visit (completed,
+   * cancelled, no_show — Scheduling Spec §12's NO_TIME_EXPECTED) since there
+   * is nothing left to expect of it. Rather than a bare dash, this shows the
+   * actual time the appointment occupied: `ended_at` for a completed visit,
+   * or — since cancelling and no-show have no dedicated domain timestamp —
+   * `updated_at` as a labelled, display-only fallback (see StaffVisitResource).
+   * A non-terminal visit still shows `expected_time` as before.
+   */
+  function timeCellText(visit) {
+    if (!TERMINAL_STATUSES.includes(visit.status)) {
+      return Api.formatTime(visit.expected_time) || '—';
+    }
+    const actual = visit.status === 'completed' ? visit.ended_at : visit.updated_at;
+    return Api.formatTime(actual) || '—';
+  }
+
   /**
    * One appointment row.
    *
@@ -105,9 +126,7 @@ window.MedLinkStaffUi = (function () {
 
     row.appendChild(el('span', 'ml-cell-phone', (visit.patient && visit.patient.phone) || ''));
 
-    // expected_time is derived and may move later, never earlier (§7.3). It is
-    // null for an appointment that has nothing expected of it any more.
-    row.appendChild(el('span', 'ml-cell-time', Api.formatTime(visit.expected_time) || '—'));
+    row.appendChild(el('span', 'ml-cell-time', timeCellText(visit)));
 
     row.appendChild(statusChip(visit.status));
 

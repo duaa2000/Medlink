@@ -56,6 +56,13 @@ class StaffVisitResource extends JsonResource
             'started_at' => $this->started_at?->toIso8601String(),
             'ended_at' => $this->ended_at?->toIso8601String(),
             'cancellation_reason' => $this->cancellation_reason,
+            // Display-only fallback for the staff table's time column on a
+            // cancelled/no_show row: neither transition has a dedicated
+            // domain timestamp (VisitStatusService::timestampsFor() sets
+            // nothing for them), so the client falls back to this generic
+            // Eloquent timestamp rather than a named domain fact. It is not
+            // authoritative and must not be read as one elsewhere.
+            'updated_at' => $this->updated_at?->toIso8601String(),
         ];
     }
 }
