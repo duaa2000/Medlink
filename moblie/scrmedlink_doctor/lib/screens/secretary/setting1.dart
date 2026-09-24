@@ -41,19 +41,13 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
   Future<void> selectTime({required bool isFrom}) async {
     final selected = await showTimePicker(
       context: context,
-      initialTime: isFrom ? controller.fromTime.value : controller.toTime.value,
+      initialTime: controller.fromTime.value,
       builder: (context, child) {
         return Directionality(textDirection: TextDirection.rtl, child: child!);
       },
     );
 
-    if (selected == null) return;
-
-    if (isFrom) {
-      controller.setFromTime(selected);
-    } else {
-      controller.setToTime(selected);
-    }
+    if (selected != null) controller.setFromTime(selected);
   }
 
   Future<void> _handleContinuePressed() async {
@@ -229,6 +223,90 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
         _buildExaminationCostField(),
         const SizedBox(height: 18),
         _buildDurationField(),
+        const SizedBox(height: 18),
+        _buildAdvanceDaysField(),
+      ],
+    );
+  }
+
+  /// `advance_booking_window_days` — كم يومًا مقدمًا يُسمح للمريض بالحجز
+  /// (1-180 على الخادم). الأيام المعطَّلة لا تُحتسب ضمن هذا العدد.
+  Widget _buildAdvanceDaysField() {
+    return Obx(
+      () => _buildLabeledField(
+        label: 'مدة الحجز المسبق (بالأيام)',
+        errorText: controller.advanceDaysError.value,
+        child: TextField(
+          controller: controller.advanceDaysController,
+          keyboardType: TextInputType.number,
+          textDirection: TextDirection.rtl,
+          textAlign: TextAlign.right,
+          inputFormatters: [
+            FilteringTextInputFormatter.digitsOnly,
+            LengthLimitingTextInputFormatter(3),
+          ],
+          style: const TextStyle(
+            fontFamily: 'Tajawal',
+            fontSize: 16,
+            fontWeight: FontWeight.w600,
+            color: textColor,
+          ),
+          decoration: const InputDecoration(
+            border: InputBorder.none,
+            isDense: true,
+            hintText: '7',
+            contentPadding: EdgeInsets.symmetric(vertical: 12),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// غلاف موحّد بنفس شكل بطاقات الحقول القائمة (خلفية فاتحة + عنوان فوقه).
+  Widget _buildLabeledField({
+    required String label,
+    required Widget child,
+    String? errorText,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Align(
+          alignment: Alignment.centerRight,
+          child: Text(
+            label,
+            textDirection: TextDirection.rtl,
+            style: const TextStyle(
+              fontFamily: 'Tajawal',
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: secondaryText,
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: fieldBackground,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: child,
+        ),
+        if (errorText != null && errorText.isNotEmpty)
+          Padding(
+            padding: const EdgeInsetsDirectional.only(top: 6, start: 4),
+            child: Text(
+              errorText,
+              textDirection: TextDirection.rtl,
+              textAlign: TextAlign.right,
+              style: const TextStyle(
+                color: errorColor,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -259,32 +337,54 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
             ),
             const SizedBox(height: 12),
             Obx(
-              () => Row(
-                children: [
-                  Expanded(
-                    child: _buildTimeField(
-                      label: 'من الساعة',
-                      value: controller.formatTime(controller.fromTime.value),
-                      icon: Icons.access_time_rounded,
-                      onTap: () => selectTime(isFrom: true),
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: _buildTimeField(
-                      label: 'إلى الساعة',
-                      value: controller.formatTime(controller.toTime.value),
-                      icon: Icons.access_time_rounded,
-                      onTap: () => selectTime(isFrom: false),
-                    ),
-                  ),
-                ],
+              () => _buildTimeField(
+                label: 'يُفتح الحجز الساعة',
+                value: controller.formatTime(controller.fromTime.value),
+                icon: Icons.access_time_rounded,
+                onTap: () => selectTime(isFrom: true),
               ),
             ),
+            const SizedBox(height: 14),
+            // لا حقل لوقت الإغلاق: الخادم يغلق النافذة تلقائيًا، فعرض تحكّم
+            // فيه يوهم الموظفة بسلطة لا تملكها. نفس ما فعلته لوحة الويب:
+            // استبدلت الحقل بهذه الملاحظة حرفيًا.
+            _buildClosingNote(),
             const SizedBox(height: 16),
             _buildOpensDaySelector(),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildClosingNote() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: fieldBackground,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.info_outline_rounded, size: 18, color: primary),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text(
+              'يتوقف قبول الحجوزات اليومية تلقائياً عند أول ما يحدث من '
+              'الثلاثة: بلوغ منتصف مدة الجلسة المحددة، أو اكتمال عدد '
+              'الحجوزات المتاحة لليوم، أو إيقافك اليدوي للاستقبال.',
+              textDirection: TextDirection.rtl,
+              style: TextStyle(
+                fontFamily: 'Tajawal',
+                fontSize: 12,
+                height: 1.6,
+                color: secondaryText,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

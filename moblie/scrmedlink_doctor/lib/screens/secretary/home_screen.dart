@@ -4,11 +4,11 @@ import 'package:get/get.dart';
 import '../../controllers/home_controller.dart';
 import '../../controllers/notifications_controller.dart';
 import '../../core/constants/app_colors.dart';
-import '../../models/patient_appointment.dart';
 import '../../models/queue_visit.dart';
 import '../../widgets/appointment_list_item.dart';
 import '../../widgets/notifications_bottom_sheet.dart';
 import 'add_patient.dart';
+import 'login_screen.dart';
 import 'postponing_appointments.dart';
 import 'setting1.dart';
 import 'table_appointments.dart';
@@ -61,41 +61,33 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  /// شاشة التأجيل ما زالت محلية (تُربط بـ`POST /sessions/{id}/postpone` في
-  /// المرحلة التالية)، فتُمرَّر لها نسخة عرض من المواعيد بشكلها القديم.
-  PatientAppointment _asLocalAppointment(QueueVisit visit) {
-    final expected = visit.expectedTime;
-    return PatientAppointment(
-      name: visit.patientName,
-      phone: visit.patientPhone,
-      date: controller.today.value,
-      time: expected == null
-          ? ''
-          : '${expected.hour.toString().padLeft(2, '0')}:'
-                '${expected.minute.toString().padLeft(2, '0')}',
-    );
-  }
-
-  void _openPostponeScreen(QueueVisit visit) {
-    Navigator.push(
+  /// تأجيل موعد بعينه — يُفتَح مُحدَّدًا مسبقًا، تمامًا كرابط
+  /// `?visit=<id>&date=<today>` في لوحة الويب.
+  Future<void> _openPostponeScreen(QueueVisit visit) async {
+    await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (context) => PostponingAppointmentsScreen(
-          appointments: [_asLocalAppointment(visit)],
+          initialSourceDate: controller.today.value,
+          preselectedVisitId: visit.id,
         ),
       ),
     );
+    await controller.load();
   }
 
-  void _openBulkPostponeScreen() {
-    Navigator.push(
+  /// "تأجيل المواعيد" من صف الأزرار — بلا تحديد مسبق، مطابقة لرابط الشريط
+  /// الجانبي في لوحة الويب (`route('staff.postpone')` بلا معاملات): تفتح
+  /// الشاشة على يوم اليوم وتختار الموظفة المواعيد بنفسها من القائمة.
+  Future<void> _openPostponeMenuScreen() async {
+    await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => PostponingAppointmentsScreen(
-          appointments: controller.waitingQueue.map(_asLocalAppointment).toList(),
-        ),
+        builder: (context) =>
+            PostponingAppointmentsScreen(initialSourceDate: controller.today.value),
       ),
     );
+    await controller.load();
   }
 
   // ===========================================================================
@@ -201,6 +193,48 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// تسجيل الخروج بتأكيد: الإجراء يُبطل الجلسة على الخادم ويُعيد الموظفة
+  /// لشاشة الدخول، فالضغط الخاطئ عليه مكلف.
+  Future<void> _confirmLogout() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: const Text('تسجيل الخروج'),
+            content: const Text('سيتم إنهاء الجلسة والعودة لشاشة تسجيل الدخول.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('تراجع'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text(
+                  'تسجيل الخروج',
+                  style: TextStyle(color: Color(0xFFD32F2F)),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    final navigator = Navigator.of(context);
+    await controller.logout();
+
+    // إزالة كل الشاشات السابقة: العودة للخلف بعد الخروج يجب ألا تُظهر
+    // طابور الجلسة المنتهية.
+    navigator.pushAndRemoveUntil(
+      MaterialPageRoute(builder: (context) => const LoginScreen()),
+      (route) => false,
+    );
+  }
+
   // ===========================================================================
   // البناء
   // ===========================================================================
@@ -276,6 +310,8 @@ class _HomeScreenState extends State<HomeScreen> {
         _buildEmptyAppointmentsCard()
       else ...[
         _buildSectionTitle('قائمة المواعيد'),
+        const SizedBox(height: 10),
+        _buildQueueSearch(),
         const SizedBox(height: 11),
         _buildQueueList(),
       ],
@@ -318,14 +354,27 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
             IconButton(
+              onPressed: _confirmLogout,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+              tooltip: 'تسجيل الخروج',
+              icon: const Icon(
+                Icons.logout_rounded,
+                color: AppColors.white,
+                size: 25,
+              ),
+            ),
+            IconButton(
               onPressed: _openSettings,
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
               icon: const Icon(Icons.settings_outlined, color: AppColors.white, size: 27),
             ),
             Obx(() {
+              // تنبيه محلي لِما وصل بعد آخر فتح للقائمة على هذا الجهاز —
+              // لا حالة قراءة على الخادم (§9.3).
               final hasNotifications =
-                  Get.find<NotificationsController>().items.isNotEmpty;
+                  Get.find<NotificationsController>().hasUnseen;
               return Stack(
                 clipBehavior: Clip.none,
                 children: [
@@ -371,19 +420,83 @@ class _HomeScreenState extends State<HomeScreen> {
             color: AppColors.navyBlue,
           ),
         ),
-        const SizedBox(height: 4),
-        Text(
-          'إجمالي المواعيد المحجوزة: ${controller.totalBooked} مريض',
-          textDirection: TextDirection.rtl,
-          textAlign: TextAlign.right,
-          style: const TextStyle(
-            fontFamily: 'Tajawal',
-            fontSize: 17,
-            fontWeight: FontWeight.w500,
-            color: AppColors.navyBlue,
-          ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            _buildFigure('إجمالي المواعيد', '${controller.totalBooked}'),
+            const SizedBox(width: 10),
+            _buildFigure('تمت معاينتهم', '${controller.completedCount}'),
+          ],
         ),
       ],
+    );
+  }
+
+  /// رقمان متجاوران بنفس ما تعرضه لوحة الويب في شريط الملخص.
+  Widget _buildFigure(String label, String value) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+        decoration: BoxDecoration(
+          color: AppColors.white,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              textDirection: TextDirection.rtl,
+              style: const TextStyle(
+                fontFamily: 'Tajawal',
+                fontSize: 12,
+                color: AppColors.darkGray,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              value,
+              style: const TextStyle(
+                fontFamily: 'Tajawal',
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                color: AppColors.navyBlue,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// بحث باسم المريض داخل الطابور — عرض فقط، لا يمسّ ترتيب الخادم.
+  Widget _buildQueueSearch() {
+    return Container(
+      height: 46,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: BoxDecoration(
+        color: AppColors.white,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.search_rounded, size: 20, color: AppColors.darkGray),
+          const SizedBox(width: 8),
+          Expanded(
+            child: TextField(
+              textDirection: TextDirection.rtl,
+              onChanged: controller.setSearchQuery,
+              style: const TextStyle(fontFamily: 'Tajawal', fontSize: 14),
+              decoration: const InputDecoration(
+                border: InputBorder.none,
+                isDense: true,
+                hintText: 'ابحث باسم المريض',
+                hintTextDirection: TextDirection.rtl,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -422,7 +535,7 @@ class _HomeScreenState extends State<HomeScreen> {
           child: _HomeActionButton(
             icon: Icons.schedule_send_rounded,
             label: 'تأجيل المواعيد',
-            onTap: _openBulkPostponeScreen,
+            onTap: _openPostponeMenuScreen,
           ),
         ),
         const SizedBox(width: 10),
@@ -815,6 +928,30 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: SizedBox(
                   height: 52,
                   child: OutlinedButton(
+                    onPressed: busy ? null : () => _openPostponeScreen(patient),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.navyBlue,
+                      side: const BorderSide(color: Color(0xFFD4DDDD)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                    ),
+                    child: const Text(
+                      'تأجيل',
+                      style: TextStyle(
+                        fontFamily: 'Tajawal',
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: SizedBox(
+                  height: 52,
+                  child: OutlinedButton(
                     onPressed: busy ? null : controller.markCurrentAsNoShow,
                     style: OutlinedButton.styleFrom(
                       foregroundColor: AppColors.navyBlue,
@@ -843,16 +980,22 @@ class _HomeScreenState extends State<HomeScreen> {
   /// لا سحب لإعادة الترتيب: لا يوجد endpoint لذلك، والتوثيق يمنع أن يحسب
   /// العميل ترتيب الطابور محليًا (§7.3).
   Widget _buildQueueList() {
-    final items = controller.waitingQueue;
+    final items = controller.filteredQueue;
 
     if (items.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 12),
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
         child: Text(
-          'لا يوجد مرضى آخرون في القائمة حاليًا.',
+          controller.searchQuery.value.trim().isEmpty
+              ? 'لا يوجد مرضى آخرون في القائمة حاليًا.'
+              : 'لا نتائج مطابقة للبحث.',
           textDirection: TextDirection.rtl,
           textAlign: TextAlign.center,
-          style: TextStyle(fontFamily: 'Tajawal', fontSize: 13, color: AppColors.darkGray),
+          style: const TextStyle(
+            fontFamily: 'Tajawal',
+            fontSize: 13,
+            color: AppColors.darkGray,
+          ),
         ),
       );
     }

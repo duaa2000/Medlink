@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../../controllers/add_patient_controller.dart';
+import '../../core/utils/arabic_date.dart';
 import '../../core/constants/app_colors.dart';
 import '../../widgets/date_pill_grid.dart';
 import '../../widgets/notifications_bottom_sheet.dart';
@@ -233,12 +234,21 @@ class _AddPatientScreenState extends State<AddPatientScreen> {
               enabled: controller.isDateSectionEnabled.value,
               onToggle: controller.toggleDateSection,
               errorText: controller.dateError.value,
-              child: Obx(
-                () => DatePillGrid(
-                  options: controller.dateOptions,
-                  selectedIndex: controller.selectedDateIndex.value,
-                  onSelect: controller.selectDate,
-                ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Obx(
+                    () => DatePillGrid(
+                      options: controller.dateOptions,
+                      selectedIndex: controller.customDate.value == null
+                          ? controller.selectedDateIndex.value
+                          : null,
+                      onSelect: controller.selectDate,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  _buildCustomDatePicker(),
+                ],
               ),
             ),
           ),
@@ -251,12 +261,21 @@ class _AddPatientScreenState extends State<AddPatientScreen> {
               enabled: controller.isTimeSectionEnabled.value,
               onToggle: controller.toggleTimeSection,
               errorText: controller.timeError.value,
-              child: Obx(
-                () => TimePillGrid(
-                  options: controller.timeOptions,
-                  selectedIndex: controller.selectedTimeIndex.value,
-                  onSelect: controller.selectTime,
-                ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Obx(
+                    () => TimePillGrid(
+                      options: controller.timeOptions,
+                      selectedIndex: controller.customTime.value == null
+                          ? controller.selectedTimeIndex.value
+                          : null,
+                      onSelect: controller.selectTime,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  _buildCustomTimePicker(),
+                ],
               ),
             ),
           ),
@@ -432,6 +451,112 @@ class _AddPatientScreenState extends State<AddPatientScreen> {
         ),
       ),
     );
+  }
+
+  // =========================================================================
+  // "أو تاريخ آخر" / إدخال وقت حرّ — مطابقة لِما تعرضه لوحة الويب
+  // (mlExactDate / mlExactTime) بجانب الشبكتين الجاهزتين.
+  // =========================================================================
+
+  Future<void> _pickCustomDate() async {
+    final now = DateTime.now();
+    final selected = await showDatePicker(
+      context: context,
+      initialDate: controller.customDate.value ?? now,
+      firstDate: now,
+      lastDate: now.add(const Duration(days: 365)),
+      builder: (context, child) {
+        return Directionality(textDirection: TextDirection.rtl, child: child!);
+      },
+    );
+    if (selected != null) await controller.selectCustomDate(selected);
+  }
+
+  Widget _buildCustomDatePicker() {
+    return Obx(() {
+      final date = controller.customDate.value;
+      return InkWell(
+        onTap: _pickCustomDate,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: date != null ? AppColors.navyBlue : AppColors.white,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: const Color(0xFFD6E0E0)),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                Icons.event_rounded,
+                size: 18,
+                color: date != null ? AppColors.white : AppColors.dark1Green,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                date == null ? 'أو تاريخ آخر' : ArabicDate.fullDate(date),
+                textDirection: TextDirection.rtl,
+                style: TextStyle(
+                  fontFamily: 'Tajawal',
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: date != null ? AppColors.white : AppColors.navyBlue,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    });
+  }
+
+  Future<void> _pickCustomTime() async {
+    final selected = await showTimePicker(
+      context: context,
+      initialTime: controller.customTime.value ?? TimeOfDay.now(),
+      builder: (context, child) {
+        return Directionality(textDirection: TextDirection.rtl, child: child!);
+      },
+    );
+    if (selected != null) controller.setCustomTime(selected);
+  }
+
+  Widget _buildCustomTimePicker() {
+    return Obx(() {
+      final time = controller.customTime.value;
+      return InkWell(
+        onTap: _pickCustomTime,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: time != null ? AppColors.navyBlue : AppColors.white,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: const Color(0xFFD6E0E0)),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                Icons.edit_calendar_rounded,
+                size: 18,
+                color: time != null ? AppColors.white : AppColors.dark1Green,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                time == null ? 'أو أدخل وقتًا يدويًا' : time.format(context),
+                textDirection: TextDirection.rtl,
+                style: TextStyle(
+                  fontFamily: 'Tajawal',
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: time != null ? AppColors.white : AppColors.navyBlue,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    });
   }
 
   // =========================================================================

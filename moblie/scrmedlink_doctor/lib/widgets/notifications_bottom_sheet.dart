@@ -8,6 +8,9 @@ import '../core/constants/app_colors.dart';
 /// أي شاشة فيها أيقونة الجرس (حاليًا: الرئيسية وإضافة مريض)، حتى لا يتكرر
 /// نفس المنطق في كل شاشة.
 void showNotificationsSheet(BuildContext context) {
+  // الفتح نفسه هو "الاطّلاع": يُطفئ النقطة ويُحدّث السجل من الخادم.
+  Get.find<NotificationsController>().markSeenAndRefresh();
+
   showModalBottomSheet(
     context: context,
     backgroundColor: Colors.transparent,
@@ -52,7 +55,14 @@ void showNotificationsSheet(BuildContext context) {
               ),
               Flexible(
                 child: Obx(() {
-                  final items = Get.find<NotificationsController>().items;
+                  final controller = Get.find<NotificationsController>();
+                  final items = controller.items;
+                  if (controller.isLoading.value && items.isEmpty) {
+                    return const Padding(
+                      padding: EdgeInsets.all(32),
+                      child: Center(child: CircularProgressIndicator()),
+                    );
+                  }
                   if (items.isEmpty) {
                     return const Padding(
                       padding: EdgeInsets.all(32),

@@ -36,7 +36,9 @@ class AppointmentListItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final expected = visit.expectedTime;
-    final statusLabel = visit.status.label;
+    // `booked` لا شارة له: هو الحالة الطبيعية، وإظهار "منتظر" لكل صف ضجيج.
+    final statusLabel =
+        visit.status == VisitStatus.booked ? null : visit.status.label;
 
     return Container(
       constraints: const BoxConstraints(minHeight: 62),

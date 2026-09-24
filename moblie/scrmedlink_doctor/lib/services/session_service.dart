@@ -63,10 +63,14 @@ class SessionService {
 
   /// طابور الجلسة (§7.3). يصل مرتَّبًا بـ`internal_queue_number` تصاعديًا،
   /// ولا يُعاد فرزه هنا ولا في الواجهة.
-  Future<SessionQueue> visits(int sessionId) async {
-    final data = await _client.get(
-      ApiConstants.sessionVisitsEndpoint(sessionId),
-    );
+  Future<SessionQueue> visits(
+    int sessionId, {
+    bool includeCancelled = false,
+  }) async {
+    // الملغاة مستثناة افتراضيًا من الخادم؛ إظهارها خيار صريح للموظفة (§7.3).
+    final url = ApiConstants.sessionVisitsEndpoint(sessionId) +
+        (includeCancelled ? '?include_cancelled=1' : '');
+    final data = await _client.get(url);
     return SessionQueue.fromJson(data);
   }
 
@@ -107,6 +111,46 @@ class SessionService {
         ApiConstants.visitExamineNowEndpoint(visitId),
         body: {'confirm_end_current': confirmEndCurrent},
       );
+
+  /// تأجيل موعد أو مجموعة (§7.7). الحالات الأربع تتحدد بحقلين:
+  /// `mode` (فردي/جماعي) ووجود `targetSessionId` من عدمه (نفس اليوم/يوم آخر).
+  ///
+  /// `confirm` يبقى `false` في المحاولة الأولى دومًا: الخادم يردّ حينها
+  /// بـ`409 POSTPONE_CONFIRMATION_REQUIRED` مع معاينة كل موعد (وقته قبل
+  /// وبعد)، ولا يُعاد الإرسال بـ`true` إلا بقرار بشري صريح.
+  ///
+  /// `Idempotency-Key` مطلوب لأن مسار "يوم آخر" يُنشئ حجزًا، ويُعاد استخدام
+  /// نفس المفتاح في التأكيد — الردّ الفاشل لا يُخزَّن فلا يقع تعارض (§2).
+  Future<Map<String, dynamic>> postpone(
+    int sessionId, {
+    required String mode,
+    required String idempotencyKey,
+    int? visitId,
+    String? fromTime,
+    String? toTime,
+    int? targetSessionId,
+    String? targetTime,
+    int? shiftMinutes,
+    bool confirm = false,
+    bool confirmOverCapacity = false,
+  }) {
+    return _client.post(
+      ApiConstants.sessionPostponeEndpoint(sessionId),
+      idempotencyKey: idempotencyKey,
+      body: {
+        'mode': mode,
+        if (visitId != null) 'visit_id': visitId,
+        if (fromTime != null) 'from_time': fromTime,
+        if (toTime != null) 'to_time': toTime,
+        if (targetSessionId != null) 'target_session_id': targetSessionId,
+        if (targetTime != null) 'target_time': targetTime,
+        // `shift_minutes` ممنوع مع يوم آخر — الاستدعاء لا يمرّره أصلًا حينها.
+        if (shiftMinutes != null) 'shift_minutes': shiftMinutes,
+        'confirm': confirm,
+        if (confirmOverCapacity) 'confirm_over_capacity': true,
+      },
+    );
+  }
 
   /// §8.2 — السبب مطلوب (`required|string|max:255`) للإلغاء من الطاقم.
   /// الموعد الملغى يحتفظ برقمه، ولا يُعاد ترقيم أحد.

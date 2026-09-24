@@ -20,8 +20,17 @@ class TableAppointmentsController extends GetxController {
   final RxString searchQuery = ''.obs;
 
   final RxList<QueueVisit> visits = <QueueVisit>[].obs;
+
+  /// جلسة اليوم المعروض — يحتاجها التأجيل في مسار الطلب (§7.7).
+  final RxnInt sessionId = RxnInt();
   final RxBool isLoading = false.obs;
   final RxnString loadError = RxnString();
+
+  /// فلتر الحالة المعروض (`null` = الكل) — نفس مجموعة الويب.
+  final Rxn<VisitStatus> statusFilter = Rxn<VisitStatus>();
+
+  /// الملغاة مستبعدة من الخادم افتراضيًا؛ هذا المفتاح يطلبها صراحةً.
+  final RxBool showCancelled = false.obs;
 
   static DateTime _dateOnly(DateTime date) =>
       DateTime(date.year, date.month, date.day);
@@ -36,8 +45,21 @@ class TableAppointmentsController extends GetxController {
 
   List<QueueVisit> get appointmentsForViewedDate {
     final query = searchQuery.value.trim();
-    if (query.isEmpty) return visits.toList();
-    return visits.where((v) => v.patientName.contains(query)).toList();
+    final status = statusFilter.value;
+
+    return visits.where((v) {
+      if (status != null && v.status != status) return false;
+      if (query.isNotEmpty && !v.patientName.contains(query)) return false;
+      return true;
+    }).toList();
+  }
+
+  void setStatusFilter(VisitStatus? status) => statusFilter.value = status;
+
+  void toggleShowCancelled(bool value) {
+    showCancelled.value = value;
+    // خيار خادم لا فلترة محلية: الملغاة لا تصل أصلًا ما لم تُطلَب.
+    load();
   }
 
   int get bookedCount => appointmentsForViewedDate.length;
@@ -54,11 +76,16 @@ class TableAppointmentsController extends GetxController {
 
     try {
       final session = await _sessions.forDate(viewedDate.value);
-      final queue = await _sessions.visits(session.id);
+      sessionId.value = session.id;
+      final queue = await _sessions.visits(
+        session.id,
+        includeCancelled: showCancelled.value,
+      );
       visits.assignAll(queue.items);
     } on ApiException catch (e) {
       // يوم بلا دوام ليس فشلًا تقنيًا — يُعرض كرسالة لا كخطأ اتصال.
       visits.clear();
+      sessionId.value = null;
       loadError.value = e.message;
     } finally {
       isLoading.value = false;

@@ -84,6 +84,11 @@ class ClinicSettings {
   /// لا الطاقم، ومحظور إرسالها في التحديث.
   final String status;
 
+  /// هل للعيادة إزاحة نسبية محفوظة؟ تُعاد كما هي عند الحفظ للحفاظ على
+  /// إعدادها الاحتياطي، ولأن قاعدة `lte` للإغلاق تحتاج معاملها حاضرًا في
+  /// الطلب وإلا فشل التحقق برسالة عن حقل لا تراه الموظفة (مطابقة للويب).
+  bool get hasStoredOffset => dailyBookingOpensMinutesBefore != null;
+
   /// كلفة المعاينة كعدد صحيح، جاهزة لحقل نصي في الواجهة.
   int? get examinationFeeAsInt {
     final value = examinationFee;

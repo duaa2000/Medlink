@@ -36,6 +36,10 @@ class GeneralSettingsController extends GetxController {
 
   int? _clinicId;
 
+  /// آخر إعدادات وصلت من الخادم — منها تُعاد قيم الإزاحة المحفوظة التي لا
+  /// تُعدَّل من هذه الشاشة (راجع [ClinicSettings.hasStoredOffset]).
+  ClinicSettings? _loaded;
+
   final RxBool isLoading = false.obs;
   final RxBool isSaving = false.obs;
   final RxnString loadError = RxnString();
@@ -50,8 +54,9 @@ class GeneralSettingsController extends GetxController {
   /// "من الساعة" — يُحفَظ في `daily_booking_opens_at`.
   final Rx<TimeOfDay> fromTime = const TimeOfDay(hour: 9, minute: 0).obs;
 
-  /// "إلى الساعة" — محلي فقط، راجع تعليق الصنف أعلاه.
-  final Rx<TimeOfDay> toTime = const TimeOfDay(hour: 13, minute: 0).obs;
+  /// مدة نافذة الحجز المسبق بالأيام (`advance_booking_window_days`، 1-180).
+  final TextEditingController advanceDaysController = TextEditingController();
+  final RxnString advanceDaysError = RxnString();
 
   /// `daily_booking_opens_days_before`: 0 صباح يوم الجلسة، 1 مساء اليوم
   /// السابق. الخادم لا يقبل غيرهما.
@@ -98,8 +103,6 @@ class GeneralSettingsController extends GetxController {
 
   void setFromTime(TimeOfDay time) => fromTime.value = time;
 
-  void setToTime(TimeOfDay time) => toTime.value = time;
-
   String formatTime(TimeOfDay time) {
     final hour = time.hourOfPeriod == 0 ? 12 : time.hourOfPeriod;
     final minute = time.minute.toString().padLeft(2, '0');
@@ -143,6 +146,8 @@ class GeneralSettingsController extends GetxController {
     appointmentDuration.value = _nearestDurationOption(
       settings.standardAppointmentDurationMinutes,
     );
+    advanceDaysController.text = '${settings.advanceBookingWindowDays}';
+    _loaded = settings;
     isDailySettingsEnabled.value = settings.dailyBookingEnabled;
 
     // وقت مطلق فقط؛ العيادة التي ما زالت تعتمد الإزاحة النسبية تصل بـnull
@@ -183,7 +188,13 @@ class GeneralSettingsController extends GetxController {
       examinationCostController.text,
       'كلفة المعاينة مطلوبة',
     );
-    return examinationCostError.value == null;
+
+    final days = int.tryParse(advanceDaysController.text.trim());
+    advanceDaysError.value = (days == null || days < 1 || days > 180)
+        ? 'من 1 إلى 180 يومًا'
+        : null;
+
+    return examinationCostError.value == null && advanceDaysError.value == null;
   }
 
   /// يُستدعى عند الضغط على "المتابعة للجدول الأسبوعي". يُعيد true فقط عند
@@ -209,6 +220,11 @@ class GeneralSettingsController extends GetxController {
         dailyBookingEnabled: isDailySettingsEnabled.value,
         dailyBookingOpensAt: _formatHhMm(fromTime.value),
         dailyBookingOpensDaysBefore: opensDaysBefore.value,
+        advanceBookingWindowDays: int.parse(advanceDaysController.text.trim()),
+        includeStoredOffset: _loaded?.hasStoredOffset ?? false,
+        dailyBookingOpensMinutesBefore: _loaded?.dailyBookingOpensMinutesBefore,
+        dailyBookingClosesMinutesBefore:
+            _loaded?.dailyBookingClosesMinutesBefore,
       );
       return true;
     } on ApiException catch (e) {
@@ -225,6 +241,7 @@ class GeneralSettingsController extends GetxController {
   void onClose() {
     instructionsController.dispose();
     examinationCostController.dispose();
+    advanceDaysController.dispose();
     super.onClose();
   }
 }

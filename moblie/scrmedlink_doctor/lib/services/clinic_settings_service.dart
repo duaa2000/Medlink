@@ -56,6 +56,10 @@ class ClinicSettingsService {
     bool? dailyBookingEnabled,
     String? dailyBookingOpensAt,
     int? dailyBookingOpensDaysBefore,
+    int? advanceBookingWindowDays,
+    int? dailyBookingOpensMinutesBefore,
+    int? dailyBookingClosesMinutesBefore,
+    bool includeStoredOffset = false,
   }) async {
     final body = <String, dynamic>{
       if (patientNotes != null) 'patient_notes': patientNotes,
@@ -69,6 +73,15 @@ class ClinicSettingsService {
         'daily_booking_opens_at': dailyBookingOpensAt,
       if (dailyBookingOpensDaysBefore != null)
         'daily_booking_opens_days_before': dailyBookingOpensDaysBefore,
+      if (advanceBookingWindowDays != null)
+        'advance_booking_window_days': advanceBookingWindowDays,
+      // تُعادان كما هما (لا تُعدَّلان من هذه الشاشة) — راجع
+      // ClinicSettings.hasStoredOffset. بلا إزاحة محفوظة تُترَكان خارج
+      // الطلب بدل إرسالهما مقابل null.
+      if (includeStoredOffset) ...{
+        'daily_booking_opens_minutes_before': dailyBookingOpensMinutesBefore,
+        'daily_booking_closes_minutes_before': dailyBookingClosesMinutesBefore,
+      },
     };
 
     final response = await _send(
@@ -84,7 +97,7 @@ class ClinicSettingsService {
   Future<http.Response> _send(Future<http.Response> Function() request) async {
     try {
       // بلا مهلة (timeout) بالاتفاق نفسه المعتمَد في auth_service.dart:
-      // الباكند المحلي قد يستغرق 30-60+ ثانية لأول طلب.
+      // شبكة ضعيفة أو استضافة بطيئة الاستجابة لأول طلب قد تستغرق وقتًا طويلًا.
       return await request();
     } on SocketException {
       throw const ApiException('لا يمكن الاتصال بالخادم، تحقق من الشبكة.');

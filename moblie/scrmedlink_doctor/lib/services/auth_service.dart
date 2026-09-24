@@ -89,10 +89,11 @@ class AuthService {
     required String password,
   }) async {
     try {
-      // بلا أي مهلة (timeout): الباكند المحلي عبر Docker على Windows قد
-      // يستغرق 30-60+ ثانية لأول طلب، وأي مهلة قصيرة تقطع الاتصال قبل وصول
-      // الاستجابة فيظهر خطأ زائف حتى إن كان الباكند يعمل فعليًا. الطلب
-      // ينتظر الاستجابة الحقيقية مهما طال وقتها.
+      // بلا أي مهلة (timeout): بعض الشبكات (بيانات خلوية ضعيفة، أو استضافة
+      // مشتركة بطيئة الاستجابة لأول طلب) قد تستغرق وقتًا طويلًا قبل الرد،
+      // وأي مهلة قصيرة تقطع الاتصال قبل وصول الاستجابة فيظهر خطأ زائف حتى
+      // لو نجح الطلب فعليًا على الخادم. الطلب ينتظر الاستجابة الحقيقية
+      // مهما طال وقتها.
       final response = await http.post(
         Uri.parse(ApiConstants.staffLoginEndpoint),
         headers: const {'Content-Type': 'application/json'},
@@ -146,7 +147,31 @@ class AuthService {
       throw const AuthException('انتهت مهلة الاتصال بالخادم، تحقق من شبكتك.');
     } catch (e) {
       if (e is AuthException) rethrow;
-      throw const AuthException('فشل الاتصال بالخادم، تأكد من تشغيل الباكند.');
+      throw const AuthException('لا يمكن الاتصال بالخادم، تحقق من اتصال الإنترنت.');
+    }
+  }
+
+  /// تسجيل الخروج: يُبلغ الخادم ليُبطل التوكنين، ثم يمسح المحفوظ محليًا.
+  ///
+  /// **المسح المحلي يحدث دائمًا** حتى لو فشل نداء الخادم (شبكة مقطوعة أو
+  /// توكن منتهٍ أصلًا): الهدف إخراج الموظفة من هذا الجهاز، وترك توكن محفوظ
+  /// بعد طلبها الخروج أسوأ من توكن بقي حيًّا على الخادم حتى انتهاء صلاحيته.
+  Future<void> logout() async {
+    try {
+      final token = await _secureStorage.read(key: _accessTokenKey);
+      if (token != null && token.isNotEmpty) {
+        await http.post(
+          Uri.parse(ApiConstants.logoutEndpoint),
+          headers: {
+            'Accept': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+        );
+      }
+    } catch (_) {
+      // مُتجاهَل عمدًا — راجع تعليق الدالة.
+    } finally {
+      await clearStoredTokens();
     }
   }
 

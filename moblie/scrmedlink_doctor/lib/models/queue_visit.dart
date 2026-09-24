@@ -38,22 +38,50 @@ enum VisitStatus {
       this == VisitStatus.inProgress ||
       this == VisitStatus.deferred;
 
-  /// نص عربي للعرض. `booked` بلا شارة (الحالة الطبيعية).
-  String? get label {
+  /// نصوص العرض — مطابقة حرفيًا لِما تعرضه لوحة الويب (`ui.js`
+  /// STATUS_LABELS) حتى لا تختلف تسمية الحالة نفسها بين السطحين.
+  String get label {
     switch (this) {
+      case VisitStatus.booked:
+        return 'منتظر';
+      case VisitStatus.called:
+        return 'تمت المناداة';
       case VisitStatus.inProgress:
-        return 'قيد المعاينة';
-      case VisitStatus.deferred:
-        return 'متأخر — بانتظار دوره';
+        return 'جارٍ الآن';
       case VisitStatus.completed:
-        return 'انتهت المعاينة';
+        return 'تمت المعاينة';
       case VisitStatus.noShow:
         return 'لم يحضر';
+      case VisitStatus.deferred:
+        return 'متأخر';
       case VisitStatus.cancelled:
         return 'ملغى';
-      case VisitStatus.called:
+    }
+  }
+
+  /// حالة نهائية لا إجراء عليها (`ui.js` TERMINAL).
+  bool get isTerminal =>
+      this == VisitStatus.completed ||
+      this == VisitStatus.noShow ||
+      this == VisitStatus.cancelled;
+
+  /// قيمة الفلترة كما يرسلها الخادم.
+  String get apiValue {
+    switch (this) {
       case VisitStatus.booked:
-        return null;
+        return 'booked';
+      case VisitStatus.called:
+        return 'called';
+      case VisitStatus.inProgress:
+        return 'in_progress';
+      case VisitStatus.completed:
+        return 'completed';
+      case VisitStatus.noShow:
+        return 'no_show';
+      case VisitStatus.deferred:
+        return 'deferred';
+      case VisitStatus.cancelled:
+        return 'cancelled';
     }
   }
 }

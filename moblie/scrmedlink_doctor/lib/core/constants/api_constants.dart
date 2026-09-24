@@ -1,28 +1,20 @@
 /// إعدادات الاتصال بالباكند (Laravel).
 ///
-/// ملاحظة مهمة حسب بيئة التشغيل (راجع docs/SETUP.md):
-/// - محاكي Android (Android Emulator): استخدم http://10.0.2.2:8000
-///   (فـ "localhost" داخل المحاكي يشير إلى المحاكي نفسه لا الجهاز المضيف).
-/// - جهاز فعلي على نفس شبكة الـ Wi-Fi: استخدم عنوان IP المحلي للجهاز
-///   المضيف (مثل http://192.168.x.x:8000).
-/// - متصفح Chrome (flutter run -d chrome) أو iOS Simulator: يعمل
-///   "localhost" مباشرة بلا تعديل.
+/// **الافتراضي الآن هو السيرفر الحقيقي** (`https://medlink-sy.com`) — لا
+/// حاجة لتشغيل Docker محليًا لتجربة التطبيق. يبقى بالإمكان تجاوزه وقت
+/// التشغيل بلا تعديل كود عند الحاجة لباكند محلي (تطوير/تصحيح):
+///   flutter run --dart-define=MEDLINK_API_BASE_URL=http://10.0.2.2:8000   (محاكي Android)
+///   flutter run --dart-define=MEDLINK_API_BASE_URL=http://localhost:8000  (جهاز فعلي بعد adb reverse، أو Chrome/iOS Simulator)
 ///
-/// بشاشة واحدة (تسجيل الدخول) لا حاجة لأكثر من قيمة واحدة تُبدَّل يدويًا
-/// حسب بيئة التجربة الحالية.
+/// إضافة `/api` أو `/` في آخر القيمة (محليًا كانت أم للسيرفر الحقيقي) لا
+/// تكسر شيئًا — تُزال تلقائيًا أدناه قبل بناء أي endpoint، فلا يتكرر
+/// المسار (`/api/api/...`).
 class ApiConstants {
   ApiConstants._();
 
-  /// يمكن تجاوزها وقت التشغيل بلا تعديل كود، مثال لجهاز Android فعلي بعد
-  /// `adb reverse tcp:8000 tcp:8000`:
-  ///   flutter run --dart-define=MEDLINK_API_BASE_URL=http://localhost:8000
-  /// أو لمحاكي Android:
-  ///   flutter run --dart-define=MEDLINK_API_BASE_URL=http://10.0.2.2:8000
-  /// إضافة `/api` أو `/` في آخر القيمة لا تكسر شيئًا — تُزال تلقائيًا أدناه
-  /// قبل بناء أي endpoint، فلا يتكرر المسار (`/api/api/...`).
   static const String baseUrl = String.fromEnvironment(
     'MEDLINK_API_BASE_URL',
-    defaultValue: 'http://localhost:8000',
+    defaultValue: 'https://medlink-sy.com',
   );
 
   /// [baseUrl] بعد إزالة أي `/` أو `/api` زائدة في آخره.
@@ -39,6 +31,10 @@ class ApiConstants {
 
   static String get staffLoginEndpoint =>
       '$_normalizedBaseUrl/api/staff/auth/login';
+
+  /// تسجيل الخروج — مسار **مشترك** لا يقع تحت `/staff/`، ويُلغي توكن
+  /// الوصول والـrefresh معًا (API_staff_clinic_login_DOCS §4).
+  static String get logoutEndpoint => '$_normalizedBaseUrl/api/auth/logout';
 
   // ---------------------------------------------------------------------------
   // واجهة v1 — كلها مغلَّفة بـ {success, message, data, errors}
@@ -69,6 +65,10 @@ class ApiConstants {
   static String sessionVisitsEndpoint(int sessionId) =>
       '$_normalizedBaseUrl/api/v1/staff/sessions/$sessionId/visits';
 
+  /// تأجيل موعد واحد أو مجموعة، لنفس اليوم أو ليوم آخر (STAFF_API_DOCS §7.7).
+  static String sessionPostponeEndpoint(int sessionId) =>
+      '$_normalizedBaseUrl/api/v1/staff/sessions/$sessionId/postpone';
+
   /// بدء استقبال المواعيد فعليًا (STAFF_API_DOCS §7.8).
   static String sessionStartEndpoint(int sessionId) =>
       '$_normalizedBaseUrl/api/v1/staff/sessions/$sessionId/start';
@@ -87,6 +87,19 @@ class ApiConstants {
   /// "معاينة الآن": جعل هذا الموعد المريض الحالي للجلسة (§8.1a).
   static String visitExamineNowEndpoint(int visitId) =>
       '$_normalizedBaseUrl/api/v1/staff/visits/$visitId/examine-now';
+
+  /// سجل إشعارات الموظفة نفسها، للقراءة فقط (STAFF_API_DOCS §9.3).
+  static String get staffNotificationsEndpoint =>
+      '$_normalizedBaseUrl/api/v1/staff/notifications';
+
+  /// تذكرة بثّ التحديث الحيّ، صالحة 60 ثانية ولمرة واحدة (STAFF_SSE_DOCS §5.1).
+  static String get eventsTicketEndpoint =>
+      '$_normalizedBaseUrl/api/v1/staff/events/ticket';
+
+  /// قناة الأحداث نفسها — تُصادَق بالتذكرة في المسار لا بالتوكن، لأن بثّ
+  /// SSE لا يحمل ترويسات (STAFF_SSE_DOCS §4, §5.2).
+  static String eventsStreamEndpoint(String ticket) =>
+      '$_normalizedBaseUrl/api/v1/staff/events?ticket=$ticket';
 
   /// إلغاء موعد — يتطلب سببًا نصيًا (§8.2).
   static String visitCancelEndpoint(int visitId) =>

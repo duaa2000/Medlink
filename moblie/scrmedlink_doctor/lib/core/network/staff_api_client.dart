@@ -86,7 +86,7 @@ class StaffApiClient {
   Future<http.Response> _send(Future<http.Response> Function() request) async {
     try {
       // بلا مهلة (timeout) — نفس الاتفاق المعتمَد في auth_service.dart:
-      // الباكند المحلي قد يستغرق 30-60+ ثانية لأول طلب.
+      // شبكة ضعيفة أو استضافة بطيئة الاستجابة لأول طلب قد تستغرق وقتًا طويلًا.
       return await request();
     } on SocketException {
       throw const ApiException('لا يمكن الاتصال بالخادم، تحقق من الشبكة.');
@@ -131,6 +131,7 @@ class StaffApiClient {
       fieldErrors: fieldErrors.isEmpty ? null : fieldErrors,
       capacityDetails: errors?['capacity'] as Map<String, dynamic>?,
       details: rawDetails,
+      postponement: errors?['postponement'] as Map<String, dynamic>?,
     );
   }
 }

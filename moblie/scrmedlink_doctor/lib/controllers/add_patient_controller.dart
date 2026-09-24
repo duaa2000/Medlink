@@ -106,6 +106,15 @@ class AddPatientController extends GetxController {
   final RxnInt selectedDateIndex = RxnInt();
   final RxnInt selectedTimeIndex = RxnInt();
 
+  /// تاريخ يختاره الطاقم خارج الشبكة المعروضة ("أو تاريخ آخر" في الويب) —
+  /// يسمح بالحجز ليوم عمل غير ظاهر ضمن الأيام القليلة الأولى.
+  final Rxn<DateTime> customDate = Rxn<DateTime>();
+
+  /// الوقت المطلوب كما تكتبه الموظفة بحرّية — الويب تحوّل من قائمة فترات
+  /// ثابتة إلى إدخال وقت يدوي عمدًا، لأن `requested_time` طلبٌ يوجّه
+  /// الإدراج لا اختيارٌ من فترات محجوزة مسبقًا.
+  final Rxn<TimeOfDay> customTime = Rxn<TimeOfDay>();
+
   /// جلسة التاريخ المختار حاليًا (أو جلسة اليوم إن كان قسم التاريخ معطَّلاً)
   /// — مصدر معرّف الجلسة الذي يُرسَل إليه الموعد، وسعتها للعرض فقط.
   final Rxn<ClinicSession> selectedSession = Rxn<ClinicSession>();
@@ -202,15 +211,49 @@ class AddPatientController extends GetxController {
 
   Future<void> selectDate(int index) async {
     selectedDateIndex.value = index;
+    customDate.value = null;
     dateError.value = null;
     selectedTimeIndex.value = null;
+    customTime.value = null;
     await _loadSessionForSelectedDate();
   }
 
+  /// اختيار تاريخ حرّ: يُلغي اختيار الشبكة ويُحمّل جلسة ذلك اليوم.
+  Future<void> selectCustomDate(DateTime date) async {
+    customDate.value = _dateOnly(date);
+    selectedDateIndex.value = null;
+    dateError.value = null;
+    selectedTimeIndex.value = null;
+    customTime.value = null;
+    await _loadSessionForSelectedDate();
+  }
+
+  void setCustomTime(TimeOfDay time) {
+    customTime.value = time;
+    selectedTimeIndex.value = null;
+    timeError.value = null;
+  }
+
+  /// نص الوقت المختار بصيغة `H:i` التي يقبلها الخادم، أو `null` إن لم
+  /// يُحدَّد وقت (فيضع الخادم الموعد في أول مكان شاغر).
+  String? get selectedRequestedTime {
+    if (!isTimeSectionEnabled.value) return null;
+    final manual = customTime.value;
+    if (manual != null) {
+      return '${manual.hour.toString().padLeft(2, '0')}:'
+          '${manual.minute.toString().padLeft(2, '0')}';
+    }
+    final index = selectedTimeIndex.value;
+    return index == null ? null : timeOptions[index];
+  }
+
   Future<void> _loadSessionForSelectedDate() async {
-    final date = isDateSectionEnabled.value && selectedDateIndex.value != null
-        ? dateOptions[selectedDateIndex.value!]
-        : _dateOnly(DateTime.now());
+    final date = !isDateSectionEnabled.value
+        ? _dateOnly(DateTime.now())
+        : customDate.value ??
+              (selectedDateIndex.value != null
+                  ? dateOptions[selectedDateIndex.value!]
+                  : _dateOnly(DateTime.now()));
 
     selectedSession.value = null;
     timeOptions.clear();
@@ -285,12 +328,14 @@ class AddPatientController extends GetxController {
     phoneError.value = Validators.syrianPhone(phoneController.text);
 
     dateError.value =
-        (isDateSectionEnabled.value && selectedDateIndex.value == null)
+        (isDateSectionEnabled.value &&
+            selectedDateIndex.value == null &&
+            customDate.value == null)
         ? 'يرجى اختيار تاريخ الموعد'
         : null;
 
     timeError.value =
-        (isTimeSectionEnabled.value && selectedTimeIndex.value == null)
+        (isTimeSectionEnabled.value && selectedRequestedTime == null)
         ? 'يرجى اختيار وقت الموعد'
         : null;
 
@@ -327,10 +372,7 @@ class AddPatientController extends GetxController {
       return const AddPatientSubmitFailure(message);
     }
 
-    final requestedTime =
-        isTimeSectionEnabled.value && selectedTimeIndex.value != null
-        ? timeOptions[selectedTimeIndex.value!]
-        : null;
+    final requestedTime = selectedRequestedTime;
 
     isSaving.value = true;
     try {
@@ -344,9 +386,10 @@ class AddPatientController extends GetxController {
       );
 
       final targetDate =
-          isDateSectionEnabled.value && selectedDateIndex.value != null
-          ? dateOptions[selectedDateIndex.value!]
-          : _dateOnly(DateTime.now());
+          customDate.value ??
+          (isDateSectionEnabled.value && selectedDateIndex.value != null
+              ? dateOptions[selectedDateIndex.value!]
+              : _dateOnly(DateTime.now()));
 
       Get.find<NotificationsController>().addPatientAddedNotification(
         patientName: nameController.text.trim(),

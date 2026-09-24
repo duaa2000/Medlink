@@ -10,6 +10,7 @@ class ApiException implements Exception {
     this.fieldErrors,
     this.capacityDetails,
     this.details,
+    this.postponement,
   });
 
   final String message;
@@ -29,6 +30,11 @@ class ApiException implements Exception {
   /// (STAFF_API_DOCS.md §7.9): `{max_patients, current:{...}, resulting:{...}}`.
   /// يُترك خامًا (لا نموذج مخصَّص) لأنه استخدام واحد محدود، لا شكل عام متكرر.
   final Map<String, dynamic>? capacityDetails;
+
+  /// `errors.postponement` — يصل حصرًا مع `POSTPONE_CONFIRMATION_REQUIRED`
+  /// (§7.7): عدد المواعيد المتأثرة، ولكل موعد وقته المنشور الآن وما سيصير
+  /// إليه. يُعرض للموظفة كما هو قبل أي تأكيد.
+  final Map<String, dynamic>? postponement;
 
   @override
   String toString() => message;

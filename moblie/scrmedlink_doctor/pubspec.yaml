@@ -42,6 +42,11 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
 
+  # يولّد أيقونة التطبيق (mipmap لأندرويد و AppIcon.appiconset لـiOS) من
+  # assets/icon/app_icon.png — راجع إعدادات flutter_launcher_icons أدناه.
+  # أداة تطوير فقط، لا يحتاجها التطبيق وقت التشغيل.
+  flutter_launcher_icons: ^0.14.3
+
   # The "flutter_lints" package below contains a set of recommended lints to
   # encourage good coding practices. The lint set provided by the package is
   # activated in the `analysis_options.yaml` file located at the root of your
@@ -51,6 +56,19 @@ dev_dependencies:
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
+
+# مصدر أيقونة التطبيق. تُولَّد بأمر `dart run flutter_launcher_icons`، ولا
+# تُعاد توليدها تلقائيًا — أعِد تشغيل الأمر بعد أي تغيير على الصورة.
+#
+# adaptive_icon_foreground نسخة بهامش أوسع: أندرويد يقتطع حواف الأيقونة
+# التكيّفية بأشكال مختلفة حسب الجهاز، فالهامش يمنع قصّ السهم أو السمّاعة.
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/icon/app_icon.png"
+  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_foreground: "assets/icon/app_icon_foreground.png"
+  remove_alpha_ios: true
 
 # The following section is specific to Flutter packages.
 flutter:
@@ -72,6 +90,7 @@ flutter:
 
   assets:
     - assets/images/
+    - assets/icon/
 
   # To add assets to your application, add an assets section, like this:
   # assets:
