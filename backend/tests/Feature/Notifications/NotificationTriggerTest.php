@@ -141,6 +141,33 @@ class NotificationTriggerTest extends TestCase
         $this->assertNull($toStaff[0]->patient_id);
     }
 
+    /**
+     * P7/P8 — the FCM payload must let the patient tell which appointment was
+     * cancelled: the doctor's name (public clinic-directory information, same
+     * policy as the postponement notice) and the visit's own attendee, which
+     * is not necessarily the account holder (family bookings).
+     */
+    public function test_a_cancellation_notice_names_the_doctor_and_the_attendee(): void
+    {
+        $session = $this->openSessionTomorrow();
+        $patient = Patient::factory()->create();
+        $visit = app(BookingService::class)->create(new BookingRequest(
+            sessionVisitId: (int) $session->id,
+            patient: $patient,
+            attendeeName: 'سارة أحمد',
+            bookedByStaff: null,
+        ));
+
+        app(VisitStatusService::class)->cancelByPatient($visit, null, Carbon::now());
+
+        Queue::assertPushed(SendFcmNotification::class, function (SendFcmNotification $job) use ($visit, $session) {
+            return $job->data['type'] === 'cancellation'
+                && $job->data['visit_id'] === (string) $visit->id
+                && $job->data['doctor_name'] === $session->clinic->doctor->full_name
+                && $job->data['attendee_name'] === 'سارة أحمد';
+        });
+    }
+
     /** P8 — a staff cancellation tells the patient, and does not alert the clinic to itself. */
     public function test_a_staff_cancellation_notifies_the_patient_only(): void
     {
