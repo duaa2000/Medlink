@@ -5,8 +5,22 @@ import 'package:get/get.dart';
 import '../../controllers/weekly_schedule_controller.dart';
 import 'home_screen.dart';
 
-class WeeklyScheduleScreen extends StatelessWidget {
+class WeeklyScheduleScreen extends StatefulWidget {
   const WeeklyScheduleScreen({super.key});
+
+  @override
+  State<WeeklyScheduleScreen> createState() => _WeeklyScheduleScreenState();
+}
+
+class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
+  /// يُحمَّل الجدول الحقيقي عند كل فتح للشاشة. بدونه تبدأ الأيام كلها
+  /// معطَّلة، فتفعيل يوم له قالب على الخادم يُرسَل كإنشاء جديد ويرفضه
+  /// الخادم بـ422 لتعارض الفترات (§6.2).
+  @override
+  void initState() {
+    super.initState();
+    controller.load();
+  }
 
   static const Color primary = Color(0xFF003E50);
   static const Color background = Color(0xFFEFFFFF);
@@ -56,8 +70,15 @@ class WeeklyScheduleScreen extends StatelessWidget {
             children: [
               _buildHeader(context),
               Expanded(
-                child: Obx(
-                  () => SingleChildScrollView(
+                child: Obx(() {
+                  if (controller.isLoading.value) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+                  final loadError = controller.loadError.value;
+                  if (loadError != null && loadError.isNotEmpty) {
+                    return _buildLoadErrorState(loadError);
+                  }
+                  return SingleChildScrollView(
                     physics: const BouncingScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(20, 24, 20, 30),
                     child: Column(
@@ -74,8 +95,8 @@ class WeeklyScheduleScreen extends StatelessWidget {
                         _buildSaveButton(context),
                       ],
                     ),
-                  ),
-                ),
+                  );
+                }),
               ),
             ],
           ),
@@ -451,33 +472,113 @@ class WeeklyScheduleScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildSaveButton(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      height: 57,
-      child: ElevatedButton(
-        onPressed: () {
-          if (!controller.validate()) return;
-
-          Navigator.pushAndRemoveUntil(
-            context,
-            MaterialPageRoute(builder: (context) => const HomeScreen()),
-            (route) => false,
-          );
-        },
-        style: ElevatedButton.styleFrom(
-          backgroundColor: primary,
-          foregroundColor: Colors.white,
-          elevation: 2,
-          shadowColor: Colors.black26,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        ),
-        child: const Text(
-          'حفظ البيانات',
-          textDirection: TextDirection.rtl,
-          style: TextStyle(fontFamily: 'Tajawal', fontSize: 29 / 2, fontWeight: FontWeight.w700),
+  Widget _buildLoadErrorState(String message) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              message,
+              textDirection: TextDirection.rtl,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontFamily: 'Tajawal',
+                fontSize: 14,
+                color: errorColor,
+              ),
+            ),
+            const SizedBox(height: 16),
+            ElevatedButton(
+              onPressed: controller.load,
+              style: ElevatedButton.styleFrom(backgroundColor: primary),
+              child: const Text(
+                'إعادة المحاولة',
+                style: TextStyle(color: Colors.white),
+              ),
+            ),
+          ],
         ),
       ),
+    );
+  }
+
+  Widget _buildSaveButton(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Obx(() {
+          final message = controller.saveError.value;
+          if (message == null || message.isEmpty) return const SizedBox.shrink();
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(
+              message,
+              textDirection: TextDirection.rtl,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontFamily: 'Tajawal',
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: errorColor,
+              ),
+            ),
+          );
+        }),
+        SizedBox(
+          width: double.infinity,
+          height: 57,
+          child: Obx(() {
+            final saving = controller.isSaving.value;
+            return ElevatedButton(
+              // الانتقال للرئيسية بعد نجاح الحفظ على الخادم فقط — لا يكفي
+              // نجاح التحقق المحلي كما كان سابقًا.
+              onPressed: saving
+                  ? null
+                  : () async {
+                      final navigator = Navigator.of(context);
+                      final saved = await controller.save();
+                      if (!saved) return;
+                      navigator.pushAndRemoveUntil(
+                        MaterialPageRoute(
+                          builder: (context) => const HomeScreen(),
+                        ),
+                        (route) => false,
+                      );
+                    },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: primary,
+                foregroundColor: Colors.white,
+                disabledBackgroundColor: primary,
+                elevation: 2,
+                shadowColor: Colors.black26,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                ),
+              ),
+              child: saving
+                  ? const SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.4,
+                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                      ),
+                    )
+                  : const Text(
+                      'حفظ البيانات',
+                      textDirection: TextDirection.rtl,
+                      style: TextStyle(
+                        fontFamily: 'Tajawal',
+                        fontSize: 29 / 2,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+            );
+          }),
+        ),
+      ],
     );
   }
 }

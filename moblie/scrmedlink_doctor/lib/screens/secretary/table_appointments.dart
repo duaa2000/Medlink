@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
-import '../../controllers/home_controller.dart';
+import '../../controllers/notifications_controller.dart';
 import '../../controllers/table_appointments_controller.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/utils/arabic_date.dart';
-import '../../models/patient_appointment.dart';
+import '../../models/queue_visit.dart';
+import '../../services/session_service.dart';
 import '../../widgets/appointment_list_item.dart';
 import 'postponing_appointments.dart';
 import 'setting1.dart';
@@ -36,43 +37,83 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
     );
   }
 
-  void _openPostponeScreen(PatientAppointment patient) {
-    Navigator.push(
+  Future<void> _openPostponeScreen(QueueVisit visit) async {
+    await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => PostponingAppointmentsScreen(appointments: [patient]),
+        builder: (context) => PostponingAppointmentsScreen(
+          initialSourceDate: controller.viewedDate.value,
+          preselectedVisitId: visit.id,
+        ),
       ),
     );
+    await controller.load();
   }
 
-  Future<void> _confirmCancel(PatientAppointment patient) async {
-    final confirmed = await showDialog<bool>(
+  /// الإلغاء يتطلب سببًا نصيًا مطلوبًا على الخادم (§8.2).
+  Future<void> _confirmCancel(QueueVisit visit) async {
+    final reasonController = TextEditingController();
+    final reason = await showDialog<String>(
       context: context,
       builder: (dialogContext) {
         return Directionality(
           textDirection: TextDirection.rtl,
-          child: AlertDialog(
-            title: const Text('إلغاء الموعد', textDirection: TextDirection.rtl),
-            content: Text(
-              'هل أنت متأكد من إلغاء موعد ${patient.name} نهائيًا؟',
-              textDirection: TextDirection.rtl,
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext, false),
-                child: const Text('تراجع'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext, true),
-                child: const Text('إلغاء الموعد', style: TextStyle(color: Color(0xFFD32F2F))),
-              ),
-            ],
+          child: StatefulBuilder(
+            builder: (context, setDialogState) {
+              final canSubmit = reasonController.text.trim().isNotEmpty;
+              return AlertDialog(
+                title: const Text('إلغاء الموعد'),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text('إلغاء موعد ${visit.patientName} نهائيًا.'),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: reasonController,
+                      textDirection: TextDirection.rtl,
+                      maxLength: 255,
+                      onChanged: (_) => setDialogState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'سبب الإلغاء (مطلوب)',
+                      ),
+                    ),
+                  ],
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext),
+                    child: const Text('تراجع'),
+                  ),
+                  TextButton(
+                    onPressed: canSubmit
+                        ? () => Navigator.pop(
+                            dialogContext,
+                            reasonController.text.trim(),
+                          )
+                        : null,
+                    child: const Text(
+                      'إلغاء الموعد',
+                      style: TextStyle(color: Color(0xFFD32F2F)),
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         );
       },
     );
 
-    if (confirmed == true) Get.find<HomeController>().cancelAppointment(patient);
+    reasonController.dispose();
+    if (reason == null) return;
+
+    await SessionService().cancelVisit(visit.id, reason);
+    Get.find<NotificationsController>().addAppointmentCancelledNotification(
+      patientName: visit.patientName,
+      reason: reason,
+    );
+    await controller.load();
   }
 
   Future<void> _openDatePicker() async {
@@ -185,6 +226,8 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
                       _buildDateActionsRow(),
                       const SizedBox(height: 18),
                       _buildSearchField(),
+                      const SizedBox(height: 12),
+                      _buildStatusFilters(),
                       const SizedBox(height: 22),
                       const Align(
                         alignment: Alignment.centerRight,
@@ -351,6 +394,24 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
             ],
           ),
         ),
+        const SizedBox(width: 14),
+        Obx(() {
+          // يظهر فقط حين تكون معروضًا يومًا آخر — عودة سريعة كما في الويب.
+          if (controller.isViewingToday) return const SizedBox.shrink();
+          return InkWell(
+            onTap: controller.goToToday,
+            child: const Text(
+              'اليوم',
+              textDirection: TextDirection.rtl,
+              style: TextStyle(
+                fontFamily: 'Tajawal',
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: AppColors.dark1Green,
+              ),
+            ),
+          );
+        }),
         const Spacer(),
         Obx(
           () => controller.isViewingToday
@@ -415,6 +476,102 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
   // قائمة المواعيد (نفس عنصر/قائمة خيارات الرئيسية)
   // =========================================================================
 
+  /// فلاتر الحالة + إظهار الملغاة — نفس مجموعة لوحة الويب حرفيًا. الفلترة
+  /// بالحالة محلية على ما وصل، بينما "إظهار الملغاة" خيار على الخادم
+  /// (`include_cancelled`) لأن الملغاة لا تصل أصلًا بدونه.
+  Widget _buildStatusFilters() {
+    const filters = <VisitStatus?>[
+      null,
+      VisitStatus.booked,
+      VisitStatus.inProgress,
+      VisitStatus.deferred,
+      VisitStatus.completed,
+      VisitStatus.noShow,
+      VisitStatus.cancelled,
+    ];
+
+    return Obx(() {
+      final selected = controller.statusFilter.value;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final filter in filters)
+                  if (filter != VisitStatus.cancelled ||
+                      controller.showCancelled.value)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 8),
+                      child: _buildFilterChip(
+                        label: filter?.label ?? 'الكل',
+                        isSelected: selected == filter,
+                        onTap: () => controller.setStatusFilter(filter),
+                      ),
+                    ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Switch(
+                value: controller.showCancelled.value,
+                activeThumbColor: AppColors.dark1Green,
+                onChanged: (value) {
+                  // الفلتر المختار قد يصبح مخفيًا عند الإخفاء.
+                  if (!value && selected == VisitStatus.cancelled) {
+                    controller.setStatusFilter(null);
+                  }
+                  controller.toggleShowCancelled(value);
+                },
+              ),
+              const Text(
+                'إظهار المواعيد الملغاة',
+                textDirection: TextDirection.rtl,
+                style: TextStyle(
+                  fontFamily: 'Tajawal',
+                  fontSize: 13,
+                  color: AppColors.navyBlue,
+                ),
+              ),
+            ],
+          ),
+        ],
+      );
+    });
+  }
+
+  Widget _buildFilterChip({
+    required String label,
+    required bool isSelected,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(20),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        decoration: BoxDecoration(
+          color: isSelected ? AppColors.navyBlue : AppColors.white,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: const Color(0xFFD6E0E0)),
+        ),
+        child: Text(
+          label,
+          textDirection: TextDirection.rtl,
+          style: TextStyle(
+            fontFamily: 'Tajawal',
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: isSelected ? AppColors.white : AppColors.navyBlue,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildAppointmentsList() {
     return Obx(() {
       final items = controller.appointmentsForViewedDate;
@@ -432,19 +589,17 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
       }
 
       return Column(
-        children: List.generate(items.length, (index) {
-          final patient = items[index];
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 11),
-            child: AppointmentListItem(
-              patient: patient,
-              displayNumber: index + 1,
-              onPreview: () => Get.find<HomeController>().moveToCurrent(patient),
-              onPostpone: () => _openPostponeScreen(patient),
-              onCancel: () => _confirmCancel(patient),
+        children: [
+          for (final visit in items)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 11),
+              child: AppointmentListItem(
+                visit: visit,
+                onPostpone: () => _openPostponeScreen(visit),
+                onCancel: () => _confirmCancel(visit),
+              ),
             ),
-          );
-        }),
+        ],
       );
     });
   }

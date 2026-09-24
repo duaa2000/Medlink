@@ -4,82 +4,174 @@ import 'package:get/get.dart';
 import '../../controllers/home_controller.dart';
 import '../../controllers/notifications_controller.dart';
 import '../../core/constants/app_colors.dart';
-import '../../models/patient_appointment.dart';
+import '../../models/queue_visit.dart';
 import '../../widgets/appointment_list_item.dart';
 import '../../widgets/notifications_bottom_sheet.dart';
 import 'add_patient.dart';
+import 'login_screen.dart';
 import 'postponing_appointments.dart';
 import 'setting1.dart';
 import 'table_appointments.dart';
 
-/// الشاشة الرئيسية. لها 3 حالات عرض بحسب [HomeController] (وليست 3 شاشات
-/// منفصلة تُفتح بالتنقّل — التصاميم الثلاث في screen_secrtary هي نفس
-/// الشاشة في 3 حالات مختلفة):
-/// 1. لا يوجد مرضى بعد (home_screen.jpg) → [_buildEmptyBody].
-/// 2. يوجد مرضى، لكن لم يُضغَط "ابدأ استقبال المواعيد" بعد (home_screen3.jpg)
-///    → [_buildQueueBody].
-/// 3. بدأ الاستقبال، هناك مريض حالي (home_screen1.jpg) → [_buildActiveSessionBody].
-class HomeScreen extends StatelessWidget {
+/// الشاشة الرئيسية — مقادة بالكامل من الخادم (STAFF_API_DOCS §7).
+///
+/// حالات العرض تُشتق من حالة الجلسة والطابور كما يرسلهما الخادم:
+/// لا جلسة اليوم / طابور فارغ / قبل البدء / جلسة جارية بمريض حالي /
+/// **الغرفة شاغرة** (بعد "لم يحضر" تحديدًا — راجع [_buildRoomFreeCard]).
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
   HomeController get controller => Get.find<HomeController>();
 
-  void _openSettings(BuildContext context) {
+  @override
+  void initState() {
+    super.initState();
+    controller.load();
+  }
+
+  // ===========================================================================
+  // التنقّل
+  // ===========================================================================
+
+  void _openSettings() {
     Navigator.push(
       context,
       MaterialPageRoute(builder: (context) => const GeneralSettingsScreen()),
     );
   }
 
-  void _openAddPatient(BuildContext context) {
-    Navigator.push(
+  Future<void> _openAddPatient() async {
+    await Navigator.push(
       context,
       MaterialPageRoute(builder: (context) => const AddPatientScreen()),
     );
+    // الموعد الجديد يُنشأ على الخادم، فالطابور يُقرأ من جديد بعد العودة.
+    await controller.load();
   }
 
-  void _openTableAppointments(BuildContext context) {
+  void _openTableAppointments() {
     Navigator.push(
       context,
       MaterialPageRoute(builder: (context) => const TableAppointmentsScreen()),
     );
   }
 
-  void _openPostponeScreen(BuildContext context, PatientAppointment patient) {
-    Navigator.push(
+  /// تأجيل موعد بعينه — يُفتَح مُحدَّدًا مسبقًا، تمامًا كرابط
+  /// `?visit=<id>&date=<today>` في لوحة الويب.
+  Future<void> _openPostponeScreen(QueueVisit visit) async {
+    await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => PostponingAppointmentsScreen(appointments: [patient]),
+        builder: (context) => PostponingAppointmentsScreen(
+          initialSourceDate: controller.today.value,
+          preselectedVisitId: visit.id,
+        ),
       ),
     );
+    await controller.load();
   }
 
-  /// زر "تأجيل المواعيد" بالشاشة الرئيسية: يؤجّل كل مواعيد اليوم دفعة
-  /// واحدة (بخلاف تأجيل موعد فرد واحد من قائمة خيارات المريض).
-  void _openBulkPostponeScreen(BuildContext context) {
-    Navigator.push(
+  /// "تأجيل المواعيد" من صف الأزرار — بلا تحديد مسبق، مطابقة لرابط الشريط
+  /// الجانبي في لوحة الويب (`route('staff.postpone')` بلا معاملات): تفتح
+  /// الشاشة على يوم اليوم وتختار الموظفة المواعيد بنفسها من القائمة.
+  Future<void> _openPostponeMenuScreen() async {
+    await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (context) =>
-            PostponingAppointmentsScreen(appointments: controller.todaysQueue),
+            PostponingAppointmentsScreen(initialSourceDate: controller.today.value),
       ),
     );
+    await controller.load();
   }
 
-  Future<void> _confirmCancel(
-    BuildContext context,
-    PatientAppointment patient,
-  ) async {
+  // ===========================================================================
+  // الحوارات
+  // ===========================================================================
+
+  /// الإلغاء يتطلب سببًا نصيًا يرسله الخادم كحقل مطلوب (§8.2)، فالحوار
+  /// يجمعه ولا يسمح بالمتابعة بدونه.
+  Future<void> _confirmCancel(QueueVisit visit) async {
+    final reasonController = TextEditingController();
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        return Directionality(
+          textDirection: TextDirection.rtl,
+          child: StatefulBuilder(
+            builder: (context, setDialogState) {
+              final canSubmit = reasonController.text.trim().isNotEmpty;
+              return AlertDialog(
+                title: const Text('إلغاء الموعد'),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text('إلغاء موعد ${visit.patientName} نهائيًا.'),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: reasonController,
+                      textDirection: TextDirection.rtl,
+                      maxLength: 255,
+                      onChanged: (_) => setDialogState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'سبب الإلغاء (مطلوب)',
+                        hintText: 'مثال: المريض اعتذر عن الحضور',
+                      ),
+                    ),
+                  ],
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext),
+                    child: const Text('تراجع'),
+                  ),
+                  TextButton(
+                    onPressed: canSubmit
+                        ? () => Navigator.pop(
+                            dialogContext,
+                            reasonController.text.trim(),
+                          )
+                        : null,
+                    child: const Text(
+                      'إلغاء الموعد',
+                      style: TextStyle(color: Color(0xFFD32F2F)),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        );
+      },
+    );
+
+    reasonController.dispose();
+    if (reason != null) await controller.cancelVisit(visit, reason);
+  }
+
+  /// "معاينة الآن": إن كان هناك مريض قيد المعاينة يرفض الخادم الطلب ويُعيد
+  /// اسمي المريضين، فنطلب تأكيدًا صريحًا لأن المتابعة **تُنهي معاينة
+  /// الأول** (§8.1a).
+  Future<void> _examineNow(QueueVisit visit) async {
+    final conflict = await controller.examineNow(visit);
+    if (conflict == null || !mounted) return;
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) {
         return Directionality(
           textDirection: TextDirection.rtl,
           child: AlertDialog(
-            title: const Text('إلغاء الموعد', textDirection: TextDirection.rtl),
+            title: const Text('يوجد مريض قيد المعاينة'),
             content: Text(
-              'هل أنت متأكد من إلغاء موعد ${patient.name} نهائيًا؟',
-              textDirection: TextDirection.rtl,
+              'المتابعة ستُنهي معاينة ${conflict.currentPatientName} '
+              'وتبدأ معاينة ${conflict.targetPatientName}.',
             ),
             actions: [
               TextButton(
@@ -88,8 +180,39 @@ class HomeScreen extends StatelessWidget {
               ),
               TextButton(
                 onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('إنهاء والبدء'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+
+    if (confirmed == true) {
+      await controller.examineNow(visit, confirmEndCurrent: true);
+    }
+  }
+
+  /// تسجيل الخروج بتأكيد: الإجراء يُبطل الجلسة على الخادم ويُعيد الموظفة
+  /// لشاشة الدخول، فالضغط الخاطئ عليه مكلف.
+  Future<void> _confirmLogout() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: const Text('تسجيل الخروج'),
+            content: const Text('سيتم إنهاء الجلسة والعودة لشاشة تسجيل الدخول.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('تراجع'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
                 child: const Text(
-                  'إلغاء الموعد',
+                  'تسجيل الخروج',
                   style: TextStyle(color: Color(0xFFD32F2F)),
                 ),
               ),
@@ -99,8 +222,22 @@ class HomeScreen extends StatelessWidget {
       },
     );
 
-    if (confirmed == true) controller.cancelAppointment(patient);
+    if (confirmed != true || !mounted) return;
+
+    final navigator = Navigator.of(context);
+    await controller.logout();
+
+    // إزالة كل الشاشات السابقة: العودة للخلف بعد الخروج يجب ألا تُظهر
+    // طابور الجلسة المنتهية.
+    navigator.pushAndRemoveUntil(
+      MaterialPageRoute(builder: (context) => const LoginScreen()),
+      (route) => false,
+    );
   }
+
+  // ===========================================================================
+  // البناء
+  // ===========================================================================
 
   @override
   Widget build(BuildContext context) {
@@ -112,18 +249,31 @@ class HomeScreen extends StatelessWidget {
           bottom: false,
           child: Column(
             children: [
-              _buildHeader(context),
+              _buildHeader(),
               Expanded(
                 child: Obx(() {
-                  // فارغة/قائمة يومية بحسب مواعيد اليوم فقط، لا كل المواعيد
-                  // بكل التواريخ (راجع HomeController.todaysQueue).
-                  if (controller.todaysQueue.isEmpty) {
-                    return _buildEmptyBody(context);
+                  if (controller.isLoading.value) {
+                    return const Center(child: CircularProgressIndicator());
                   }
-                  if (!controller.sessionStarted.value) {
-                    return _buildQueueBody(context);
-                  }
-                  return _buildActiveSessionBody(context);
+                  return RefreshIndicator(
+                    onRefresh: controller.load,
+                    child: SingleChildScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(
+                        parent: BouncingScrollPhysics(),
+                      ),
+                      padding: const EdgeInsets.fromLTRB(16, 24, 16, 30),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _buildSummaryLine(),
+                          const SizedBox(height: 20),
+                          _buildThreeButtonsRow(),
+                          const SizedBox(height: 20),
+                          ..._buildBodyForState(),
+                        ],
+                      ),
+                    ),
+                  );
                 }),
               ),
             ],
@@ -133,11 +283,46 @@ class HomeScreen extends StatelessWidget {
     );
   }
 
-  // =========================================================================
-  // Header (مشترك بين الحالات الثلاث)
-  // =========================================================================
+  List<Widget> _buildBodyForState() {
+    final loadError = controller.loadError.value;
+    if (loadError != null && loadError.isNotEmpty) {
+      return [_buildMessageCard(loadError, withRetry: true)];
+    }
+    if (!controller.hasSession) {
+      return [_buildMessageCard('لا يوجد دوام مسجَّل لهذا اليوم.')];
+    }
 
-  Widget _buildHeader(BuildContext context) {
+    return [
+      _buildSessionControls(),
+      _buildActionError(),
+      if (controller.currentPatient.value != null) ...[
+        const SizedBox(height: 4),
+        _buildSectionTitle('المريض الحالي'),
+        const SizedBox(height: 10),
+        _buildCurrentPatientCard(controller.currentPatient.value!),
+        const SizedBox(height: 24),
+      ] else if (controller.isRoomFree) ...[
+        const SizedBox(height: 4),
+        _buildRoomFreeCard(),
+        const SizedBox(height: 24),
+      ],
+      if (controller.visits.isEmpty)
+        _buildEmptyAppointmentsCard()
+      else ...[
+        _buildSectionTitle('قائمة المواعيد'),
+        const SizedBox(height: 10),
+        _buildQueueSearch(),
+        const SizedBox(height: 11),
+        _buildQueueList(),
+      ],
+    ];
+  }
+
+  // ===========================================================================
+  // الترويسة وسطر الملخّص
+  // ===========================================================================
+
+  Widget _buildHeader() {
     return Container(
       height: 85,
       width: double.infinity,
@@ -169,14 +354,27 @@ class HomeScreen extends StatelessWidget {
               ),
             ),
             IconButton(
-              onPressed: () => _openSettings(context),
+              onPressed: _confirmLogout,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+              tooltip: 'تسجيل الخروج',
+              icon: const Icon(
+                Icons.logout_rounded,
+                color: AppColors.white,
+                size: 25,
+              ),
+            ),
+            IconButton(
+              onPressed: _openSettings,
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
               icon: const Icon(Icons.settings_outlined, color: AppColors.white, size: 27),
             ),
             Obx(() {
+              // تنبيه محلي لِما وصل بعد آخر فتح للقائمة على هذا الجهاز —
+              // لا حالة قراءة على الخادم (§9.3).
               final hasNotifications =
-                  Get.find<NotificationsController>().items.isNotEmpty;
+                  Get.find<NotificationsController>().hasUnseen;
               return Stack(
                 clipBehavior: Clip.none,
                 children: [
@@ -205,38 +403,96 @@ class HomeScreen extends StatelessWidget {
     );
   }
 
-  // =========================================================================
-  // سطر التاريخ + إجمالي المواعيد (مشتق من عدد المرضى فعليًا، محدَّث تلقائيًا)
-  // =========================================================================
-
   Widget _buildSummaryLine() {
-    return Obx(
-      () => Column(
-        // start = يمين الشاشة تحت الاتجاه العام RTL (وليس end التي تعني
-        // يسارها) — راجع نفس الإصلاح في setting1.dart.
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            controller.dateLabel,
-            textDirection: TextDirection.rtl,
-            textAlign: TextAlign.right,
-            style: const TextStyle(
-              fontFamily: 'Tajawal',
-              fontSize: 14,
-              fontWeight: FontWeight.w500,
-              color: AppColors.navyBlue,
-            ),
+    // Directionality هنا rtl، وstart/end معكوسان عن الشكل المرئي:
+    // start == يمين الشاشة، وهو ما يطابق نصًّا يمينيّ المحاذاة.
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          controller.dateLabel,
+          textDirection: TextDirection.rtl,
+          textAlign: TextAlign.right,
+          style: const TextStyle(
+            fontFamily: 'Tajawal',
+            fontSize: 14,
+            fontWeight: FontWeight.w500,
+            color: AppColors.navyBlue,
           ),
-          const SizedBox(height: 4),
-          Text(
-            'إجمالي المواعيد المحجوزة: ${controller.totalBooked} مريض',
-            textDirection: TextDirection.rtl,
-            textAlign: TextAlign.right,
-            style: const TextStyle(
-              fontFamily: 'Tajawal',
-              fontSize: 17,
-              fontWeight: FontWeight.w500,
-              color: AppColors.navyBlue,
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            _buildFigure('إجمالي المواعيد', '${controller.totalBooked}'),
+            const SizedBox(width: 10),
+            _buildFigure('تمت معاينتهم', '${controller.completedCount}'),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// رقمان متجاوران بنفس ما تعرضه لوحة الويب في شريط الملخص.
+  Widget _buildFigure(String label, String value) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+        decoration: BoxDecoration(
+          color: AppColors.white,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              textDirection: TextDirection.rtl,
+              style: const TextStyle(
+                fontFamily: 'Tajawal',
+                fontSize: 12,
+                color: AppColors.darkGray,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              value,
+              style: const TextStyle(
+                fontFamily: 'Tajawal',
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                color: AppColors.navyBlue,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// بحث باسم المريض داخل الطابور — عرض فقط، لا يمسّ ترتيب الخادم.
+  Widget _buildQueueSearch() {
+    return Container(
+      height: 46,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: BoxDecoration(
+        color: AppColors.white,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.search_rounded, size: 20, color: AppColors.darkGray),
+          const SizedBox(width: 8),
+          Expanded(
+            child: TextField(
+              textDirection: TextDirection.rtl,
+              onChanged: controller.setSearchQuery,
+              style: const TextStyle(fontFamily: 'Tajawal', fontSize: 14),
+              decoration: const InputDecoration(
+                border: InputBorder.none,
+                isDense: true,
+                hintText: 'ابحث باسم المريض',
+                hintTextDirection: TextDirection.rtl,
+              ),
             ),
           ),
         ],
@@ -244,99 +500,298 @@ class HomeScreen extends StatelessWidget {
     );
   }
 
-  // =========================================================================
-  // صف الأزرار الثلاثة (جدول المواعيد / تأجيل المواعيد / إضافة مريض) —
-  // يُستخدم في حالتي "فارغة" و"قائمة قبل البدء".
-  // =========================================================================
+  Widget _buildSectionTitle(String title) {
+    return Align(
+      alignment: Alignment.centerRight,
+      child: Text(
+        title,
+        textDirection: TextDirection.rtl,
+        style: const TextStyle(
+          fontFamily: 'Tajawal',
+          fontSize: 20,
+          fontWeight: FontWeight.w700,
+          color: AppColors.navyBlue,
+        ),
+      ),
+    );
+  }
 
-  Widget _buildThreeButtonsRow(BuildContext context) {
+  // ===========================================================================
+  // أزرار الإجراءات الثلاثة
+  // ===========================================================================
+
+  Widget _buildThreeButtonsRow() {
     return Row(
       children: [
         Expanded(
-          child: _buildSecondaryActionButton(
+          child: _HomeActionButton(
             icon: Icons.calendar_month_rounded,
             label: 'جدول المواعيد',
-            onTap: () => _openTableAppointments(context),
+            onTap: _openTableAppointments,
           ),
         ),
         const SizedBox(width: 10),
         Expanded(
-          child: _buildSecondaryActionButton(
+          child: _HomeActionButton(
             icon: Icons.schedule_send_rounded,
             label: 'تأجيل المواعيد',
-            onTap: () => _openBulkPostponeScreen(context),
+            onTap: _openPostponeMenuScreen,
           ),
         ),
         const SizedBox(width: 10),
         Expanded(
-          child: _buildSecondaryActionButton(
+          child: _HomeActionButton(
             icon: Icons.person_add_alt_1_rounded,
             label: 'إضافة مريض',
-            onTap: () => _openAddPatient(context),
+            onTap: _openAddPatient,
           ),
         ),
       ],
     );
   }
 
-  /// الأزرار الثلاثة كلها بنفس المظهر: أبيض في الحالة العامة، ويتحول
-  /// لونها أخضر أثناء الضغط عليها فقط (InkWell splash/highlight)، لا
-  /// تمييز دائم لأي منها.
-  Widget _buildSecondaryActionButton({
-    required IconData icon,
-    required String label,
-    required VoidCallback onTap,
-  }) {
-    return Material(
-      color: AppColors.white,
-      borderRadius: BorderRadius.circular(15),
-      elevation: 1,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(15),
-        splashColor: AppColors.green.withValues(alpha: 0.3),
-        highlightColor: AppColors.green.withValues(alpha: 0.3),
-        onTap: onTap,
-        child: Container(
-          height: 85,
-          alignment: Alignment.center,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, color: AppColors.dark1Green, size: 26),
-              const SizedBox(height: 6),
-              Text(
-                label,
+  // ===========================================================================
+  // أزرار الجلسة: البدء (بـcan_start من الخادم) والإيقاف/الاستئناف
+  // ===========================================================================
+
+  Widget _buildSessionControls() {
+    final session = controller.session.value!;
+    final busy = controller.isBusy.value;
+
+    if (!session.isStarted) {
+      final plannedStart = session.plannedStartAt;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            height: 54,
+            child: ElevatedButton(
+              // التفعيل من can_start حصرًا: الخادم يملك توقيت العيادة
+              // ويرفض البدء المبكر بـ422 (§7.8).
+              onPressed: (!session.canStart || busy)
+                  ? null
+                  : controller.startSession,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.navyBlue,
+                foregroundColor: AppColors.white,
+                disabledBackgroundColor: AppColors.navyBlue.withValues(alpha: 0.4),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              ),
+              child: busy
+                  ? const SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.4,
+                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                      ),
+                    )
+                  : const Text(
+                      'ابدأ باستقبال المواعيد',
+                      style: TextStyle(
+                        fontFamily: 'Tajawal',
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+            ),
+          ),
+          if (!session.canStart && plannedStart != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                'يبدأ الدوام المخطط الساعة ${_formatClock(plannedStart)}',
+                textDirection: TextDirection.rtl,
                 textAlign: TextAlign.center,
                 style: const TextStyle(
                   fontFamily: 'Tajawal',
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.navyBlue,
+                  fontSize: 12,
+                  color: AppColors.darkGray,
                 ),
               ),
-            ],
+            ),
+          // التأخير الذي يراه المرضى أنفسهم، بخطوات 5 دقائق من الخادم (§7.8).
+          if (session.delayMinutes > 0)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                'الطبيب متأخر ${session.delayMinutes} دقيقة',
+                textDirection: TextDirection.rtl,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontFamily: 'Tajawal',
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFFB26A00),
+                ),
+              ),
+            ),
+          const SizedBox(height: 18),
+        ],
+      );
+    }
+
+    final startedAt = session.actualStartedAt;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                startedAt == null
+                    ? 'الجلسة جارية'
+                    : 'بدأت الجلسة ${_formatClock(startedAt)}',
+                textDirection: TextDirection.rtl,
+                style: const TextStyle(
+                  fontFamily: 'Tajawal',
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.dark1Green,
+                ),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: busy
+                  ? null
+                  : (session.isPaused
+                        ? controller.resumeSession
+                        : controller.pauseSession),
+              icon: Icon(
+                session.isPaused
+                    ? Icons.play_arrow_rounded
+                    : Icons.pause_rounded,
+                size: 20,
+              ),
+              label: Text(
+                session.isPaused ? 'استئناف' : 'إيقاف مؤقت',
+                style: const TextStyle(fontFamily: 'Tajawal', fontSize: 13),
+              ),
+            ),
+          ],
+        ),
+        if (session.isPaused)
+          const Padding(
+            padding: EdgeInsets.only(bottom: 6),
+            child: Text(
+              'الجلسة متوقفة مؤقتًا — لا تُقبل حجوزات جديدة حتى الاستئناف.',
+              textDirection: TextDirection.rtl,
+              style: TextStyle(
+                fontFamily: 'Tajawal',
+                fontSize: 12,
+                color: Color(0xFFB26A00),
+              ),
+            ),
           ),
+        const SizedBox(height: 10),
+      ],
+    );
+  }
+
+  static String _formatClock(DateTime time) {
+    final hour = time.hour % 12 == 0 ? 12 : time.hour % 12;
+    final minute = time.minute.toString().padLeft(2, '0');
+    final period = time.hour < 12 ? 'ص' : 'م';
+    return '$period ${hour.toString().padLeft(2, '0')}:$minute';
+  }
+
+  Widget _buildActionError() {
+    final message = controller.actionError.value;
+    if (message == null || message.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Text(
+        message,
+        textDirection: TextDirection.rtl,
+        textAlign: TextAlign.center,
+        style: const TextStyle(
+          fontFamily: 'Tajawal',
+          fontSize: 13,
+          fontWeight: FontWeight.w700,
+          color: Color(0xFFD32F2F),
         ),
       ),
     );
   }
 
-  // =========================================================================
-  // 1) الحالة الفارغة — لا يوجد مرضى (home_screen.jpg)
-  // =========================================================================
+  // ===========================================================================
+  // البطاقات
+  // ===========================================================================
 
-  Widget _buildEmptyBody(BuildContext context) {
-    return SingleChildScrollView(
-      physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(16, 24, 16, 30),
+  Widget _buildMessageCard(String message, {bool withRetry = false}) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 24),
+      decoration: BoxDecoration(
+        color: AppColors.white,
+        borderRadius: BorderRadius.circular(16),
+      ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _buildSummaryLine(),
-          const SizedBox(height: 20),
-          _buildThreeButtonsRow(context),
-          const SizedBox(height: 30),
-          _buildEmptyAppointmentsCard(),
+          Text(
+            message,
+            textDirection: TextDirection.rtl,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontFamily: 'Tajawal',
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+              color: Color(0xFF3D3D3D),
+            ),
+          ),
+          if (withRetry) ...[
+            const SizedBox(height: 16),
+            ElevatedButton(
+              onPressed: controller.load,
+              style: ElevatedButton.styleFrom(backgroundColor: AppColors.navyBlue),
+              child: const Text(
+                'إعادة المحاولة',
+                style: TextStyle(color: Colors.white),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// تظهر بعد "لم يحضر": الخادم يُفرغ الغرفة عمدًا بلا إدخال تلقائي لأحد،
+  /// لأن اختيار التالي في هذه الحالة قرار الموظفة لا قرار الترتيب (§8.1).
+  /// بدون هذه البطاقة يبدو الطابور متوقفًا بلا سبب ظاهر.
+  Widget _buildRoomFreeCard() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
+      decoration: BoxDecoration(
+        color: AppColors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFD4DDDD)),
+      ),
+      child: Column(
+        children: [
+          const Icon(Icons.meeting_room_outlined, size: 34, color: AppColors.dark1Green),
+          const SizedBox(height: 10),
+          const Text(
+            'لا يوجد مريض قيد المعاينة',
+            textDirection: TextDirection.rtl,
+            style: TextStyle(
+              fontFamily: 'Tajawal',
+              fontSize: 16,
+              fontWeight: FontWeight.w800,
+              color: AppColors.navyBlue,
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'اختر المريض التالي من القائمة بالضغط على "معاينة الآن".',
+            textDirection: TextDirection.rtl,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontFamily: 'Tajawal',
+              fontSize: 13,
+              color: Color(0xFF686868),
+            ),
+          ),
         ],
       ),
     );
@@ -345,7 +800,7 @@ class HomeScreen extends StatelessWidget {
   Widget _buildEmptyAppointmentsCard() {
     return Container(
       width: double.infinity,
-      height: 470,
+      padding: const EdgeInsets.symmetric(vertical: 60, horizontal: 24),
       decoration: BoxDecoration(
         color: AppColors.white,
         borderRadius: BorderRadius.circular(16),
@@ -355,28 +810,7 @@ class HomeScreen extends StatelessWidget {
       ),
       child: Column(
         children: [
-          const SizedBox(height: 104),
-          SizedBox(
-            width: 90,
-            height: 70,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                Icon(Icons.group_outlined, size: 62, color: Colors.grey.shade300),
-                Positioned(
-                  right: 2,
-                  top: 17,
-                  child: Container(
-                    width: 28,
-                    height: 28,
-                    color: AppColors.white,
-                    alignment: Alignment.center,
-                    child: Icon(Icons.close_rounded, size: 29, color: Colors.grey.shade700),
-                  ),
-                ),
-              ],
-            ),
-          ),
+          Icon(Icons.group_outlined, size: 62, color: Colors.grey.shade300),
           const SizedBox(height: 24),
           const Text(
             'لا يوجد مرضى',
@@ -390,20 +824,17 @@ class HomeScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 9),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 45),
-            child: Text(
-              'قائمة الانتظار فارغة حالياً، يمكنك إضافة مريض '
-              'جديد أو مراجعة المواعيد القادمة.',
-              textDirection: TextDirection.rtl,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontFamily: 'Tajawal',
-                fontSize: 13,
-                height: 1.8,
-                fontWeight: FontWeight.w400,
-                color: Color(0xFF686868),
-              ),
+          const Text(
+            'قائمة الانتظار فارغة حالياً، يمكنك إضافة مريض '
+            'جديد أو مراجعة المواعيد القادمة.',
+            textDirection: TextDirection.rtl,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontFamily: 'Tajawal',
+              fontSize: 13,
+              height: 1.8,
+              fontWeight: FontWeight.w400,
+              color: Color(0xFF686868),
             ),
           ),
         ],
@@ -411,118 +842,9 @@ class HomeScreen extends StatelessWidget {
     );
   }
 
-  // =========================================================================
-  // 2) يوجد مرضى، الاستقبال لم يبدأ بعد (home_screen3.jpg)
-  // =========================================================================
+  Widget _buildCurrentPatientCard(QueueVisit patient) {
+    final busy = controller.isBusy.value;
 
-  Widget _buildQueueBody(BuildContext context) {
-    return SingleChildScrollView(
-      physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(16, 24, 16, 30),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _buildSummaryLine(),
-          const SizedBox(height: 20),
-          _buildThreeButtonsRow(context),
-          const SizedBox(height: 22),
-          SizedBox(
-            width: double.infinity,
-            height: 54,
-            child: ElevatedButton(
-              onPressed: controller.startReceiving,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.navyBlue,
-                foregroundColor: AppColors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              ),
-              child: const Text(
-                'ابدأ باستقبال المواعيد',
-                style: TextStyle(
-                  fontFamily: 'Tajawal',
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 24),
-          const Align(
-            alignment: Alignment.centerRight,
-            child: Text(
-              'قائمة المواعيد',
-              textDirection: TextDirection.rtl,
-              style: TextStyle(
-                fontFamily: 'Tajawal',
-                fontSize: 20,
-                fontWeight: FontWeight.w700,
-                color: AppColors.navyBlue,
-              ),
-            ),
-          ),
-          const SizedBox(height: 11),
-          Obx(() => _buildReorderableQueue(context, numberOffset: 1)),
-        ],
-      ),
-    );
-  }
-
-  // =========================================================================
-  // 3) بدأ الاستقبال — يوجد مريض حالي (home_screen1.jpg)
-  // =========================================================================
-
-  Widget _buildActiveSessionBody(BuildContext context) {
-    final current = controller.currentPatient;
-
-    return SingleChildScrollView(
-      physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(16, 24, 16, 30),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _buildSummaryLine(),
-          const SizedBox(height: 20),
-          _buildThreeButtonsRow(context),
-          const SizedBox(height: 24),
-          if (current != null) ...[
-            const Align(
-              alignment: Alignment.centerRight,
-              child: Text(
-                'المريض الحالي',
-                textDirection: TextDirection.rtl,
-                style: TextStyle(
-                  fontFamily: 'Tajawal',
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.navyBlue,
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            _buildCurrentPatientCard(current),
-            const SizedBox(height: 24),
-          ],
-          const Align(
-            alignment: Alignment.centerRight,
-            child: Text(
-              'قائمة المواعيد',
-              textDirection: TextDirection.rtl,
-              style: TextStyle(
-                fontFamily: 'Tajawal',
-                fontSize: 20,
-                fontWeight: FontWeight.w700,
-                color: AppColors.navyBlue,
-              ),
-            ),
-          ),
-          const SizedBox(height: 11),
-          Obx(() => _buildReorderableQueue(context, numberOffset: 2)),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildCurrentPatientCard(PatientAppointment patient) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(14, 12, 16, 12),
@@ -544,7 +866,7 @@ class HomeScreen extends StatelessWidget {
                 child: Padding(
                   padding: const EdgeInsets.only(left: 8),
                   child: Text(
-                    patient.name,
+                    patient.patientName,
                     textAlign: TextAlign.right,
                     style: const TextStyle(
                       fontFamily: 'Tajawal',
@@ -560,7 +882,7 @@ class HomeScreen extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            patient.phone,
+            patient.patientPhone,
             textAlign: TextAlign.right,
             style: const TextStyle(
               fontFamily: 'Tajawal',
@@ -584,8 +906,10 @@ class HomeScreen extends StatelessWidget {
                       ),
                       borderRadius: BorderRadius.circular(16),
                     ),
+                    // إنهاء المعاينة يُدخل المريض التالي تلقائيًا على
+                    // الخادم — لا إجراء إضافي من الواجهة (§8.1).
                     child: TextButton(
-                      onPressed: controller.finishCurrentExamination,
+                      onPressed: busy ? null : controller.completeCurrent,
                       style: TextButton.styleFrom(foregroundColor: AppColors.white),
                       child: const Text(
                         'انتهت المعاينة',
@@ -604,7 +928,31 @@ class HomeScreen extends StatelessWidget {
                 child: SizedBox(
                   height: 52,
                   child: OutlinedButton(
-                    onPressed: controller.markCurrentAsNoShow,
+                    onPressed: busy ? null : () => _openPostponeScreen(patient),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.navyBlue,
+                      side: const BorderSide(color: Color(0xFFD4DDDD)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                    ),
+                    child: const Text(
+                      'تأجيل',
+                      style: TextStyle(
+                        fontFamily: 'Tajawal',
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: SizedBox(
+                  height: 52,
+                  child: OutlinedButton(
+                    onPressed: busy ? null : controller.markCurrentAsNoShow,
                     style: OutlinedButton.styleFrom(
                       foregroundColor: AppColors.navyBlue,
                       side: const BorderSide(color: Color(0xFFD4DDDD)),
@@ -628,44 +976,117 @@ class HomeScreen extends StatelessWidget {
     );
   }
 
-  // =========================================================================
-  // قائمة المواعيد القابلة لإعادة الترتيب بالسحب (مشتركة بين الحالتين 2 و3)
-  // =========================================================================
-
-  Widget _buildReorderableQueue(BuildContext context, {required int numberOffset}) {
-    final items = controller.remainingQueue;
+  /// الترتيب كما أرسله الخادم حرفيًا (`internal_queue_number` تصاعديًا).
+  /// لا سحب لإعادة الترتيب: لا يوجد endpoint لذلك، والتوثيق يمنع أن يحسب
+  /// العميل ترتيب الطابور محليًا (§7.3).
+  Widget _buildQueueList() {
+    final items = controller.filteredQueue;
 
     if (items.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 12),
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
         child: Text(
-          'لا يوجد مرضى آخرون في القائمة حاليًا.',
+          controller.searchQuery.value.trim().isEmpty
+              ? 'لا يوجد مرضى آخرون في القائمة حاليًا.'
+              : 'لا نتائج مطابقة للبحث.',
           textDirection: TextDirection.rtl,
           textAlign: TextAlign.center,
-          style: TextStyle(fontFamily: 'Tajawal', fontSize: 13, color: AppColors.darkGray),
+          style: const TextStyle(
+            fontFamily: 'Tajawal',
+            fontSize: 13,
+            color: AppColors.darkGray,
+          ),
         ),
       );
     }
 
-    return ReorderableListView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      itemCount: items.length,
-      onReorder: controller.reorderRemaining,
-      itemBuilder: (context, index) {
-        final patient = items[index];
-        return Padding(
-          key: ObjectKey(patient),
-          padding: const EdgeInsets.only(bottom: 11),
-          child: AppointmentListItem(
-            patient: patient,
-            displayNumber: index + numberOffset,
-            onPreview: () => controller.moveToCurrent(patient),
-            onPostpone: () => _openPostponeScreen(context, patient),
-            onCancel: () => _confirmCancel(context, patient),
+    return Column(
+      children: [
+        for (final visit in items)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 11),
+            child: AppointmentListItem(
+              visit: visit,
+              onExamineNow: () => _examineNow(visit),
+              onPostpone: () => _openPostponeScreen(visit),
+              onCancel: () => _confirmCancel(visit),
+            ),
           ),
-        );
+      ],
+    );
+  }
+}
+
+// =============================================================================
+// زر من الأزرار الثلاثة — أبيض دومًا، ويتحوّل للأخضر أثناء لمسه فعليًا
+// (تغذية راجعة لمسّية بدل موجة Material الرمادية)، ويعود أبيض فور رفع
+// الإصبع أو إلغاء اللمس.
+// =============================================================================
+
+class _HomeActionButton extends StatefulWidget {
+  const _HomeActionButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  State<_HomeActionButton> createState() => _HomeActionButtonState();
+}
+
+class _HomeActionButtonState extends State<_HomeActionButton> {
+  bool _pressed = false;
+
+  void _setPressed(bool value) {
+    if (_pressed != value) setState(() => _pressed = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final background = _pressed ? AppColors.dark1Green : AppColors.white;
+    final foreground = _pressed ? AppColors.white : AppColors.navyBlue;
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) => _setPressed(true),
+      onTapCancel: () => _setPressed(false),
+      onTapUp: (_) {
+        _setPressed(false);
+        widget.onTap();
       },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 120),
+        height: 85,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: background,
+          borderRadius: BorderRadius.circular(15),
+          boxShadow: const [
+            BoxShadow(color: Color(0x25000000), blurRadius: 3, offset: Offset(0, 2)),
+          ],
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(widget.icon, color: foreground, size: 26),
+            const SizedBox(height: 6),
+            Text(
+              widget.label,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontFamily: 'Tajawal',
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: foreground,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

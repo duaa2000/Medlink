@@ -27,6 +27,12 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
   );
 
   @override
+  void initState() {
+    super.initState();
+    controller.load();
+  }
+
+  @override
   void dispose() {
     Get.delete<GeneralSettingsController>();
     super.dispose();
@@ -35,23 +41,18 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
   Future<void> selectTime({required bool isFrom}) async {
     final selected = await showTimePicker(
       context: context,
-      initialTime: isFrom ? controller.fromTime.value : controller.toTime.value,
+      initialTime: controller.fromTime.value,
       builder: (context, child) {
         return Directionality(textDirection: TextDirection.rtl, child: child!);
       },
     );
 
-    if (selected == null) return;
-
-    if (isFrom) {
-      controller.setFromTime(selected);
-    } else {
-      controller.setToTime(selected);
-    }
+    if (selected != null) controller.setFromTime(selected);
   }
 
-  void _handleContinuePressed() {
-    if (!controller.validate()) return;
+  Future<void> _handleContinuePressed() async {
+    final saved = await controller.save();
+    if (!saved || !mounted) return;
 
     // تمرير حالة مفتاح "الإعدادات اليومية" لشاشة الجدول الأسبوعي — تتحكم
     // بإمكانية تعديل "عدد المرضى الكلي" هناك يدويًا (راجع
@@ -78,21 +79,33 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
             children: [
               _buildHeader(),
               Expanded(
-                child: SingleChildScrollView(
-                  physics: const BouncingScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(23, 26, 23, 30),
-                  child: Column(
-                    children: [
-                      _buildSteps(),
-                      const SizedBox(height: 28),
-                      _buildDailySettings(),
-                      const SizedBox(height: 20),
-                      _buildDefaultsCard(),
-                      const SizedBox(height: 20),
-                      _buildContinueButton(),
-                    ],
-                  ),
-                ),
+                child: Obx(() {
+                  if (controller.isLoading.value) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+
+                  final loadError = controller.loadError.value;
+                  if (loadError != null && loadError.isNotEmpty) {
+                    return _buildLoadErrorState(loadError);
+                  }
+
+                  return SingleChildScrollView(
+                    physics: const BouncingScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(23, 26, 23, 30),
+                    child: Column(
+                      children: [
+                        _buildSteps(),
+                        const SizedBox(height: 28),
+                        _buildDailySettings(),
+                        const SizedBox(height: 20),
+                        _buildDefaultsCard(),
+                        const SizedBox(height: 20),
+                        _buildSaveError(),
+                        _buildContinueButton(),
+                      ],
+                    ),
+                  );
+                }),
               ),
             ],
           ),
@@ -210,6 +223,90 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
         _buildExaminationCostField(),
         const SizedBox(height: 18),
         _buildDurationField(),
+        const SizedBox(height: 18),
+        _buildAdvanceDaysField(),
+      ],
+    );
+  }
+
+  /// `advance_booking_window_days` — كم يومًا مقدمًا يُسمح للمريض بالحجز
+  /// (1-180 على الخادم). الأيام المعطَّلة لا تُحتسب ضمن هذا العدد.
+  Widget _buildAdvanceDaysField() {
+    return Obx(
+      () => _buildLabeledField(
+        label: 'مدة الحجز المسبق (بالأيام)',
+        errorText: controller.advanceDaysError.value,
+        child: TextField(
+          controller: controller.advanceDaysController,
+          keyboardType: TextInputType.number,
+          textDirection: TextDirection.rtl,
+          textAlign: TextAlign.right,
+          inputFormatters: [
+            FilteringTextInputFormatter.digitsOnly,
+            LengthLimitingTextInputFormatter(3),
+          ],
+          style: const TextStyle(
+            fontFamily: 'Tajawal',
+            fontSize: 16,
+            fontWeight: FontWeight.w600,
+            color: textColor,
+          ),
+          decoration: const InputDecoration(
+            border: InputBorder.none,
+            isDense: true,
+            hintText: '7',
+            contentPadding: EdgeInsets.symmetric(vertical: 12),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// غلاف موحّد بنفس شكل بطاقات الحقول القائمة (خلفية فاتحة + عنوان فوقه).
+  Widget _buildLabeledField({
+    required String label,
+    required Widget child,
+    String? errorText,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Align(
+          alignment: Alignment.centerRight,
+          child: Text(
+            label,
+            textDirection: TextDirection.rtl,
+            style: const TextStyle(
+              fontFamily: 'Tajawal',
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: secondaryText,
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: fieldBackground,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: child,
+        ),
+        if (errorText != null && errorText.isNotEmpty)
+          Padding(
+            padding: const EdgeInsetsDirectional.only(top: 6, start: 4),
+            child: Text(
+              errorText,
+              textDirection: TextDirection.rtl,
+              textAlign: TextAlign.right,
+              style: const TextStyle(
+                color: errorColor,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -240,29 +337,129 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
             ),
             const SizedBox(height: 12),
             Obx(
-              () => Row(
-                children: [
-                  Expanded(
-                    child: _buildTimeField(
-                      label: 'من الساعة',
-                      value: controller.formatTime(controller.fromTime.value),
-                      icon: Icons.access_time_rounded,
-                      onTap: () => selectTime(isFrom: true),
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: _buildTimeField(
-                      label: 'إلى الساعة',
-                      value: controller.formatTime(controller.toTime.value),
-                      icon: Icons.access_time_rounded,
-                      onTap: () => selectTime(isFrom: false),
-                    ),
-                  ),
-                ],
+              () => _buildTimeField(
+                label: 'يُفتح الحجز الساعة',
+                value: controller.formatTime(controller.fromTime.value),
+                icon: Icons.access_time_rounded,
+                onTap: () => selectTime(isFrom: true),
               ),
             ),
+            const SizedBox(height: 14),
+            // لا حقل لوقت الإغلاق: الخادم يغلق النافذة تلقائيًا، فعرض تحكّم
+            // فيه يوهم الموظفة بسلطة لا تملكها. نفس ما فعلته لوحة الويب:
+            // استبدلت الحقل بهذه الملاحظة حرفيًا.
+            _buildClosingNote(),
+            const SizedBox(height: 16),
+            _buildOpensDaySelector(),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildClosingNote() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: fieldBackground,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.info_outline_rounded, size: 18, color: primary),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text(
+              'يتوقف قبول الحجوزات اليومية تلقائياً عند أول ما يحدث من '
+              'الثلاثة: بلوغ منتصف مدة الجلسة المحددة، أو اكتمال عدد '
+              'الحجوزات المتاحة لليوم، أو إيقافك اليدوي للاستقبال.',
+              textDirection: TextDirection.rtl,
+              style: TextStyle(
+                fontFamily: 'Tajawal',
+                fontSize: 12,
+                height: 1.6,
+                color: secondaryText,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// `daily_booking_opens_days_before` — الخادم يقبل 0 أو 1 حصرًا، فالخياران
+  /// هنا ليسا تبسيطًا للواجهة بل كامل ما يقبله العقد (STAFF_API_DOCS §5.1).
+  Widget _buildOpensDaySelector() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Align(
+          alignment: Alignment.centerRight,
+          child: Text(
+            'يبدأ قبول المواعيد في',
+            textAlign: TextAlign.right,
+            style: TextStyle(
+              fontFamily: 'Tajawal',
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: secondaryText,
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Obx(
+          () => Row(
+            children: [
+              Expanded(
+                child: _buildDayChoice(
+                  label: 'صباح اليوم نفسه',
+                  selected: controller.opensDaysBefore.value == 0,
+                  onTap: () => controller.setOpensDaysBefore(0),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _buildDayChoice(
+                  label: 'مساء اليوم السابق',
+                  selected: controller.opensDaysBefore.value == 1,
+                  onTap: () => controller.setOpensDaysBefore(1),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDayChoice({
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        height: 46,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: selected ? primary : fieldBackground,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: selected ? primary : fieldBackground),
+        ),
+        child: Text(
+          label,
+          textDirection: TextDirection.rtl,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontFamily: 'Tajawal',
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: selected ? Colors.white : primary,
+          ),
         ),
       ),
     );
@@ -585,30 +782,96 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
     });
   }
 
-  Widget _buildContinueButton() {
-    return SizedBox(
-      width: double.infinity,
-      height: 57,
-      child: ElevatedButton(
-        onPressed: _handleContinuePressed,
-        style: ElevatedButton.styleFrom(
-          backgroundColor: primary,
-          foregroundColor: Colors.white,
-          elevation: 2,
-          shadowColor: Colors.black26,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
-        ),
-        child: const Text(
-          'المتابعة للجدول الأسبوعي',
-          style: TextStyle(
-            fontFamily: 'Tajawal',
-            fontSize: 17,
-            fontWeight: FontWeight.w700,
-          ),
+  Widget _buildLoadErrorState(String message) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              message,
+              textDirection: TextDirection.rtl,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontFamily: 'Tajawal',
+                fontSize: 14,
+                color: errorColor,
+              ),
+            ),
+            const SizedBox(height: 16),
+            ElevatedButton(
+              onPressed: controller.load,
+              style: ElevatedButton.styleFrom(backgroundColor: primary),
+              child: const Text(
+                'إعادة المحاولة',
+                style: TextStyle(color: Colors.white),
+              ),
+            ),
+          ],
         ),
       ),
     );
+  }
+
+  Widget _buildSaveError() {
+    return Obx(() {
+      final message = controller.saveError.value;
+      if (message == null || message.isEmpty) return const SizedBox.shrink();
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Text(
+          message,
+          textDirection: TextDirection.rtl,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontFamily: 'Tajawal',
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: errorColor,
+          ),
+        ),
+      );
+    });
+  }
+
+  Widget _buildContinueButton() {
+    return Obx(() {
+      final saving = controller.isSaving.value;
+      return SizedBox(
+        width: double.infinity,
+        height: 57,
+        child: ElevatedButton(
+          onPressed: saving ? null : _handleContinuePressed,
+          style: ElevatedButton.styleFrom(
+            backgroundColor: primary,
+            foregroundColor: Colors.white,
+            disabledBackgroundColor: primary,
+            elevation: 2,
+            shadowColor: Colors.black26,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+            ),
+          ),
+          child: saving
+              ? const SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.4,
+                    valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                  ),
+                )
+              : const Text(
+                  'المتابعة للجدول الأسبوعي',
+                  style: TextStyle(
+                    fontFamily: 'Tajawal',
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+        ),
+      );
+    });
   }
 }
