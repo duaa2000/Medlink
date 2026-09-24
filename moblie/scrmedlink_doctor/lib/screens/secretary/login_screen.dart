@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:get/get.dart';
 
 import '../../controllers/login_controller.dart';
 import '../../core/constants/app_colors.dart';
+import '../../services/push_notification_service.dart';
 import 'home_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -27,6 +29,11 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<void> _handleLoginPressed() async {
     final result = await controller.submit();
     if (result == null || !mounted) return;
+
+    // بعد الدخول حصرًا — يحتاج توكن مصادقة صالحًا ليربط توكن الجهاز
+    // بالموظفة الصحيحة. لا يُنتظَر (لا يجب أن يؤخّر الوصول للتطبيق ولا
+    // يفشل الدخول لو رفضت الموظفة إذن الإشعارات أو تعذّر التسجيل).
+    unawaited(PushNotificationService.instance.registerDevice());
 
     // نفس وجهة الجلسة المحفوظة في main.dart (HomeScreen) — لا فرق بين
     // "دخول جديد الآن" و"عودة بجلسة محفوظة سابقًا". التوجيه القديم لشاشة

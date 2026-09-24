@@ -1,13 +1,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Android 13+ (API 33) يتطلب إذنًا وقت التشغيل لعرض الإشعارات —
+         FirebaseMessaging.requestPermission() يطلبه، لكن الإذن نفسه يجب
+         أن يكون معلَنًا هنا أولًا وإلا رُفض صامتًا. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+
     <application
         android:label="MedLinkDoctor"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher"
-        android:usesCleartextTraffic="true">
-        <!-- usesCleartextTraffic مفعّل مؤقتًا للتطوير فقط: الباكند المحلي
-             حاليًا http (بلا TLS)، وAndroid 9+ (API 28+) يحجب طلبات http
-             العادية افتراضيًا. يجب إزالة هذا السطر عند الانتقال لبيئة
-             إنتاج حقيقية تستخدم https. -->
+        android:icon="@mipmap/ic_launcher">
+        <!-- usesCleartextTraffic أُزيل: الافتراضي الآن https://medlink-sy.com
+             (راجع ApiConstants.baseUrl)، ولا حاجة لفتح http عادي في بناء
+             الإنتاج. اختبار باكند محلي عبر http يحتاج إعادته مؤقتًا. -->
 
         <activity
             android:name=".MainActivity"

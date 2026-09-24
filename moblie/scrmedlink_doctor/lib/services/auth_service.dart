@@ -145,10 +145,43 @@ class AuthService {
       }
     } on TimeoutException {
       throw const AuthException('انتهت مهلة الاتصال بالخادم، تحقق من شبكتك.');
+    } on SocketException catch (e) {
+      // فشل حقيقي على مستوى الشبكة: تعذّر الوصول للخادم إطلاقًا (DNS، لا
+      // إنترنت، أو الخادم غير قابل للوصول من هذه الشبكة تحديدًا).
+      _logAuthFailure('SocketException', e);
+      throw const AuthException('لا يمكن الاتصال بالخادم، تحقق من اتصال الإنترنت.');
+    } on HandshakeException catch (e) {
+      // فشل مصافحة TLS — شهادة غير موثوقة أو ساعة الجهاز/التاريخ خاطئة، لا
+      // "لا إنترنت"؛ رسالة مختلفة عمدًا لأن الحل مختلف تمامًا.
+      _logAuthFailure('HandshakeException', e);
+      throw const AuthException(
+        'تعذّر التحقق من أمان الاتصال بالخادم (TLS). تأكد أن تاريخ/ساعة '
+        'الجهاز صحيحان وحاول مجددًا.',
+      );
+    } on FormatException catch (e) {
+      // وصل ردّ من الخادم لكنه ليس JSON صالحًا — خطأ خادم لا شبكة.
+      _logAuthFailure('FormatException (JSON غير صالح)', e);
+      throw const AuthException('استجابة غير متوقَّعة من الخادم، حاول مجددًا.');
+    } on TypeError catch (e) {
+      // JSON صالح لكن بشكل لا يطابق المتوقَّع (حقل مفقود/بنوع مختلف) —
+      // عقد الـAPI اختلف أو تغيّر؛ ليس مشكلة شبكة إطلاقًا.
+      _logAuthFailure('TypeError (شكل استجابة غير متوقَّع)', e);
+      throw const AuthException('استجابة غير متوقَّعة من الخادم، حاول مجددًا.');
     } catch (e) {
       if (e is AuthException) rethrow;
+      _logAuthFailure('استثناء غير مصنَّف', e);
       throw const AuthException('لا يمكن الاتصال بالخادم، تحقق من اتصال الإنترنت.');
     }
+  }
+
+  /// يطبع السبب **الحقيقي** لفشل تسجيل الدخول في طرفية `flutter run` —
+  /// المستخدمة تلقّت رسالة عربية عامة متعمَّدة (§ الأمان: لا نكشف تفاصيل
+  /// تقنية لها)، لكن أثناء التطوير/التشخيص هذا يوفّر تخمين السبب من رسالة
+  /// غامضة واحدة ("تحقق من الإنترنت") قد تُخفي خطأ شبكة حقيقيًا أو خللًا
+  /// في شكل الاستجابة نفسها — سببان مختلفان تمامًا بحلّين مختلفين.
+  void _logAuthFailure(String kind, Object error) {
+    // ignore: avoid_print
+    print('[AuthService.loginStaff] فشل ($kind): $error');
   }
 
   /// تسجيل الخروج: يُبلغ الخادم ليُبطل التوكنين، ثم يمسح المحفوظ محليًا.

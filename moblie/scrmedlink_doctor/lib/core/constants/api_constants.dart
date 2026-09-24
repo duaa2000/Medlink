@@ -104,4 +104,9 @@ class ApiConstants {
   /// إلغاء موعد — يتطلب سببًا نصيًا (§8.2).
   static String visitCancelEndpoint(int visitId) =>
       '$_normalizedBaseUrl/api/v1/staff/visits/$visitId/cancel';
+
+  /// تسجيل توكن FCM لهذا الجهاز — upsert آمن عند كل إقلاع
+  /// (docs/mobile/STAFF_APP_PUSH_NOTIFICATIONS.md §3.4).
+  static String get staffDeviceTokensEndpoint =>
+      '$_normalizedBaseUrl/api/v1/staff/device-tokens';
 }
