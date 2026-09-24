@@ -416,6 +416,36 @@ class StaffEndpointsTest extends TestCase
         $this->assertSame(['daily', 'advance', 'daily'], array_column($items, 'booking_channel'));
     }
 
+    public function test_the_queue_view_does_not_issue_a_query_per_visit(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+
+        for ($i = 0; $i < 12; $i++) {
+            Visit::factory()->forSession($session)->create();
+        }
+
+        \DB::enableQueryLog();
+        \DB::flushQueryLog();
+
+        $this->getJson("/api/v1/staff/sessions/{$session->id}/visits")->assertOk();
+
+        $queries = array_column(\DB::getQueryLog(), 'query');
+        \DB::disableQueryLog();
+
+        // ExpectedTimeResolver::forVisit() reads `$visit->sessionVisit` and
+        // `$session->clinic` for every one of the 12 visits above. If either
+        // relation is lazy-loaded per row instead of reused from the
+        // already-known route-bound session, `clinics` and the session's own
+        // `visits` (for the ordered-keys/cascade load) are each queried once
+        // per visit instead of once for the whole response.
+        $clinicQueries = array_filter($queries, static fn (string $q): bool => str_contains($q, 'from `clinics`'));
+        $this->assertCount(1, $clinicQueries, 'expected exactly one `clinics` query, got: '.implode(' | ', $clinicQueries));
+
+        $sessionVisitLookups = array_filter($queries, static fn (string $q): bool => str_contains($q, 'from `session_visits`'));
+        $this->assertCount(1, $sessionVisitLookups, 'expected exactly one `session_visits` lookup (route binding), got: '.implode(' | ', $sessionVisitLookups));
+    }
+
     public function test_cancelled_appointments_are_hidden_but_keep_their_number(): void
     {
         $staff = $this->actingAsStaff();

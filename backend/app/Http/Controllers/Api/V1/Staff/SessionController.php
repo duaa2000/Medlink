@@ -168,6 +168,8 @@ class SessionController extends Controller
         $validated = $request->validated();
         $includeCancelled = filter_var($validated['include_cancelled'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
+        $sessionVisit->loadMissing('clinic');
+
         $query = Visit::query()
             ->where('session_visit_id', $sessionVisit->id)
             ->with(['clinicPatient.patient', 'bookedByStaff'])
@@ -182,6 +184,13 @@ class SessionController extends Controller
         }
 
         $visits = $query->get();
+
+        // $sessionVisit is already the fully-loaded session for every row in
+        // this list (route model binding), so reuse it instead of letting
+        // each StaffVisitResource -> ExpectedTimeResolver::forVisit() lazily
+        // load its own `sessionVisit` (and, transitively, `clinic`) per row —
+        // that would be a query per visit on the clinic's busiest screen.
+        $visits->each(fn (Visit $visit) => $visit->setRelation('sessionVisit', $sessionVisit));
 
         // Additive: `items` keeps carrying every matched visit, in the same
         // order as before. `current_patient` is a convenience projection of
