@@ -103,6 +103,30 @@ class NotificationTriggerTest extends TestCase
     }
 
     /**
+     * P2 — same rationale as the cancellation notice: the doctor's name and
+     * the visit's own attendee let the patient tell which appointment this
+     * confirmation is for.
+     */
+    public function test_a_booking_confirmation_names_the_doctor_and_the_attendee(): void
+    {
+        $session = $this->openSessionTomorrow();
+        $patient = Patient::factory()->create();
+        $visit = app(BookingService::class)->create(new BookingRequest(
+            sessionVisitId: (int) $session->id,
+            patient: $patient,
+            attendeeName: 'سارة أحمد',
+            bookedByStaff: null,
+        ));
+
+        Queue::assertPushed(SendFcmNotification::class, function (SendFcmNotification $job) use ($visit, $session) {
+            return $job->data['type'] === 'booking_confirmation'
+                && $job->data['visit_id'] === (string) $visit->id
+                && $job->data['doctor_name'] === $session->clinic->doctor->full_name
+                && $job->data['attendee_name'] === 'سارة أحمد';
+        });
+    }
+
+    /**
      * P2 — the confirmation belongs to whoever the appointment is for, not to
      * whoever typed it in.
      */
@@ -139,6 +163,33 @@ class NotificationTriggerTest extends TestCase
         $this->assertCount(1, $toStaff);
         $this->assertSame($staff->id, $toStaff[0]->clinic_staff_id);
         $this->assertNull($toStaff[0]->patient_id);
+    }
+
+    /**
+     * P7/P8 — the FCM payload must let the patient tell which appointment was
+     * cancelled: the doctor's name (public clinic-directory information, same
+     * policy as the postponement notice) and the visit's own attendee, which
+     * is not necessarily the account holder (family bookings).
+     */
+    public function test_a_cancellation_notice_names_the_doctor_and_the_attendee(): void
+    {
+        $session = $this->openSessionTomorrow();
+        $patient = Patient::factory()->create();
+        $visit = app(BookingService::class)->create(new BookingRequest(
+            sessionVisitId: (int) $session->id,
+            patient: $patient,
+            attendeeName: 'سارة أحمد',
+            bookedByStaff: null,
+        ));
+
+        app(VisitStatusService::class)->cancelByPatient($visit, null, Carbon::now());
+
+        Queue::assertPushed(SendFcmNotification::class, function (SendFcmNotification $job) use ($visit, $session) {
+            return $job->data['type'] === 'cancellation'
+                && $job->data['visit_id'] === (string) $visit->id
+                && $job->data['doctor_name'] === $session->clinic->doctor->full_name
+                && $job->data['attendee_name'] === 'سارة أحمد';
+        });
     }
 
     /** P8 — a staff cancellation tells the patient, and does not alert the clinic to itself. */

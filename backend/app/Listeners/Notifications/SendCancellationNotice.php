@@ -67,6 +67,13 @@ class SendCancellationNotice
                 'session_id' => (string) $visit->session_visit_id,
                 'clinic_id' => (string) $visit->clinic_id,
                 'cancelled_by' => $actorType,
+                // Public clinic-directory information, not PHI — the same
+                // policy already applied to the postponement notice (P9).
+                'doctor_name' => $visit->clinic->doctor->full_name,
+                // The visit's own attendee, not necessarily the account
+                // holder's name (family bookings) — disambiguates which
+                // appointment this is, unlike the patient's own account name.
+                'attendee_name' => $visit->attendee_name,
             ],
             ['clinic_id' => (int) $visit->clinic_id, 'visit_id' => (int) $visit->id],
         );

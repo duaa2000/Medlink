@@ -33,6 +33,11 @@ class DaySchedule {
   final int weekday;
   final String name;
   bool isEnabled;
+
+  /// معرّف القالب على الخادم (`schedule_templates.id`)، أو `null` إن لم يكن
+  /// لهذا اليوم قالب بعد. هو ما يميّز عند الحفظ بين إنشاء قالب جديد وتعديل
+  /// قالب قائم أو حذفه (STAFF_API_DOCS §6.2).
+  int? templateId;
   TimeRange range;
 
   /// "عدد المرضى الكلي" — مطلوب لكل يوم مفعّل.

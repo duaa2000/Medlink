@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -6,7 +7,8 @@ import 'package:get/get.dart';
 
 import '../../controllers/login_controller.dart';
 import '../../core/constants/app_colors.dart';
-import 'setting1.dart';
+import '../../services/push_notification_service.dart';
+import 'home_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -26,12 +28,24 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> _handleLoginPressed() async {
     final result = await controller.submit();
-    if (result != null && mounted) {
-      Navigator.push(
-        context,
-        MaterialPageRoute(builder: (context) => GeneralSettingsScreen()),
-      );
-    }
+    if (result == null || !mounted) return;
+
+    // بعد الدخول حصرًا — يحتاج توكن مصادقة صالحًا ليربط توكن الجهاز
+    // بالموظفة الصحيحة. لا يُنتظَر (لا يجب أن يؤخّر الوصول للتطبيق ولا
+    // يفشل الدخول لو رفضت الموظفة إذن الإشعارات أو تعذّر التسجيل).
+    unawaited(PushNotificationService.instance.registerDevice());
+
+    // نفس وجهة الجلسة المحفوظة في main.dart (HomeScreen) — لا فرق بين
+    // "دخول جديد الآن" و"عودة بجلسة محفوظة سابقًا". التوجيه القديم لشاشة
+    // الإعدادات كان معالج إعداد أول استخدام؛ لعيادة مُفعَّلة فعليًا (لها
+    // جدول وجلسات حقيقية) هذا يقحم شاشة ونداء شبكة إضافيين بين نجاح
+    // الدخول والوصول الفعلي للتطبيق. الإعدادات تبقى متاحة من أيقونتها في
+    // ترويسة الرئيسية كما هي.
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (context) => const HomeScreen()),
+      (route) => false,
+    );
   }
 
   @override

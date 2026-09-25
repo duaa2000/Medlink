@@ -58,6 +58,12 @@ class SendBookingConfirmation
             'booking_channel' => (string) $visit->booking_channel,
             'queue_number' => $visit->queue_number === null ? null : (string) $visit->queue_number,
             'expected_time' => $expectedTime,
+            // Public clinic-directory information, not PHI — same policy as
+            // the cancellation and postponement notices.
+            'doctor_name' => $visit->clinic->doctor->full_name,
+            // The visit's own attendee, not necessarily the account holder's
+            // name (family bookings); null when none was entered.
+            'attendee_name' => $visit->attendee_name,
         ], fn (?string $value): bool => $value !== null);
     }
 }

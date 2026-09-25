@@ -3,14 +3,20 @@ plugins {
     id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+    // Firebase — يقرأ android/app/google-services.json ويولّد موارد FCM
+    // (راجع docs/mobile/STAFF_APP_PUSH_NOTIFICATIONS.md §3.2).
+    id("com.google.gms.google-services")
 }
 
 android {
-    namespace = "com.example.scrmedlink"
+    namespace = "com.medlink.secretary"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
+        // flutter_local_notifications يتطلبه (يستخدم واجهات Java 8 على
+        // أندرويد الأقدم) — بدونه يفشل البناء عند checkDebugAarMetadata.
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
@@ -20,8 +26,10 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.example.scrmedlink"
+        // مطابق لِما سجّله الفريق فعليًا في Firebase (google-services.json)
+        // ولاصطلاح تطبيق المريض (com.medlink.patient) — راجع
+        // docs/mobile/STAFF_APP_PUSH_NOTIFICATIONS.md §3.2 لسبب التغيير.
+        applicationId = "com.medlink.secretary"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -41,4 +49,9 @@ android {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // مطابق لإصدار تطبيق المريض — راجع isCoreLibraryDesugaringEnabled أعلاه.
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }
