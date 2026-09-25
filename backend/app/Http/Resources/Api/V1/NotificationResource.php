@@ -37,6 +37,7 @@ class NotificationResource extends JsonResource
         'emergency_notice' => 'تنبيه عاجل من العيادة',
         'cancellation' => 'إلغاء موعد',
         'postponement' => 'تأجيل موعد',
+        'schedule_template_change' => 'تغيير موعد من العيادة',
         // Staff-facing purposes (NOTIFICATION_SYSTEM_PLAN.md §2.2, S1–S4).
         // Without these four, a staff member's own history rendered raw enum
         // strings, since only the patient purposes were ever mapped.

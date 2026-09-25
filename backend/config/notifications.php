@@ -32,6 +32,7 @@ return [
         'emergency_notice' => ['fcm'],
         'cancellation' => ['fcm'],
         'postponement' => ['fcm'],
+        'schedule_template_change' => ['fcm'],
 
         // Staff-facing (§2.2).
         'staff_consultation_open' => ['fcm'],

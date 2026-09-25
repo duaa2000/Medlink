@@ -33,4 +33,5 @@ enum NotificationPurpose: string
 
     case Postponement = 'postponement';
     case StaffPostponement = 'staff_postponement';
+    case ScheduleTemplateChange = 'schedule_template_change';
 }

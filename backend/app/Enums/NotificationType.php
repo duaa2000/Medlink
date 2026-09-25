@@ -36,6 +36,12 @@ enum NotificationType: string
      */
     case Postponement = 'postponement';
 
+    /**
+     * A clinic-initiated weekly-template edit changed this future appointment's
+     * Expected Time without cancelling/re-booking it.
+     */
+    case ScheduleTemplateChange = 'schedule_template_change';
+
     // Staff-facing (§2.2).
     case StaffConsultationOpen = 'staff_consultation_open';
     case StaffSessionNotStarted = 'staff_session_not_started';
@@ -72,6 +78,7 @@ enum NotificationType: string
             self::EmergencyNotice => NotificationPurpose::EmergencyNotice,
             self::Cancellation => NotificationPurpose::Cancellation,
             self::Postponement => NotificationPurpose::Postponement,
+            self::ScheduleTemplateChange => NotificationPurpose::ScheduleTemplateChange,
             self::StaffConsultationOpen => NotificationPurpose::StaffConsultationOpen,
             self::StaffSessionNotStarted => NotificationPurpose::StaffSessionNotStarted,
             self::StaffPatientCancelled => NotificationPurpose::StaffPatientCancelled,

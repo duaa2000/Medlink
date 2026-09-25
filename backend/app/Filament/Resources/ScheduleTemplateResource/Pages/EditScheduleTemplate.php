@@ -40,7 +40,7 @@ class EditScheduleTemplate extends EditRecord
         unset($data['clinic_id']);
 
         try {
-            return ScheduleTemplateResource::service()->update($record, $data);
+            return ScheduleTemplateResource::service()->update($record, $data)->template;
         } catch (ValidationException $exception) {
             ScheduleTemplateResource::haltWithValidationMessages($exception);
         }

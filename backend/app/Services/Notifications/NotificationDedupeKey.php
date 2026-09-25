@@ -121,6 +121,11 @@ final class NotificationDedupeKey
         return self::build(NotificationType::Postponement, $patient, "visit={$previousVisitId}");
     }
 
+    public static function scheduleTemplateChange(Patient $patient, int $visitId, string $expectedTime): string
+    {
+        return self::build(NotificationType::ScheduleTemplateChange, $patient, "visit={$visitId}:expected={$expectedTime}");
+    }
+
     /**
      * S5 — the clinic's own copy of P9, same key shape as staffPatientCancelled.
      */

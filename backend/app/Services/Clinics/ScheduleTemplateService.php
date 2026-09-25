@@ -3,7 +3,9 @@
 namespace App\Services\Clinics;
 
 use App\Models\Clinic;
+use App\Models\ClinicStaff;
 use App\Models\ScheduleTemplate;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -17,6 +19,8 @@ use Illuminate\Validation\ValidationException;
  */
 class ScheduleTemplateService
 {
+    public function __construct(private readonly ScheduleTemplateCascadeService $cascade) {}
+
     public function create(Clinic $clinic, array $attributes): ScheduleTemplate
     {
         return DB::transaction(function () use ($clinic, $attributes) {
@@ -30,9 +34,13 @@ class ScheduleTemplateService
         });
     }
 
-    public function update(ScheduleTemplate $template, array $attributes): ScheduleTemplate
+    public function update(ScheduleTemplate $template, array $attributes, ?ClinicStaff $staff = null): ScheduleTemplateUpdateResult
     {
-        return DB::transaction(function () use ($template, $attributes) {
+        return DB::transaction(function () use ($template, $attributes, $staff) {
+            $template = ScheduleTemplate::query()
+                ->lockForUpdate()
+                ->with('clinic')
+                ->findOrFail($template->id);
             $clinic = $template->clinic;
 
             $this->assertNoOverlap(
@@ -42,8 +50,18 @@ class ScheduleTemplateService
             );
 
             $template->update($attributes);
+            $template = $template->fresh(['clinic']);
 
-            return $template->fresh();
+            $summary = $staff === null
+                ? new ScheduleTemplateCascadeSummary
+                : $this->cascade->propagate(
+                    $template,
+                    $this->snapshotFor($template),
+                    $staff,
+                    CarbonImmutable::now($clinic->timezone ?: config('app.timezone')),
+                );
+
+            return new ScheduleTemplateUpdateResult($template, $summary);
         });
     }
 
@@ -85,5 +103,19 @@ class ScheduleTemplateService
     private function normalizeTime(string $value): string
     {
         return strlen($value) === 5 ? $value.':00' : $value;
+    }
+
+    /**
+     * @return array{start_time: string, end_time: string, max_patients: int, advance_booking_quota: int|null, consultation_duration_minutes: int}
+     */
+    private function snapshotFor(ScheduleTemplate $template): array
+    {
+        return [
+            'start_time' => $this->normalizeTime((string) $template->start_time),
+            'end_time' => $this->normalizeTime((string) $template->end_time),
+            'max_patients' => (int) $template->max_patients,
+            'advance_booking_quota' => $template->advance_booking_quota === null ? null : (int) $template->advance_booking_quota,
+            'consultation_duration_minutes' => (int) ($template->clinic?->standard_appointment_duration_minutes ?? 15),
+        ];
     }
 }

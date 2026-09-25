@@ -201,7 +201,16 @@
     render();
 
     return promise
-      .then(() => Ui.toast(message))
+      .then((res) => {
+        Ui.toast(message);
+        const cascade = res && res.data && res.data.schedule_template_cascade;
+        if (cascade && Number(cascade.appointments_affected || 0) > 0) {
+          Ui.toast(
+            Number(cascade.appointments_affected) + ' موعد تأثر في ' +
+            Number(cascade.sessions_affected || 0) + ' جلسة قادمة.'
+          );
+        }
+      })
       .catch((error) => Ui.toastError(error))
       .then(() => {
         busy = false;

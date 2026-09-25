@@ -56,10 +56,13 @@ class ScheduleTemplateController extends Controller
 
     public function update(UpdateScheduleTemplateRequest $request, ScheduleTemplate $scheduleTemplate): JsonResponse
     {
-        $updated = $this->templates->update($scheduleTemplate, $request->validated());
+        $result = $this->templates->update($scheduleTemplate, $request->validated(), $request->user());
 
         return ApiResponse::success(
-            new ScheduleTemplateResource($updated),
+            [
+                'template' => new ScheduleTemplateResource($result->template),
+                'schedule_template_cascade' => $result->cascade->toArray(),
+            ],
             'تم تحديث الدوام.',
         );
     }

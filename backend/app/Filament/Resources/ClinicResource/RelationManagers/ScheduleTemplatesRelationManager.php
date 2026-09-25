@@ -67,7 +67,7 @@ class ScheduleTemplatesRelationManager extends RelationManager
                     ->form(ScheduleTemplateResource::scheduleFieldComponents(includeClinic: false))
                     ->using(function (ScheduleTemplate $record, array $data): ScheduleTemplate {
                         try {
-                            return ScheduleTemplateResource::service()->update($record, $data);
+                            return ScheduleTemplateResource::service()->update($record, $data)->template;
                         } catch (ValidationException $exception) {
                             ScheduleTemplateResource::haltWithValidationMessages($exception);
                         }
