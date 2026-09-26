@@ -302,16 +302,24 @@ window.MedLinkStaffApi = (function () {
 
   /**
    * The standard live wiring for a screen: refresh now, refresh on any SSE
-   * hint, refresh every 15s as a fallback for a dropped stream, and tear all
+   * hint, refresh every 30s as a fallback for a dropped stream, and tear all
    * of it down on unload. Every screen here uses it, so the polling interval,
    * the coalescing and the teardown live in one place.
+   *
+   * 30s rather than the original 15s (lowered contention on the session row
+   * lock every booking/cancel/status/postpone/lifecycle write also takes —
+   * see SessionProvisioner::ensureSessionFor()): the SSE stream already
+   * covers the "something changed, refresh sooner" case, so this interval is
+   * only the fallback for a dropped connection or a missed event
+   * (STAFF_SSE_DOCS.md §8, §13 — no delivery guarantee), not the primary
+   * signal.
    */
   function live(refresh) {
     refresh();
 
     const schedule = coalesce(refresh, 400);
     const off = onLive(schedule);
-    const poll = setInterval(schedule, 15000);
+    const poll = setInterval(schedule, 30000);
 
     const stop = () => {
       off();
@@ -356,6 +364,11 @@ window.MedLinkStaffApi = (function () {
     examineNow: (id, confirmEndCurrent) =>
       request('POST', '/visits/' + id + '/examine-now', confirmEndCurrent ? { confirm_end_current: true } : {}),
     cancelVisit: (id, reason) => request('POST', '/visits/' + id + '/cancel', { cancellation_reason: reason }),
+    // STAFF_API_DOCS.md §8.3. `body` carries `phone`, optional
+    // `attendee_name`, and `confirm_relink` once the two-step exchange is
+    // confirmed — no idempotency key, this corrects existing state rather
+    // than creating anything.
+    correctIdentity: (id, body) => request('POST', '/visits/' + id + '/correct-identity', body),
 
     notifications: (query) => request('GET', '/notifications' + (query ? '?' + query : '')),
 

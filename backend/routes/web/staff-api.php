@@ -120,6 +120,12 @@ Route::middleware(['auth:staff_web', 'throttle:api-write'])->group(function () {
     Route::post('/visits/{visit}/cancel', [VisitController::class, 'cancel'])
         ->whereNumber('visit')->name('visits.cancel');
 
+    // STAFF_API_DOCS.md §8.3. No idempotency key: this corrects existing
+    // state rather than creating anything, and the confirm_relink exchange
+    // is its own safeguard against a double-submit doing something new.
+    Route::post('/visits/{visit}/correct-identity', [VisitController::class, 'correctIdentity'])
+        ->whereNumber('visit')->name('visits.correct-identity');
+
     // STAFF_SSE_DOCS.md §5.1. Minted here with the session cookie, then spent
     // on the canonical GET /api/v1/staff/events?ticket=... — EventSource
     // cannot send an Authorization header, and the stream endpoint itself is

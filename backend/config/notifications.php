@@ -33,6 +33,7 @@ return [
         'cancellation' => ['fcm'],
         'postponement' => ['fcm'],
         'schedule_template_change' => ['fcm'],
+        'identity_correction' => ['fcm'],
 
         // Staff-facing (§2.2).
         'staff_consultation_open' => ['fcm'],

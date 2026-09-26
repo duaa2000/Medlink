@@ -78,6 +78,9 @@ Branch on `errors.code`, never on `message` — it is localized and may change.
 | `POSTPONE_CONFIRMATION_REQUIRED` | 409 | Postponement was described but not confirmed (§7.7) |
 | `POSTPONE_WOULD_MOVE_EARLIER` | 409 | Postponement target is earlier than an already-published `expected_time` (§7.7) |
 | `VISIT_ALREADY_FINISHED` | 409 | Appointment is `completed` or `no_show` and cannot be postponed (§7.7) |
+| `IDENTITY_RELINK_CONFIRMATION_REQUIRED` | 409 | A phone correction matches a different existing patient and `confirm_relink` was not sent (§8.3) |
+| `IDENTITY_RELINK_TARGET_ALREADY_BOOKED` | 409 | The patient a correction would relink to already holds another active appointment in this session (§8.3) |
+| `IDENTITY_CORRECTION_NOT_ALLOWED` | 409 | The visit is finished/in-progress, or its session has closed out — a correction no longer applies (§8.3) |
 | `RATE_LIMITED` | 429 | Throttled. Honour `Retry-After` |
 | `SCHEDULING_RULE_NOT_SPECIFIED` | 501 | Reserved for the few rules still marked UNRESOLVED in the Scheduling Algorithm specification (§11). No longer a blanket block |
 | `SERVER_ERROR` | 500 | Unexpected failure. Never contains internal detail |
@@ -1227,6 +1230,197 @@ Policy behaviour (§13, §14):
 | 409 | `CANCELLATION_NOT_ALLOWED` | Already completed or cancelled |
 | 422 | `VALIDATION_FAILED` | Missing or over-long reason |
 
+### 8.3 Correct visit identity
+
+*(New in v7.5.)*
+
+```
+POST /api/v1/staff/visits/{visit}/correct-identity
+```
+
+**Purpose.** Clinic staff take no OTP step when booking, so a mistyped phone number is a known, recurring error. This endpoint fixes a mistyped phone (and, optionally, the attendee name) on **one specific appointment**, from the appointments/queue screen — it is **not** a general "edit patient" screen and has no entry point outside the context of a visit.
+
+**Access:** `auth:staff`, both roles, own clinic only. Enforced by `VisitPolicy::correctIdentity()` — the same clinic-scope rule as `updateStatus()`/`cancel()`. **Patients can never reach this endpoint**, even for their own appointment: it can relink a visit onto a different patient's account, which is a staff-only decision.
+
+#### Request
+
+| Field | Validation |
+|---|---|
+| `phone` | `required\|string`, Syrian mobile format (`09XXXXXXXX`) |
+| `attendee_name` | `nullable\|string\|max:255`. Same rule as booking (§7.9): this is the booking's own display name (`visits.attendee_name`) and never overwrites the patient's registered name |
+| `confirm_relink` | `sometimes\|boolean`. See the confirmation flow below — **omit or `false` on the first attempt** |
+| `clinic_id`, `clinic_patient_id`, `queue_number`, `sort_key`, `is_over_capacity` | **`prohibited`** |
+
+#### What happens, depending on the phone
+
+The corrected phone is looked up against every active patient (`patients` is unique on `(phone, is_active)`, so it resolves to at most one):
+
+- **Matches nobody** (or matches the patient already on this visit) — the patient record already attached to `{visit}` is corrected in place. No relink, no notification. If the corrected number now collides with a *different* patient, that is not a validation error — it is Case B below.
+- **Matches a different, existing active patient with prior history** — full patient-history merge is explicitly out of scope. Instead, only **this one visit** is relinked: its `clinic_patient_id` is repointed to that patient's own clinic-scoped record (created for this clinic if it does not already exist, same as an ordinary booking). The old, wrongly-linked patient record is left completely untouched — no deletion, no deactivation, no history change.
+
+**Never touched by this endpoint, in either case:** `queue_number`, `internal_queue_number` (`sort_key`), `is_over_capacity`, `expected_time`, or any session capacity figure. This is an identity correction, not a new booking or a placement change — the response does not include a `session` block the way §8.1/§8.2 do, because nothing about the session changed.
+
+#### Eligibility — only a visit staff might still act on
+
+*(New in v7.6.)* A correction is refused with `409 IDENTITY_CORRECTION_NOT_ALLOWED` when `{visit}.status` is `completed`, `no_show`, `cancelled`, or `in_progress` — a final outcome has nothing left to correct, and correcting an identity mid-consultation has nothing left to serve either. It is refused the same way, regardless of the visit's own status, once the owning session has itself closed out (`session_visits.status` is `completed` or `cancelled`). Only `booked`, `called`, and `deferred` are eligible.
+
+```json
+{
+  "success": false,
+  "message": "لا يمكن تعديل بيانات موعد منتهٍ أو قيد الكشف حالياً.",
+  "data": null,
+  "errors": { "code": "IDENTITY_CORRECTION_NOT_ALLOWED", "details": { "visit_id": 9042, "status": "completed" } }
+}
+```
+
+The session-closed variant carries `details.session_status` instead of `details.status`, with the message "لا يمكن تعديل بيانات موعد ضمن جلسة منتهية." Distinct from `VISIT_ALREADY_FINISHED` (postponement's own rejection, §7.7) — that code never blocks `in_progress` and speaks of postponing, not correcting.
+
+> **The mobile client does not need to refresh queue state after this call.** Only the corrected visit's own patient display fields change. Re-fetch or patch that one row from the response below; there is no reason to re-fetch §7.3's full queue list on account of this action alone.
+
+#### The confirmation flow — two calls, not one
+
+A relink onto a different patient's account is **never applied on the first submit**, exactly like the over-capacity (§7.9) and postponement (§7.7) flows:
+
+1. **First call**, `confirm_relink` omitted or `false`. If the corrected phone matches nobody (or the same patient), it succeeds immediately — see the Case A response below. If it matches a *different* existing patient, it is refused with `409 IDENTITY_RELINK_CONFIRMATION_REQUIRED`, carrying that patient's identity in `errors.details.existing_patient`.
+2. **Show the confirmation dialog** to staff using `errors.details.existing_patient.name` / `.phone` — e.g. "This number belongs to *{name}*, who already has a record here. Link this appointment to them?"
+3. **Second call**, same body, with `confirm_relink: true` added. This performs the relink. **Never auto-retry with `confirm_relink: true`** on the first attempt, and never send it without a fresh explicit staff decision each time a new match is shown.
+
+If the matched patient already holds another active appointment in this same session, the second call is refused outright with `409 IDENTITY_RELINK_TARGET_ALREADY_BOOKED` — relinking anyway would leave two appointments under one identity in one session, which this feature does not attempt to reconcile. Staff must resolve that manually (e.g. cancel one of the two appointments) before retrying.
+
+#### Response — `200`, Case A (phone corrected, no relink)
+
+```json
+{ "phone": "0922222222" }
+```
+
+```json
+{
+  "success": true, "message": "تم تصحيح بيانات المريض.", "errors": null,
+  "data": {
+    "visit": {
+      "id": 9042,
+      "internal_queue_number": 15000,
+      "queue_number": 15,
+      "expected_time": "2026-08-23T12:30:00+03:00",
+      "status": "booked",
+      "patient": { "id": 501, "full_name": "أحمد علي", "phone": "0922222222",
+                   "gender": "male", "date_of_birth": null },
+      "attendee_name": null,
+      "booking_channel": "daily",
+      "is_over_capacity": false,
+      "booked_by_staff": { "id": 22, "full_name": "ميساء ناصر" },
+      "booked_at": "2026-08-23T11:58:00+03:00",
+      "checked_in_at": null, "called_at": null, "started_at": null, "ended_at": null,
+      "cancellation_reason": null
+    }
+  }
+}
+```
+
+`queue_number`, `internal_queue_number`, and `is_over_capacity` are identical to what they were before the call — compare against §7.3/§8.1's payload shape, which this response reuses byte-for-byte (`StaffVisitResource`).
+
+#### Response — `409`, confirmation required (first attempt at Case B)
+
+```json
+{ "phone": "0933333333" }
+```
+
+```json
+{
+  "success": false,
+  "message": "يوجد مريض آخر مسجل بهذا الرقم ولديه سجل سابق. هل تريد ربط هذا الموعد بحسابه؟",
+  "data": null,
+  "errors": {
+    "code": "IDENTITY_RELINK_CONFIRMATION_REQUIRED",
+    "details": {
+      "existing_patient": { "id": 733, "name": "رنا العلي", "phone": "0933333333" }
+    }
+  }
+}
+```
+
+Nothing changed on `{visit}` — it still points at whichever patient it did before this call.
+
+#### Response — `200`, Case B (relinked, notification sent)
+
+```json
+{ "phone": "0933333333", "confirm_relink": true }
+```
+
+```json
+{
+  "success": true, "message": "تم تصحيح بيانات المريض.", "errors": null,
+  "data": {
+    "visit": {
+      "id": 9042,
+      "internal_queue_number": 15000,
+      "queue_number": 15,
+      "expected_time": "2026-08-23T12:30:00+03:00",
+      "status": "booked",
+      "patient": { "id": 733, "full_name": "رنا العلي", "phone": "0933333333",
+                   "gender": "female", "date_of_birth": null },
+      "attendee_name": null,
+      "booking_channel": "daily",
+      "is_over_capacity": false,
+      "booked_by_staff": { "id": 22, "full_name": "ميساء ناصر" },
+      "booked_at": "2026-08-23T11:58:00+03:00",
+      "checked_in_at": null, "called_at": null, "started_at": null, "ended_at": null,
+      "cancellation_reason": null
+    }
+  }
+}
+```
+
+`internal_queue_number`, `queue_number`, `is_over_capacity`, and `expected_time` are byte-identical to Case A's response above — the relink changes only `patient` (and `attendee_name`, if it was also sent).
+
+#### Response — `200`, Case B relinked, but no notification (no device token)
+
+**Response shape is identical to the successful relink above** — a missing device token is never surfaced to the caller. Server-side, the patient the appointment is taken away from has the `identity_correction` notification queued exactly as usual; the queued job finds no registered device, records that outcome against the notification row (`no_token`), and returns without error. The relink itself never depends on, and never fails over, whether that patient has ever opened the app.
+
+#### Response — `409`, target already booked in this session
+
+```json
+{ "phone": "0933333333", "confirm_relink": true }
+```
+
+```json
+{
+  "success": false,
+  "message": "هذا المريض لديه بالفعل موعد فعّال في هذه الجلسة، ولا يمكن ربط موعد آخر بحسابه.",
+  "data": null,
+  "errors": {
+    "code": "IDENTITY_RELINK_TARGET_ALREADY_BOOKED",
+    "details": { "existing_patient_id": 733 }
+  }
+}
+```
+
+`{visit}` is unchanged — the relink is rejected outright, never partially applied.
+
+#### Other responses
+
+| Status | `errors.code` | Condition |
+|---|---|---|
+| 409 | `CONFLICT` | `attendee_name` was also sent and collides with another live appointment already booked under the *target* patient identity in this session (Spec §4.1) |
+| 403 | `FORBIDDEN` | `{visit}` belongs to another clinic |
+| 404 | `NOT_FOUND` | Unknown visit id |
+| 422 | `VALIDATION_FAILED` | `phone` missing or not a valid Syrian mobile number; a prohibited field was sent |
+| 409 | `IDENTITY_CORRECTION_NOT_ALLOWED` | `{visit}` is `completed`/`no_show`/`cancelled`/`in_progress`, or its session is `completed`/`cancelled` — see Eligibility above |
+| 401 | `UNAUTHENTICATED` | Missing, expired, invalid, or revoked token |
+
+#### The `identity_correction` push notification
+
+A successful Case B relink dispatches exactly one FCM notification (`NotificationType::IdentityCorrection` / `notifications.purpose = "identity_correction"`), through the standard queued path (`NotificationDispatcher` → `SendFcmNotification` → `FcmChannel`) like every other notification in the catalogue.
+
+- **Recipient:** the patient the appointment is taken **away from** — whoever, until this call, had a stranger's appointment sitting on their profile. **Never** the patient it is relinked *to*, who simply gains an appointment exactly as an ordinary booking would and needs no notice.
+- **Payload is data-only**, like every FCM message this system sends (NOTIFICATION_SYSTEM_PLAN.md §5.1): it carries `type: "identity_correction"` and no other field — no patient name, no visit id, no clinic detail, no clinical information of any kind. The client renders its own generic, localized copy from the type alone (something to the effect of "an appointment was mistakenly linked to your profile and has been corrected").
+- **Case A never sends this notification.** There is no other patient to tell — the same patient record simply had its phone corrected.
+- A patient with no registered device token is not an error; it is recorded against the notification row as `no_token` and the relink itself has already succeeded regardless (see above).
+
+#### Known gap — no realtime/SSE event
+
+**This action does not currently publish anything to the staff SSE stream** (`STAFF_SSE_DOCS.md`) — `VisitChanged` is not dispatched. This is a deliberate scope decision for this endpoint, not an oversight to silently work around: nothing time-sensitive changed (`queue_number`, `internal_queue_number`, `expected_time`, and every capacity figure are all untouched), so there is nothing the existing `change_type` values (`booked`, `status_changed`, `cancelled`, `postponed`) correctly describe. If your client needs the open appointments list to reflect a correction **live**, without the staff member who made the change reloading their own screen, it must re-fetch that one visit or the session's list (§7.3) manually after a successful call. Flag this to the API maintainers if live propagation across devices turns out to matter in practice — extending the SSE contract is a separate, deliberate change, not something to route around client-side.
+
 ---
 
 ## 9. Clinic Patient Roster
@@ -1331,6 +1525,7 @@ Read-only, paginated (`page`, `per_page`). There is **no read state anywhere in 
 | POST | `/api/v1/staff/sessions/{sessionVisit}/cancel-day` | doctor, secretary |
 | PATCH | `/api/v1/staff/visits/{visit}/status` | doctor, secretary |
 | POST | `/api/v1/staff/visits/{visit}/cancel` | doctor, secretary |
+| **POST** | **`/api/v1/staff/visits/{visit}/correct-identity`** | **doctor, secretary — §8.3, new in v7.5** |
 | GET | `/api/v1/staff/patients` | doctor, secretary |
 | GET | `/api/v1/staff/patients/{clinicPatient}` | doctor, secretary |
 | GET | `/api/v1/staff/notifications` | doctor, secretary — §9.3, new in v7.2 |
@@ -1433,6 +1628,7 @@ truth; the SSE stream is a notification channel only.
 
 | Version | Date | Change |
 |---|---|---|
+| **v7.5** | **2026-09-25** | **New §8.3, `POST /visits/{visit}/correct-identity`.** Clinic staff take no OTP step at booking, so a mistyped phone is a known, recurring error; this endpoint corrects one, scoped to a single appointment from the appointments/queue screen — it is not a general patient-edit screen. Two outcomes: the corrected phone matches nobody (or the patient already on the visit), so that patient record is simply corrected in place; or it matches a **different**, existing active patient with prior history, in which case only this one visit is relinked to that patient's own record — never a merge of histories, and never applied without an explicit second call carrying `confirm_relink: true` (same shape as the over-capacity and postponement confirmation flows in §7.7/§7.9). A relink is refused outright with the new `IDENTITY_RELINK_TARGET_ALREADY_BOOKED` if the matched patient already holds another active appointment in this session. Two new error codes added to §2's table: `IDENTITY_RELINK_CONFIRMATION_REQUIRED` and `IDENTITY_RELINK_TARGET_ALREADY_BOOKED` (both 409). **Never touches** `queue_number`, `internal_queue_number`, `expected_time`, or any capacity figure — clients do not need to refresh queue state on account of this call alone. A successful relink queues one data-only `identity_correction` FCM notification to the patient the appointment is taken **away from** (never the one it is relinked to); a missing device token is recorded against the notification row and never fails the relink. **Known gap, called out explicitly:** this action does not publish a `VisitChanged` SSE event, so a correction is not currently visible live on another staff device without a manual re-fetch. |
 | **v7.4** | **2026-09-24** | **Weekly template edits now cascade to strictly future generated sessions only.** This reverses the specific v6.2 statement that "editing a template afterwards does not reach a day already generated," replacing it with the Scheduling Spec 2026-09-24 amendment: a `PATCH /schedule-templates/{scheduleTemplate}` propagates `start_time`, `end_time`, `max_patients`, `advance_booking_quota`, and `consultation_duration_minutes` to matching sessions by clinic, weekday, and template slot identity only when the session date is later than today in the clinic's timezone. Today's session and all past sessions are explicitly excluded, not merely unaffected in practice. Existing appointment `is_over_capacity` snapshots remain immutable. Appointments still fitting inside the updated future session window receive recalculated Expected Time automatically; appointments whose original slot no longer exists go through the existing postponement mechanism. The save has no review/confirm gate; it returns a non-blocking `schedule_template_cascade` summary in `data` for staff clients to display after the fact. |
 | **v7.3** | **2026-09-20** | **§7.5 reversed for one direction: session completion now also waits for the planned end.** Previously documented in emphasized prose as "Not the clock... completes immediately, even hours before its scheduled end" — that half is withdrawn by explicit product-owner decision (Scheduling Spec §15, amended). Completion now requires a **fourth** condition alongside the existing three: `now >= session.end_time`. The other direction is unchanged — a session with outstanding work still never auto-closes, refuses a booking, or warns for running past its planned end. **Two triggers, not one:** the existing appointment-triggered re-check (inside the same transaction as the triggering write) still suffices whenever the planned end has already passed by the time the last appointment turns terminal; a new periodic sweep, `sessions:complete-finished` (every minute, `open` sessions only — **not** `paused`), covers the case where every appointment is already terminal before the planned end arrives, since nothing appointment-shaped is left to re-trigger the check once the clock catches up. Both triggers evaluate the identical four-condition derivation; the sweep is a no-op for anything not genuinely eligible. A walk-in added while a session is "waiting on the clock" reopens condition 3 ("no appointment is in a non-terminal state") immediately, exactly as at any other time — nothing about this state is cached. No new endpoint, payload, or error code. No migration — `session.end_time` already exists. |
 | **v7.2 draft** | **2026-09-16** | **A fixed opening time for the Daily window, and a staff notification history.** §5.1/§5.2 gain `daily_booking_opens_at` and `daily_booking_opens_days_before`: the employee may now state when the Daily window opens as a **wall-clock time identical on every working day** (`0` = that morning, `1` = the evening before), which `daily_booking_opens_minutes_before` could not express — being relative to each session's planned start, one stored offset lands at a different clock time on a day that starts later. **The clock time is the authority when set**; `null` hands control back to the offset, so **every existing clinic's window is unchanged and nothing was backfilled**. One additive, reversible migration on `clinics`; `daily_booking_opens_minutes_before` keeps its name, meaning and validation, and `daily_booking_closes_minutes_before` is untouched — it still governs nothing (§7.2) and its fate is still the one open configuration question in §5.1. New **§9.3 `GET /notifications`** — the caller's own notification history, scoped by `clinic_staff_id`, read-only, with labels derived from `purpose`; the four staff purposes gain Arabic labels in `NotificationResource`, where previously they fell through as raw enum strings. **No read state was added**: the schema has none, so there is no unread count and no mark-as-read, and clients must not present one. No existing endpoint, payload or error code changed. Added alongside the clinic-staff Blade portal (`/staff/*`), which consumes exactly these endpoints through a session-authenticated re-mount rather than a parallel implementation — see `ARCHITECTURE.md`. |

@@ -5,6 +5,7 @@ namespace App\Services\Sessions;
 use App\Models\Clinic;
 use App\Models\ScheduleTemplate;
 use App\Models\SessionVisit;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -43,13 +44,50 @@ class SessionProvisioner
      * so editing a template cannot retroactively change a day that is already
      * running or already booked. The consultation duration is snapshotted from
      * the clinic for the same reason (Spec §12.1).
+     *
+     * **Double-checked locking.** This method runs on every
+     * `GET /sessions/by-date/{date}` (`STAFF_API_DOCS.md` §7.1) — the staff
+     * queue screen's initial load, its periodic poll, and every SSE-triggered
+     * refresh — yet the overwhelming majority of calls find the session
+     * already materialized. Before this restructuring, every one of those
+     * calls unconditionally opened a transaction and took `lockForUpdate()`,
+     * contending with the same row lock every booking, cancellation, status
+     * change, postponement, and session-lifecycle write also takes
+     * (`BookingService`, `VisitStatusService`, `SessionLifecycleService`,
+     * `PostponementService`) — a read-heavy, frequently-polled path
+     * serializing against every write in the clinic.
+     *
+     * The common case is now a plain, unlocked read via `findExisting()`,
+     * which never contends with anything. Only a genuine first-time creation
+     * enters the transaction and takes the lock — and even then, re-checks
+     * under it, since another request may have created the row in the gap
+     * between the unlocked read above and this transaction starting. The
+     * unique index (`clinic_id`, `session_date`, `start_time`, `is_active`)
+     * remains the final guard if two requests race past *both* checks —
+     * exactly as the pre-existing comment on the create() call already said
+     * of the lock alone: a locking `SELECT` that matches zero rows does not
+     * itself guarantee exclusivity under every isolation level, so the index
+     * was already the true backstop, not a change introduced here.
+     *
+     * No write-path locking is touched by this change: booking creation,
+     * session start, postponement, and every other write in Scheduling Spec
+     * §17/§21.8 still lock the session row exactly as they did before.
      */
     public function ensureSessionFor(Clinic $clinic, ScheduleTemplate $template, Carbon $date): SessionVisit
     {
         $this->assertTemplateBelongsToClinic($clinic, $template);
         $this->assertDateMatchesTemplateWeekday($template, $date);
 
+        $existing = $this->findExisting($clinic, $template, $date);
+
+        if ($existing !== null) {
+            return $existing;
+        }
+
         return DB::transaction(function () use ($clinic, $template, $date) {
+            // Re-checked under the lock: another request may have created
+            // the row between the unlocked read above and this transaction
+            // starting. Only a genuine creation ever reaches this lock.
             $existing = SessionVisit::query()
                 ->where('clinic_id', $clinic->id)
                 ->where('session_date', $date->toDateString())
@@ -61,25 +99,35 @@ class SessionProvisioner
                 return $existing;
             }
 
-            // The unique index (clinic_id, session_date, start_time, is_active)
-            // is the final guard if two requests race past the lock.
-            return SessionVisit::query()->create([
-                'clinic_id' => $clinic->id,
-                'schedule_template_id' => $template->id,
-                'session_date' => $date->toDateString(),
-                'start_time' => $template->start_time,
-                'end_time' => $template->end_time,
-                'max_patients' => $template->max_patients,
-                'advance_booking_quota' => $template->advance_booking_quota,
-                // Snapshotted from the clinic, not the template, which has no
-                // duration of its own. Frozen for the same reason capacity is
-                // (Spec §12.1): `D` drives Expected Time, so letting a later
-                // settings change reach a session already booked could compute
-                // earlier times for patients who have been given later ones.
-                'consultation_duration_minutes' => $clinic->standard_appointment_duration_minutes,
-                'is_over_capacity' => false,
-                'status' => 'open',
-            ]);
+            try {
+                return SessionVisit::query()->create([
+                    'clinic_id' => $clinic->id,
+                    'schedule_template_id' => $template->id,
+                    'session_date' => $date->toDateString(),
+                    'start_time' => $template->start_time,
+                    'end_time' => $template->end_time,
+                    'max_patients' => $template->max_patients,
+                    'advance_booking_quota' => $template->advance_booking_quota,
+                    // Snapshotted from the clinic, not the template, which has no
+                    // duration of its own. Frozen for the same reason capacity is
+                    // (Spec §12.1): `D` drives Expected Time, so letting a later
+                    // settings change reach a session already booked could compute
+                    // earlier times for patients who have been given later ones.
+                    'consultation_duration_minutes' => $clinic->standard_appointment_duration_minutes,
+                    'is_over_capacity' => false,
+                    'status' => 'open',
+                ]);
+            } catch (UniqueConstraintViolationException) {
+                // Lost the race: another request's create() committed between
+                // our own locked re-check above and this insert. The unique
+                // index is the final guard — re-fetch the row it now protects.
+                return SessionVisit::query()
+                    ->where('clinic_id', $clinic->id)
+                    ->where('session_date', $date->toDateString())
+                    ->where('start_time', $template->start_time)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+            }
         });
     }
 

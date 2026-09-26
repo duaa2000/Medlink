@@ -42,6 +42,15 @@ enum NotificationType: string
      */
     case ScheduleTemplateChange = 'schedule_template_change';
 
+    /**
+     * A staff-directed phone correction relinked this visit away from a
+     * patient it was mistakenly attached to. Data-only, like every FCM
+     * payload here (§5.1): the client renders its own generic, localized
+     * text from the type alone — nothing about the other patient, the visit,
+     * or any clinical detail ever travels in the payload.
+     */
+    case IdentityCorrection = 'identity_correction';
+
     // Staff-facing (§2.2).
     case StaffConsultationOpen = 'staff_consultation_open';
     case StaffSessionNotStarted = 'staff_session_not_started';
@@ -79,6 +88,7 @@ enum NotificationType: string
             self::Cancellation => NotificationPurpose::Cancellation,
             self::Postponement => NotificationPurpose::Postponement,
             self::ScheduleTemplateChange => NotificationPurpose::ScheduleTemplateChange,
+            self::IdentityCorrection => NotificationPurpose::IdentityCorrection,
             self::StaffConsultationOpen => NotificationPurpose::StaffConsultationOpen,
             self::StaffSessionNotStarted => NotificationPurpose::StaffSessionNotStarted,
             self::StaffPatientCancelled => NotificationPurpose::StaffPatientCancelled,

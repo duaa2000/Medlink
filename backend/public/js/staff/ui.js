@@ -481,6 +481,194 @@ window.MedLinkStaffUi = (function () {
     });
   }
 
+  /**
+   * The correct-identity relink exchange (STAFF_API_DOCS.md §8.3).
+   *
+   * The corrected phone belongs to a different, existing patient with prior
+   * history — never relinked silently. `existingPatient` is
+   * `errors.details.existing_patient` from the 409, named here so staff
+   * confirm against facts, not a guess; the same request is then resent with
+   * `confirm_relink: true`.
+   */
+  function confirmIdentityRelink(existingPatient) {
+    const name = (existingPatient && existingPatient.name) || 'مريض آخر';
+    const phone = existingPatient && existingPatient.phone;
+
+    const body = el('div');
+    body.appendChild(el('p', 'mb-0',
+      'هذا الرقم مسجّل لدى «' + name + '»' + (phone ? ' (' + phone + ')' : '')
+      + '، ولديه سجل سابق في العيادة. هل تريد ربط هذا الموعد بحسابه بدلاً من الحساب الحالي؟'));
+
+    return dialog({
+      title: 'ربط الموعد بمريض موجود',
+      body,
+      confirmLabel: 'تأكيد الربط',
+      confirmClass: 'ml-btn-warn',
+    });
+  }
+
+  /**
+   * Correct a mistyped phone (and, optionally, the attendee name) on one
+   * visit — the appointments-table entry point for STAFF_API_DOCS.md §8.3.
+   * Pre-filled with the visit's current values.
+   *
+   * `onSubmit(values, closeEarly)` performs the request (and, from inside
+   * its own catch, the confirm-then-resubmit exchange above — see
+   * dashboard.js's correctIdentity()). It resolves once that whole exchange
+   * has concluded, one way or another; only a rejection carrying
+   * `.fieldErrors` (a 422) is treated specially here — the modal stays open
+   * and shows them inline, exactly like the add-patient form does. Any other
+   * outcome closes this modal: a success has nothing left to correct, and a
+   * rejection such as IDENTITY_RELINK_TARGET_ALREADY_BOOKED has nothing this
+   * modal can fix — staff must resolve it elsewhere, so it is toasted rather
+   * than offered a silent retry.
+   *
+   * `closeEarly` lets the caller hide this modal before opening a second one
+   * (the relink confirmation above) rather than stacking two Bootstrap
+   * modals at once, which nothing else in this app does.
+   */
+  function identityCorrectionModal(visit, onSubmit) {
+    return new Promise((resolve) => {
+      const host = el('div', 'modal fade');
+      host.setAttribute('tabindex', '-1');
+      host.setAttribute('aria-modal', 'true');
+
+      const dialogEl = el('div', 'modal-dialog modal-dialog-centered');
+      const content = el('div', 'modal-content');
+
+      const header = el('div', 'modal-header border-0 pb-0');
+      header.appendChild(el('h5', 'modal-title fw-bold', 'تصحيح بيانات المريض'));
+      const closeBtn = el('button', 'btn-close');
+      closeBtn.type = 'button';
+      closeBtn.setAttribute('data-bs-dismiss', 'modal');
+      closeBtn.setAttribute('aria-label', 'إغلاق');
+      header.appendChild(closeBtn);
+      content.appendChild(header);
+
+      const body = el('div', 'modal-body');
+      body.appendChild(el('p', 'mb-3 small text-muted',
+        'يصحّح هذا رقم الهاتف واسم المريض لهذا الموعد فقط، ولا يغيّر رقم الانتظار أو الوقت المتوقع.'));
+
+      const nameGroup = el('label', 'ml-input-group mb-1');
+      nameGroup.appendChild(icon('people_alt'));
+      const nameInput = el('input');
+      nameInput.type = 'text';
+      nameInput.maxLength = 255;
+      nameInput.placeholder = 'اسم المريض';
+      nameInput.value = visit.attendee_name || (visit.patient && visit.patient.full_name) || '';
+      nameGroup.appendChild(nameInput);
+      body.appendChild(nameGroup);
+      const nameError = el('span', 'ml-field-error');
+      nameError.hidden = true;
+      body.appendChild(nameError);
+
+      const phoneGroup = el('label', 'ml-input-group mb-1 mt-3');
+      phoneGroup.appendChild(icon('phone_iphone'));
+      const phoneInput = el('input');
+      phoneInput.type = 'tel';
+      phoneInput.dir = 'ltr';
+      phoneInput.maxLength = 20;
+      phoneInput.placeholder = '09xxxxxxxx';
+      phoneInput.value = (visit.patient && visit.patient.phone) || '';
+      phoneGroup.appendChild(phoneInput);
+      body.appendChild(phoneGroup);
+      const phoneError = el('span', 'ml-field-error');
+      phoneError.hidden = true;
+      body.appendChild(phoneError);
+
+      content.appendChild(body);
+
+      const footer = el('div', 'modal-footer border-0 pt-0 gap-2');
+      const cancel = el('button', 'btn ml-btn-outline', 'تراجع');
+      cancel.type = 'button';
+      cancel.setAttribute('data-bs-dismiss', 'modal');
+      footer.appendChild(cancel);
+
+      const submit = el('button', 'btn ml-btn-primary', 'حفظ');
+      submit.type = 'button';
+      footer.appendChild(submit);
+      content.appendChild(footer);
+
+      dialogEl.appendChild(content);
+      host.appendChild(dialogEl);
+      document.body.appendChild(host);
+
+      const modal = new window.bootstrap.Modal(host);
+
+      // `closeEarly()` (below) hides this modal's DOM element *before* the
+      // caller's confirm-then-resubmit exchange has actually concluded, so
+      // "the element is hidden" cannot be what resolves this Promise — a
+      // caller awaiting it (dashboard.js's correctIdentity(), to know when
+      // to stop being busy and reload) would then resume mid-exchange. Once
+      // submit has been clicked, only the submit handler's own settling —
+      // success, an unrecoverable error, or a fieldErrors 422 that keeps the
+      // form open — decides when this resolves. Only a dismissal *before*
+      // any submit (X, backdrop, "تراجع") resolves it via the hide event.
+      let submitted = false;
+      let settled = false;
+
+      function conclude() {
+        if (settled) return;
+        settled = true;
+        resolve();
+      }
+
+      function setFieldError(node, input, message) {
+        node.textContent = message || '';
+        node.hidden = !message;
+        input.classList.toggle('is-invalid', Boolean(message));
+      }
+
+      function clearFieldErrors() {
+        setFieldError(nameError, nameInput, null);
+        setFieldError(phoneError, phoneInput, null);
+      }
+
+      submit.addEventListener('click', () => {
+        clearFieldErrors();
+        submit.disabled = true;
+        submitted = true;
+
+        const values = {
+          phone: phoneInput.value.trim(),
+          attendee_name: nameInput.value.trim() || null,
+        };
+
+        Promise.resolve(onSubmit(values, () => modal.hide()))
+          .then(() => {
+            submit.disabled = false;
+            modal.hide();
+            conclude();
+          })
+          .catch((error) => {
+            submit.disabled = false;
+            if (error && error.fieldErrors) {
+              if (error.fieldErrors.phone) setFieldError(phoneError, phoneInput, error.fieldErrors.phone[0]);
+              if (error.fieldErrors.attendee_name) setFieldError(nameError, nameInput, error.fieldErrors.attendee_name[0]);
+              // Stays open and unsettled — staff corrects the field(s) and
+              // resubmits within this same modal instance.
+              return;
+            }
+            toastError(error);
+            modal.hide();
+            conclude();
+          });
+      });
+
+      host.addEventListener('hidden.bs.modal', () => {
+        host.remove();
+        // A genuine dismissal with nothing ever submitted. Once submitted,
+        // only the submit handler above (via conclude()) settles this —
+        // including the closeEarly() hide, which fires this same event
+        // mid-exchange and must not resolve early.
+        if (!submitted) conclude();
+      });
+
+      modal.show();
+      host.addEventListener('shown.bs.modal', () => phoneInput.focus(), { once: true });
+    });
+  }
+
   /** Staff cancellations require a reason (STAFF_API_DOCS.md §8.2). */
   function askCancellationReason(visit) {
     return new Promise((resolve) => {
@@ -535,6 +723,8 @@ window.MedLinkStaffUi = (function () {
     figure,
     confirmOverCapacity,
     confirmPostponement,
+    confirmIdentityRelink,
+    identityCorrectionModal,
     askCancellationReason,
   };
 })();

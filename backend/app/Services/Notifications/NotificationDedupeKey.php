@@ -127,6 +127,16 @@ final class NotificationDedupeKey
     }
 
     /**
+     * One notice per corrected visit — keyed on the visit itself, since a
+     * given visit can only ever be relinked away from one wrongly-attached
+     * patient once.
+     */
+    public static function identityCorrection(Patient $patient, int $visitId): string
+    {
+        return self::build(NotificationType::IdentityCorrection, $patient, "visit={$visitId}");
+    }
+
+    /**
      * S5 — the clinic's own copy of P9, same key shape as staffPatientCancelled.
      */
     public static function staffPostponement(ClinicStaff $staff, int $previousVisitId): string

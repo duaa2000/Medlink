@@ -126,6 +126,32 @@
       },
     });
 
+    // STAFF_API_DOCS.md §8.3 — a mistyped phone at booking (no OTP step for
+    // staff) is a known, recurring error. Scoped to this one row; never
+    // touches queue_number, sort_key, is_over_capacity or expected_time, so
+    // no other row is affected by it.
+    //
+    // Scoped to visits staff might still act on. `completed`/`no_show`/
+    // `cancelled` are already excluded by the Ui.isTerminal() return above;
+    // `in_progress` (being examined right now) and a closed-out session are
+    // not, so both are checked here. UI-only, a nicety: the server enforces
+    // the identical rule (IdentityCorrectionNotAllowedException) and rejects
+    // clearly if this is somehow still triggered against a stale row —
+    // never assume this check alone is the boundary.
+    const sessionClosed = Boolean(session) && (session.status === 'completed' || session.status === 'cancelled');
+    const identityCorrectionBlocked = visit.status === 'in_progress' || sessionClosed;
+
+    actions.push({
+      label: 'تصحيح البيانات',
+      icon: 'perm_identity',
+      variant: 'plain',
+      disabled: busy || identityCorrectionBlocked,
+      title: identityCorrectionBlocked
+        ? (sessionClosed ? 'انتهت هذه الجلسة' : 'لا يمكن التعديل أثناء المعاينة')
+        : false,
+      onClick: (target) => correctIdentity(target),
+    });
+
     actions.push({
       label: 'إلغاء',
       icon: 'close',
@@ -213,6 +239,20 @@
           render();
           return;
         }
+
+        // Pre-existing bug fixed here: every other failure (422, 500, a
+        // slow/timed-out request — e.g. lock contention on the session row,
+        // which every booking/status/postpone mutation also locks) left the
+        // skeleton rows this function shows at its very top displayed
+        // forever, since neither branch below ever called render() or
+        // otherwise touched `body`. Api.live()'s 15s poll already retries
+        // automatically; the table must say so instead of sitting frozen
+        // until then.
+        body.textContent = '';
+        body.appendChild(Ui.emptyState(
+          'error', 'تعذر تحميل قائمة المواعيد', 'سيُعاد المحاولة تلقائياً خلال لحظات.'
+        ));
+
         if (error.status === 422) {
           Ui.toast('التاريخ غير صالح.', 'danger');
           return;
@@ -251,6 +291,64 @@
     });
   }
 
+  /**
+   * Correct a mistyped phone (and, optionally, the attendee name) on one
+   * visit (STAFF_API_DOCS.md §8.3).
+   *
+   * Never touches queue_number, sort_key, is_over_capacity or expected_time,
+   * so the plain reload every other mutation here already does (`load()`)
+   * is all this needs too — there is no separate "just this row" refresh to
+   * write, since nothing else on the screen changes as a result.
+   *
+   * The confirmation exchange lives here, not in Ui.identityCorrectionModal:
+   * the modal only collects input and shows field errors: it does not know
+   * about IDENTITY_RELINK_CONFIRMATION_REQUIRED or the two-step flow.
+   */
+  function correctIdentity(visit) {
+    if (busy) return null;
+
+    function attempt(values, confirmRelink) {
+      const body = confirmRelink ? Object.assign({}, values, { confirm_relink: true }) : values;
+      return Api.correctIdentity(visit.id, body).then((res) => {
+        Ui.toast(res.message || 'تم تصحيح بيانات المريض.');
+      });
+    }
+
+    // Busy only while a request is actually in flight — the same shape as
+    // cancel()'s askCancellationReason(): collecting input in the modal
+    // does not itself disable the other row actions, only submitting does.
+    return Ui.identityCorrectionModal(visit, (values, closeEarly) => {
+      busy = true;
+      render();
+
+      return attempt(values, false).catch((error) => {
+        if (error.status === 409 && error.code === 'IDENTITY_RELINK_CONFIRMATION_REQUIRED' && error.details) {
+          // Close this modal before opening the confirmation one rather
+          // than stacking two Bootstrap modals — nothing else here does.
+          closeEarly();
+
+          return Ui.confirmIdentityRelink(error.details.existing_patient).then((confirmed) => {
+            if (!confirmed) return null;
+            // Errors from the confirmed retry (e.g.
+            // IDENTITY_RELINK_TARGET_ALREADY_BOOKED, discovered only once
+            // re-checked under lock) have nothing left to fix inline, so
+            // they are toasted here rather than reopening the input modal.
+            return attempt(values, true).catch(Ui.toastError);
+          });
+        }
+
+        // A 422 (fieldErrors) is handled by the modal itself, which keeps
+        // the form open. IDENTITY_RELINK_TARGET_ALREADY_BOOKED and anything
+        // else propagate the same way — the modal toasts and closes; there
+        // is no silent workaround to offer.
+        throw error;
+      });
+    }).then(() => {
+      busy = false;
+      return load();
+    });
+  }
+
   /* --------------------------------------------------------- wiring */
 
   document.getElementById('mlPrevDay').addEventListener('click', () => setDate(Api.shiftDate(date, -1)));
@@ -277,7 +375,87 @@
     });
   }
 
-  // The live stream is clinic-wide, so an event for another day is a harmless
-  // extra refresh of this one.
-  Api.live(load);
+  /* ---------------------------------------------------- live updates */
+
+  /**
+   * Most mutations arrive over SSE with enough detail to patch the
+   * affected row directly (STAFF_SSE_DOCS.md §8: "It is safe to apply an
+   * event's fields directly ... to update the queue view optimistically")
+   * — no need to re-fetch the whole day for a single status change or
+   * Expected Time shift, which is the common case on a busy queue. A full
+   * reload still runs for anything an event does not carry enough to
+   * patch (a new booking or a postponement's replacement appointment —
+   * neither event carries `patient`/`attendee_name` — or a session
+   * lifecycle change), and, regardless, on a periodic timer: SSE gives no
+   * delivery guarantee and no replay (§13), so periodic full REST
+   * reconciliation is still required here and is never replaced by this,
+   * only supplemented.
+   *
+   * Investigated first, per project instructions, rather than inventing a
+   * new change-detection primitive: no lightweight version/count endpoint
+   * exists anywhere in this codebase (`session_visits.updated_at` reflects
+   * only session-level writes, not per-visit ones), so building one would
+   * be new backend surface. The event stream itself already carries
+   * everything this optimization needs for the common cases, so it is
+   * reused as-is rather than adding a second, parallel signal.
+   */
+  function patchVisit(visitId, changes) {
+    const index = visits.findIndex((visit) => visit.id === visitId);
+    if (index === -1) return false;
+    visits[index] = Object.assign({}, visits[index], changes);
+    return true;
+  }
+
+  const scheduleFullReload = Api.coalesce(load, 400);
+
+  function handleLiveEvent(payload) {
+    if (!payload || !session) return;
+
+    if (payload.event === 'visit.changed') {
+      if (payload.session_id !== session.id) return; // another day's event
+      const patched = patchVisit(payload.visit_id, {
+        status: payload.status,
+        queue_number: payload.queue_number,
+        expected_time: payload.expected_time,
+      });
+      if (patched) {
+        renderRows();
+      } else {
+        // A booking, or a postponement's replacement appointment, this
+        // page has never fetched — the event carries no patient/
+        // attendee_name to render a row from.
+        scheduleFullReload();
+      }
+      return;
+    }
+
+    if (payload.event === 'session.queue_recalculated') {
+      if (payload.session_id !== session.id) return;
+      const changed = (payload.changes || [])
+        .map((change) => patchVisit(change.visit_id, { expected_time: change.expected_time }))
+        .some(Boolean);
+      if (changed) renderRows();
+      return;
+    }
+
+    if (payload.event === 'session.lifecycle_changed' && payload.session_id === session.id) {
+      // Changes session-level fields (status, is_started) this page does
+      // not track independently of a fetch — safer to re-fetch than to
+      // hand-patch them from the event's own shape.
+      scheduleFullReload();
+    }
+
+    // session.delay_ticked and anything unrecognised: nothing this page
+    // displays depends on it.
+  }
+
+  const offLive = Api.onLive(handleLiveEvent);
+  const livePoll = setInterval(scheduleFullReload, 30000);
+
+  window.addEventListener('beforeunload', () => {
+    offLive();
+    clearInterval(livePoll);
+  });
+
+  load();
 })();

@@ -76,6 +76,17 @@ class VisitPolicy
         return $clinic !== null && $this->staffBelongsToClinic($user, $clinic->id);
     }
 
+    /**
+     * Correcting a mistyped phone/name on a visit, from the appointments
+     * screen. Staff-only, same clinic-scope rule as updateStatus() — a patient
+     * must never correct their own identity through this endpoint, since it
+     * can relink a visit to a different patient's history.
+     */
+    public function correctIdentity(Authenticatable $user, Visit $visit): bool
+    {
+        return $this->staffBelongsToClinic($user, $visit->clinic_id);
+    }
+
     private function patientOwns(Patient $patient, Visit $visit): bool
     {
         return $visit->clinicPatient?->patient_id === $patient->id;

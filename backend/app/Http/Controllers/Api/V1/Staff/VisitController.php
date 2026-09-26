@@ -4,18 +4,23 @@ namespace App\Http\Controllers\Api\V1\Staff;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\Staff\CancelVisitRequest;
+use App\Http\Requests\Api\V1\Staff\CorrectVisitIdentityRequest;
 use App\Http\Requests\Api\V1\Staff\ExamineNowRequest;
 use App\Http\Requests\Api\V1\Staff\UpdateVisitStatusRequest;
 use App\Http\Resources\Api\V1\StaffVisitResource;
 use App\Http\Responses\ApiResponse;
 use App\Models\Visit;
+use App\Services\Visits\VisitIdentityCorrectionService;
 use App\Services\Visits\VisitStatusService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Carbon;
 
 class VisitController extends Controller
 {
-    public function __construct(private readonly VisitStatusService $visits) {}
+    public function __construct(
+        private readonly VisitStatusService $visits,
+        private readonly VisitIdentityCorrectionService $identity,
+    ) {}
 
     /**
      * Drive the queue as the clinic works through it.
@@ -80,6 +85,29 @@ class VisitController extends Controller
             // Cancelling the last outstanding appointment finishes the session.
             'session' => $this->sessionState($cancelled),
         ], 'تم إلغاء الموعد.');
+    }
+
+    /**
+     * Correct a mistyped phone (and optionally the attendee name) on one
+     * visit, from the appointments/queue screen.
+     *
+     * Never touches queue_number, sort_key, is_over_capacity, or Expected
+     * Time — this is an identity correction, not a new booking or a
+     * placement change, so the session's state is not reported here the way
+     * updateStatus()/cancel() do.
+     */
+    public function correctIdentity(CorrectVisitIdentityRequest $request, Visit $visit): JsonResponse
+    {
+        $updated = $this->identity->correct(
+            $visit,
+            $request->validated()['phone'],
+            $request->validated()['attendee_name'] ?? null,
+            (bool) ($request->validated()['confirm_relink'] ?? false),
+        );
+
+        return ApiResponse::success([
+            'visit' => new StaffVisitResource($updated->load(['clinicPatient.patient', 'bookedByStaff'])),
+        ], 'تم تصحيح بيانات المريض.');
     }
 
     /**

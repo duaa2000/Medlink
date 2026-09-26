@@ -100,6 +100,31 @@ enum ApiErrorCode: string
      */
     case POSTPONE_SCHEDULE_DRIFT_CONFIRMATION_REQUIRED = 'POSTPONE_SCHEDULE_DRIFT_CONFIRMATION_REQUIRED';
 
+    /**
+     * A staff-submitted phone correction resolved to a different, existing
+     * active patient with prior history. Not a refusal: the response carries
+     * that patient's identity so staff can decide, and the same request with
+     * `confirm_relink` completes the relink.
+     */
+    case IDENTITY_RELINK_CONFIRMATION_REQUIRED = 'IDENTITY_RELINK_CONFIRMATION_REQUIRED';
+
+    /**
+     * The patient a phone correction would relink to already holds another
+     * active visit in this same session. Rejected outright rather than
+     * silently leaving two visits under one identity in one session; staff
+     * must resolve the conflict manually first.
+     */
+    case IDENTITY_RELINK_TARGET_ALREADY_BOOKED = 'IDENTITY_RELINK_TARGET_ALREADY_BOOKED';
+
+    /**
+     * A phone/name correction was attempted on a visit no longer eligible
+     * for one — it has a final outcome, is actively being examined right
+     * now, or its session has already closed out. Distinct from
+     * VISIT_ALREADY_FINISHED (postponement's own rejection, which never
+     * blocks `in_progress` and speaks of postponing, not correcting).
+     */
+    case IDENTITY_CORRECTION_NOT_ALLOWED = 'IDENTITY_CORRECTION_NOT_ALLOWED';
+
     case RATE_LIMITED = 'RATE_LIMITED';
     case SCHEDULING_RULE_NOT_SPECIFIED = 'SCHEDULING_RULE_NOT_SPECIFIED';
     case SERVER_ERROR = 'SERVER_ERROR';
@@ -134,7 +159,10 @@ enum ApiErrorCode: string
             self::VISIT_ALREADY_FINISHED,
             self::SCHEDULE_DRIFT_CONFIRMATION_REQUIRED,
             self::POSTPONE_SCHEDULE_DRIFT_CONFIRMATION_REQUIRED,
-            self::POSTPONE_TIME_IN_PAST => 409,
+            self::POSTPONE_TIME_IN_PAST,
+            self::IDENTITY_RELINK_CONFIRMATION_REQUIRED,
+            self::IDENTITY_RELINK_TARGET_ALREADY_BOOKED,
+            self::IDENTITY_CORRECTION_NOT_ALLOWED => 409,
             self::REQUESTED_TIME_IN_PAST => 422,
             self::RATE_LIMITED => 429,
             self::SCHEDULING_RULE_NOT_SPECIFIED => 501,

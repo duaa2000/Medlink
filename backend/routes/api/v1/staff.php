@@ -104,6 +104,13 @@ Route::middleware('throttle:api-write')->group(function (): void {
 
     Route::post('/visits/{visit}/cancel', [VisitController::class, 'cancel'])
         ->whereNumber('visit')->name('visits.cancel');
+
+    // Appointments/queue screen only — corrects a mistyped phone (and
+    // optionally the attendee name) on one visit. A relink onto a different,
+    // existing patient is never applied on the first call; see
+    // CorrectVisitIdentityRequest and VisitIdentityCorrectionService.
+    Route::post('/visits/{visit}/correct-identity', [VisitController::class, 'correctIdentity'])
+        ->whereNumber('visit')->name('visits.correct-identity');
 });
 
 Route::get('/patients', [ClinicPatientController::class, 'index'])->name('patients.index');
