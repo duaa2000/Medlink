@@ -24,11 +24,11 @@
                     <i class="bi bi-arrow-left ml-contact__item-arrow" aria-hidden="true"></i>
                 </a>
 
-                <a href="tel:0982492689" class="ml-contact__item">
+                <a href="tel:0945540139" class="ml-contact__item">
                     <span class="ml-contact__item-icon ml-contact__item-icon--teal-dark" aria-hidden="true"><i class="bi bi-telephone"></i></span>
                     <span class="ml-contact__item-body">
                         <span class="ml-contact__item-label">الهاتف</span>
-                        <span class="ml-contact__item-value ml-contact__item-value--ltr">0982492689</span>
+                        <span class="ml-contact__item-value ml-contact__item-value--ltr">0945540139</span>
                     </span>
                     <i class="bi bi-arrow-left ml-contact__item-arrow" aria-hidden="true"></i>
                 </a>
