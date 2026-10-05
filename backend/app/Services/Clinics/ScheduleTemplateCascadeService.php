@@ -172,6 +172,8 @@ class ScheduleTemplateCascadeService
         $postponed = [];
         $startTimeDeltaSeconds = $this->startTimeDeltaSeconds($session, $oldSnapshot);
 
+        $this->shiftVacatedBaselines($session, $startTimeDeltaSeconds);
+
         $visits = Visit::query()
             ->where('session_visit_id', $session->id)
             ->whereIn('status', VisitStatus::nonTerminal())
@@ -217,6 +219,32 @@ class ScheduleTemplateCascadeService
         }
 
         return $postponed;
+    }
+
+    /**
+     * Spec §6.3.2 amendment (2026-09-25), §8.3.2 — the same delta, for the same
+     * reason, on the places cancelled or no-show visits left behind. A hole's
+     * literal time is part of its baseline (§12.2a), so left alone it would keep
+     * a place pinned to the old start after the template moved it.
+     */
+    private function shiftVacatedBaselines(SessionVisit $session, int $startTimeDeltaSeconds): void
+    {
+        if ($startTimeDeltaSeconds === 0) {
+            return;
+        }
+
+        Visit::query()
+            ->where('session_visit_id', $session->id)
+            ->whereIn('status', VisitStatus::vacating())
+            ->whereNotNull('requested_slot_time')
+            ->get()
+            ->each(function (Visit $visit) use ($startTimeDeltaSeconds): void {
+                $visit->forceFill([
+                    'requested_slot_time' => CarbonImmutable::parse($visit->requested_slot_time)
+                        ->addSeconds($startTimeDeltaSeconds)
+                        ->utc(),
+                ])->save();
+            });
     }
 
     /**
@@ -290,7 +318,6 @@ class ScheduleTemplateCascadeService
             requestedTime: null,
             mayExtendBeyondMap: true,
             channel: BookingChannel::from((string) $visit->booking_channel),
-            confirmProposedAlternative: true,
         );
 
         if (! $placement->isPlaced()) {

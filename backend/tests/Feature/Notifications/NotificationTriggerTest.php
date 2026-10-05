@@ -437,6 +437,9 @@ class NotificationTriggerTest extends TestCase
             visitId: (int) $visit->id,
             targetTime: '11:00',
             confirm: true,
+            // 11:00 is past the last position of this duty, so the placement
+            // differs from the request and must be confirmed (Spec §8.4a).
+            confirmScheduleDrift: true,
         ), CarbonImmutable::now());
 
         $toPatient = $this->notificationsOf(NotificationPurpose::Postponement);
@@ -526,6 +529,9 @@ class NotificationTriggerTest extends TestCase
             visitId: (int) $visit->id,
             targetTime: '11:00',
             confirm: true,
+            // 11:00 is past the last position of this duty, so the placement
+            // differs from the request and must be confirmed (Spec §8.4a).
+            confirmScheduleDrift: true,
         ), CarbonImmutable::now());
 
         $this->assertCount(2, $this->notificationsOf(NotificationPurpose::BookingConfirmation));

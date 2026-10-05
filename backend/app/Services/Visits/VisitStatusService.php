@@ -2,9 +2,9 @@
 
 namespace App\Services\Visits;
 
+use App\Enums\VisitStatus;
 use App\Exceptions\Booking\CancellationNotAllowedException;
 use App\Exceptions\Booking\InvalidStatusTransitionException;
-use App\Exceptions\Visits\CurrentPatientExistsException;
 use App\Models\ClinicStaff;
 use App\Models\SessionVisit;
 use App\Models\Visit;
@@ -18,10 +18,13 @@ use Illuminate\Support\Facades\DB;
  *
  * Two invariants hold across every operation here, and both are load-bearing:
  *
- *  - No transition ever changes a queue number, anyone's or its own
- *    (Scheduling Spec §3 rule 5, §11).
- *  - Nothing is pulled forward. Cancelling or marking a no-show frees clock time
- *    but advances nobody (§11, §13).
+ *  - No transition renumbers anyone else (Scheduling Spec §3 rule 5, §11). The
+ *    one number that does change is the leaving appointment's own: a cancelled
+ *    or no-show visit gives up its `queue_number` to the place (§8.3.2, v8 —
+ *    enforced by the `Visit` model), and keeps its key as the memory of where
+ *    it sat.
+ *  - Nothing is pulled forward. Cancelling or marking a no-show leaves its
+ *    place holding the time, so it advances nobody (§11, §13).
  *
  * **v7 §12.2a (proposed): this class no longer accumulates ordinary
  * consultation slip.** Before v7, completing a consultation late added the
@@ -46,9 +49,9 @@ class VisitStatusService
      * `called` has no remaining writer. It stays as a *source* only, so a row
      * already in `called` from before this operational-model change can still
      * be examined or marked a no-show/deferred — it is never produced again by
-     * any code path (see `examineNow()` and `UpdateVisitStatusRequest`, which
-     * together are the only ways `in_progress` and `called` are ever reached
-     * or would have been reached).
+     * any code path (see `ExamineNowService` and `UpdateVisitStatusRequest`,
+     * which together are the only ways `in_progress` and `called` are ever
+     * reached or would have been reached).
      *
      * `deferred` means "turn passed, patient present and waiting" (Spec §10) —
      * a late patient keeps their number and is never auto-moved or auto-marked a
@@ -85,17 +88,25 @@ class VisitStatusService
         $before = $this->realtime->snapshotExpectedTimes((int) $visit->session_visit_id);
 
         return DB::transaction(function () use ($visit, $status, $actor, $before) {
-            // Locked first, in the same order examineNow() uses (session, then
-            // visit) — completing the current patient can trigger auto-advance
-            // below, which takes the session lock itself; locking it here too
-            // keeps every path through this session ordered the same way, so
-            // two concurrent operations can never deadlock on the reverse order.
+            // Locked first, in the same order ExamineNowService uses (session,
+            // then visit) — completing the current patient can trigger
+            // auto-advance below, which takes the session lock itself; locking
+            // it here too keeps every path through this session ordered the same
+            // way, so two concurrent operations can never deadlock on the
+            // reverse order.
             $session = SessionVisit::query()->lockForUpdate()->findOrFail($visit->session_visit_id);
             $locked = Visit::query()->lockForUpdate()->findOrFail($visit->id);
             $current = $locked->status;
 
             if (! in_array($status, self::TRANSITIONS[$current] ?? [], true)) {
                 throw InvalidStatusTransitionException::between($current, $status);
+            }
+
+            // Spec v11 §10: a patient examined out of turn released their place
+            // (it may already belong to someone else), so there is nowhere to
+            // send them back to wait.
+            if ($status === VisitStatus::Deferred->value && $locked->place_released_at !== null) {
+                throw InvalidStatusTransitionException::placeReleased($current, $status);
             }
 
             $locked->update([
@@ -111,7 +122,7 @@ class VisitStatusService
                 // advances the queue: the room just freed, so the next eligible
                 // patient by internal ordering key becomes current automatically.
                 // Deliberately not done for `no_show` ("Did not attend") — that
-                // only frees the room; staff choose who is next via examineNow().
+                // only frees the room; staff choose who is next via ExamineNowService.
                 $this->sessions->admitNextIfRoomFree($session);
             }
 
@@ -131,78 +142,6 @@ class VisitStatusService
             }
 
             return $locked->fresh();
-        });
-    }
-
-    /**
-     * Make `$visit` the session's single current patient.
-     *
-     * Replaces the removed "call" step: there is no intermediate "called"
-     * status produced by this or any other code path, and no automatic advance
-     * — staff choose who is examined next by calling this directly on any
-     * eligible visit, in or out of internal-key order.
-     *
-     * At most one visit per session may be `in_progress` at a time. That is a
-     * session-wide invariant, not a single-row one, so the session is locked
-     * first (same ordering as booking creation and session start) before the
-     * sibling scan for an existing current patient below it can be trusted.
-     *
-     * If another visit is already current, this either refuses
-     * (`$confirmEndCurrent === false`, carrying both patients' identity so the
-     * caller can render a confirmation prompt) or completes it first and then
-     * starts `$visit`, atomically, exactly as an explicit staff confirmation to
-     * do so requires. Nothing here changes any `queue_number` or `sort_key`,
-     * for `$visit` or the patient it replaces.
-     */
-    public function examineNow(Visit $visit, ClinicStaff $actor, bool $confirmEndCurrent = false): Visit
-    {
-        $before = $this->realtime->snapshotExpectedTimes((int) $visit->session_visit_id);
-
-        return DB::transaction(function () use ($visit, $actor, $confirmEndCurrent, $before) {
-            $session = SessionVisit::query()->lockForUpdate()->findOrFail($visit->session_visit_id);
-
-            $target = Visit::query()->lockForUpdate()->findOrFail($visit->id);
-
-            if (! in_array('in_progress', self::TRANSITIONS[$target->status] ?? [], true)) {
-                throw InvalidStatusTransitionException::between($target->status, 'in_progress');
-            }
-
-            $current = Visit::query()
-                ->where('session_visit_id', $session->id)
-                ->where('status', 'in_progress')
-                ->where('id', '!=', $target->id)
-                ->lockForUpdate()
-                ->first();
-
-            $endedCurrent = null;
-
-            if ($current !== null) {
-                if (! $confirmEndCurrent) {
-                    throw CurrentPatientExistsException::between($current, $target);
-                }
-
-                $current->update(['status' => 'completed', 'ended_at' => now()]);
-                $endedCurrent = $current->fresh();
-            }
-
-            $target->update([
-                'status' => 'in_progress',
-                ...$this->timestampsFor('in_progress', $target),
-            ]);
-
-            DB::afterCommit(function () use ($target, $endedCurrent, $actor, $before, $session) {
-                $freshTarget = $target->fresh()->load(['clinicPatient', 'sessionVisit']);
-                $this->realtime->visitChanged($freshTarget, 'status_changed', ['type' => 'staff', 'id' => (int) $actor->id]);
-
-                if ($endedCurrent !== null) {
-                    $freshEnded = $endedCurrent->fresh()->load(['clinicPatient', 'sessionVisit']);
-                    $this->realtime->visitChanged($freshEnded, 'status_changed', ['type' => 'staff', 'id' => (int) $actor->id]);
-                }
-
-                $this->realtime->queueMayHaveShifted($session, $before, excludeVisitId: $target->id);
-            });
-
-            return $target->fresh();
         });
     }
 
@@ -266,15 +205,20 @@ class VisitStatusService
         $before = $this->realtime->snapshotExpectedTimes((int) $visit->session_visit_id);
 
         return DB::transaction(function () use ($visit, $reason, $allowedFrom, $actor, $before) {
+            // The session first, as booking creation and every other writer
+            // does (§8, CLAUDE.md §8): vacating a place makes it available to
+            // the next booking, so the two must not interleave on the same
+            // place. Same lock order as updateStatus() and ExamineNowService.
+            SessionVisit::query()->lockForUpdate()->findOrFail($visit->session_visit_id);
             $locked = Visit::query()->lockForUpdate()->findOrFail($visit->id);
 
             if (! in_array($locked->status, $allowedFrom, true)) {
                 throw CancellationNotAllowedException::forStatus($locked->status);
             }
 
-            // A status change, never a soft delete. The row keeps its
-            // queue_number, so the visible sequence legitimately has a gap and
-            // nobody behind is renumbered.
+            // A status change, never a soft delete. The row keeps its key, so
+            // the place stays in the queue and nobody behind it advances; it
+            // gives up its number, which the next occupant of the place takes.
             $locked->update([
                 'status' => 'cancelled',
                 'cancellation_reason' => $reason,

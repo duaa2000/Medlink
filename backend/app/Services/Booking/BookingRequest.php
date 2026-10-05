@@ -23,11 +23,21 @@ final class BookingRequest
         public readonly ?ClinicStaff $bookedByStaff = null,
         public readonly ?CarbonImmutable $requestedTime = null,
         public readonly bool $confirmOverCapacity = false,
-        // Spec §8.4a (v7, proposed): accepts the alternative slot proposed for
-        // a $requestedTime overtaken by schedule drift. Meaningless without a
-        // $requestedTime, and ignored unless a prior request already returned
-        // ScheduleDriftConfirmationRequiredException for this exact request.
+        // Spec §8.4–§8.5: accepts a placement that differs from what staff
+        // typed (extra appointment, spaced-out gap insertion, Advance past the
+        // planned end). Never takes effect by itself when $confirmedPlacementTime
+        // is given: it must equal the time the employee was shown.
         public readonly bool $confirmScheduleDrift = false,
+        // Spec §7.7, §18.1: accepts a staff Advance booking past the quota.
+        public readonly bool $confirmAdvanceQuota = false,
+        // The `placement_time` the confirmation was shown for. When present, a
+        // confirmation is honoured only if the placement recomputed under the
+        // session lock still lands at that time (Spec §8.4a step 4).
+        public readonly ?CarbonImmutable $confirmedPlacementTime = null,
+        // Spec §11a.1: a postponed patient always receives a new queue number,
+        // so the booking made for a different-day postponement must never be
+        // placed on a place that carries none (a vacated insertion, §8.3.2).
+        public readonly bool $mustReceiveQueueNumber = false,
     ) {}
 
     /**

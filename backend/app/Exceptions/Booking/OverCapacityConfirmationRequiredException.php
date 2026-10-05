@@ -21,7 +21,7 @@ final class OverCapacityConfirmationRequiredException extends DomainRuleExceptio
     public static function forAssessment(CapacityAssessment $assessment): self
     {
         return new self(
-            'سيتجاوز هذا الحجز السعة المخططة للجلسة.',
+            'سيتجاوز هذا الحجز عدد المواعيد المخطط للدوام.',
             ['capacity' => $assessment->toArray()],
         );
     }

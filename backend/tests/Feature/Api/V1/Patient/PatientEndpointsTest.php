@@ -585,8 +585,9 @@ class PatientEndpointsTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.status', 'cancelled');
 
-        // The cancelled row keeps its own number, and nobody else moves.
-        $this->assertSame($mine->queue_number, $mine->fresh()->queue_number);
+        // The cancelled row becomes a record and gives its number up to the
+        // place (Spec §8.3.2); nobody else is renumbered.
+        $this->assertNull($mine->fresh()->queue_number);
         $this->assertSame($otherNumber, $other->fresh()->queue_number);
     }
 

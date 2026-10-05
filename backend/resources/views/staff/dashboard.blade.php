@@ -26,8 +26,21 @@
     --}}
     <div class="d-flex flex-column gap-3 h-100" id="mlDashboard">
 
-        {{-- Session summary: total booked vs. already examined. --}}
-        <div class="d-flex flex-wrap gap-2" id="mlSummaryRow" hidden></div>
+        {{--
+            Top row: the session summary (total booked vs. already examined) and
+            the intake control. The page is RTL, so `ms-auto` puts the control on
+            the visual left, directly above the current-patient card.
+        --}}
+        <div class="d-flex flex-wrap align-items-center gap-2">
+            <div class="d-flex flex-wrap gap-2" id="mlSummaryRow" hidden></div>
+
+            <div class="ms-auto" id="mlSessionControls" hidden>
+                <button type="button" class="btn ml-btn-outline" id="mlPauseButton">
+                    <span class="ml-ico align-middle ms-1" aria-hidden="true" id="mlPauseIcon">pause_circle</span>
+                    <span id="mlPauseLabel">إيقاف الاستقبال مؤقتاً</span>
+                </button>
+            </div>
+        </div>
 
         {{-- State: no session, or no patients (design 1b) --}}
         <div class="ml-card flex-fill d-flex" id="mlDashboardEmpty" hidden>

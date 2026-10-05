@@ -184,13 +184,28 @@
     return shown;
   }
 
-  function payload(confirmOverCapacity) {
-    return {
+  /**
+   * `flags` are the confirmations the employee has already given for this
+   * exact submission. Each is set only after the server asked for it and the
+   * employee agreed; none is ever sent on a first attempt.
+   * `placementTime` is the time the placement confirmation was shown for, so
+   * the server honours the confirmation only for that outcome.
+   */
+  function payload(flags) {
+    const body = {
       phone: phoneInput.value.trim(),
       attendee_name: nameInput.value.trim(),
       requested_time: timeToggle.checked && selectedTime ? selectedTime : null,
-      confirm_over_capacity: Boolean(confirmOverCapacity),
+      confirm_over_capacity: Boolean(flags.overCapacity),
     };
+
+    if (flags.scheduleDrift) {
+      body.confirm_schedule_drift = true;
+      body.confirmed_placement_time = flags.placementTime;
+    }
+    if (flags.advanceQuota) body.confirm_advance_quota = true;
+
+    return body;
   }
 
   /**
@@ -213,11 +228,10 @@
    * current form state — by the time a slow request resolves, the form may
    * already be cleared for the next patient.
    *
-   * A directed booking placed hours into a delayed session correctly
-   * resolves to an Expected Time well past the literal time requested
-   * (Spec §12.1/§12.2a — placement is undelayed, Expected Time is not); this
-   * is expected behaviour, not a fault, so surfacing both values together
-   * with a short reason is a UI clarification only, not a warning.
+   * A directed booking is placed at the time typed. Its Expected Time can
+   * still come out later when the patient ahead of it is running over
+   * (Spec §12.2a); that is expected behaviour, not a fault, so surfacing both
+   * values together with a short reason is a UI clarification only.
    */
   function announce(visit, requestedTime) {
     // A gap insertion has no number of its own and receives one when called
@@ -230,17 +244,18 @@
     let message = 'تمت إضافة الموعد ' + where + (expected ? ' — الوقت المتوقع ' + expected : '') + '.';
 
     if (requestedTime && visit.expected_time && requestedTime !== clockOf(visit.expected_time)) {
-      message += ' (تم طلب الساعة ' + Api.formatClockTime(requestedTime) + '، لكن الجلسة متأخرة عن موعدها المخطط.)';
+      message += ' (تم طلب الساعة ' + Api.formatClockTime(requestedTime) + '، لكن الدوام الفعلي تأخر فصار الموعد المتوقع أبعد.)';
     }
 
     Ui.toast(message);
   }
 
-  function send(confirmOverCapacity) {
+  function send(flags) {
+    flags = flags || {};
     submitting = true;
     submit.disabled = true;
 
-    const body = payload(confirmOverCapacity);
+    const body = payload(flags);
 
     return Api.addVisit(session.id, body, idempotencyKey)
       .then((res) => {
@@ -262,8 +277,27 @@
           // Warn, then confirm. Never an automatic retry with the flag set:
           // the employee decides, against the server's own figures (§7.9).
           return Ui.confirmOverCapacity(error.details.capacity).then((confirmed) => {
-            if (confirmed) return send(true);
+            if (confirmed) return send(Object.assign({}, flags, { overCapacity: true }));
             return null;
+          });
+        }
+
+        if (error.status === 409 && error.code === 'SCHEDULE_DRIFT_CONFIRMATION_REQUIRED') {
+          // The server says in clinic language exactly what will happen. The
+          // confirmation is bound to the time it was shown for.
+          return Ui.confirmPlacement(error.message).then((confirmed) => {
+            if (!confirmed) return null;
+            return send(Object.assign({}, flags, {
+              scheduleDrift: true,
+              placementTime: error.details.placement_time,
+            }));
+          });
+        }
+
+        if (error.status === 409 && error.code === 'ADVANCE_QUOTA_CONFIRMATION_REQUIRED') {
+          return Ui.confirmAdvanceQuota(error.message).then((confirmed) => {
+            if (!confirmed) return null;
+            return send(Object.assign({}, flags, { advanceQuota: true }));
           });
         }
 
@@ -296,7 +330,7 @@
       return;
     }
 
-    send(false);
+    send({});
   });
 
   nameInput.addEventListener('input', renderSummary);

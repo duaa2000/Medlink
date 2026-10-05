@@ -165,9 +165,11 @@ class BroadcastLiveDelayTicksTest extends TestCase
     {
         $clinic = $this->clinic();
         $session = $this->sessionStartingAt($clinic, '09:00:00');
+        // ->utc(): the datetime cast stores the digits the instance shows, and
+        // the start time is now an input to the cascade (Spec §12.3a, v9).
         $session->forceFill(['actual_started_at' => Carbon::parse(
             Carbon::today('Asia/Damascus')->toDateString().' 09:00:00', 'Asia/Damascus'
-        )])->save();
+        )->utc()])->save();
 
         $current = Visit::factory()->forSession($session)->inProgress()->create(['sort_key' => 1000, 'queue_number' => 1]);
         $next = Visit::factory()->forSession($session)->create(['sort_key' => 2000, 'queue_number' => 2]);

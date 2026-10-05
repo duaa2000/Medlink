@@ -98,7 +98,10 @@ Route::middleware('throttle:api-write')->group(function (): void {
 
     // Replaces the removed "call" step. Makes {visit} the session's current
     // patient; refuses with CURRENT_PATIENT_EXISTS if another visit already is,
-    // unless confirm_end_current is sent.
+    // unless confirm_end_current is sent, and with SESSION_ACTIVATION_REQUIRED
+    // if the session has not started or is paused, unless
+    // confirm_session_activation is sent. A patient who goes ahead of others
+    // releases their place and number (Scheduling Spec v11 §10).
     Route::post('/visits/{visit}/examine-now', [VisitController::class, 'examineNow'])
         ->whereNumber('visit')->name('visits.examine-now');
 

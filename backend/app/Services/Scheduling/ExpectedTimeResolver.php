@@ -2,11 +2,13 @@
 
 namespace App\Services\Scheduling;
 
+use App\Enums\VisitStatus;
 use App\Models\SessionVisit;
 use App\Models\Visit;
 use App\Services\Sessions\SessionDelayService;
 use App\Services\Sessions\SessionSchedule;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Collection;
 
 /**
  * Scheduling Spec §12 — Expected Time for an appointment as it is read.
@@ -49,6 +51,13 @@ class ExpectedTimeResolver
      */
     private array $cascadingStarts = [];
 
+    /**
+     * Effective finish per rank, indexed like `$cascadingStarts`.
+     *
+     * @var array<int, list<CarbonImmutable>>
+     */
+    private array $cascadingFinishes = [];
+
     public function __construct(
         private readonly ExpectedTimeCalculator $calculator,
         private readonly SessionSchedule $schedule,
@@ -78,6 +87,13 @@ class ExpectedTimeResolver
         // a cancellation pulling the queue forward (§11, §13) — but publishing
         // a future time for it would be nonsense.
         if (in_array($visit->status, self::NO_TIME_EXPECTED, true)) {
+            return null;
+        }
+
+        // Spec v11 §10 — a patient examined out of turn released their place
+        // and is in the room: nothing is expected of them any more, and the
+        // time of the place they left belongs to whoever takes it.
+        if ($visit->place_released_at !== null) {
             return null;
         }
 
@@ -166,6 +182,109 @@ class ExpectedTimeResolver
     }
 
     /**
+     * Scheduling Spec §12.2a (v8) — the cascade's input for one place.
+     *
+     * The live occupant, if any, supplies the state. With none, the place is a
+     * hole: not completed, not in progress, and still one rank, so it holds a
+     * consultation duration until someone takes it and nobody behind it moves
+     * earlier (§12.6, §13).
+     *
+     * @param  Collection<int, Visit>  $rows  Every row on this key, live or vacated.
+     */
+    private function rankStateFor(Collection $rows, int $key, int $maxPatients, string $timezone): RankState
+    {
+        $occupant = $rows->first(static fn (Visit $visit): bool => $visit->holdsItsPlace());
+
+        // ->setTimezone($timezone): `requested_slot_time` round-trips through
+        // the database normalized to UTC (see BookingService::create()'s
+        // `->utc()` note) — an absolutely correct instant, but displayed in UTC
+        // unless converted back. Every other Carbon value flowing through the
+        // recurrence (`plannedStart`, `now`, a route c nominal) is already
+        // clinic-timezone-aware; leaving this one alone would make
+        // `cascadingStartTimes()`'s returned value inconsistent in display
+        // timezone depending on which term happened to win the `max()`.
+        //
+        // The latest literal time on the place wins: a hole's baseline must not
+        // drop when a route (c) booking takes it over (§12.6).
+        $requested = $rows
+            ->map(static fn (Visit $visit): ?CarbonImmutable => $visit->requested_slot_time === null
+                ? null
+                : CarbonImmutable::parse($visit->requested_slot_time)->setTimezone($timezone))
+            ->filter()
+            ->sortByDesc(static fn (CarbonImmutable $time): int => $time->getTimestamp())
+            ->first();
+
+        return new RankState(
+            slotPosition: $this->calculator->slotPositionOf($key, $maxPatients),
+            isCompleted: $occupant?->status === 'completed',
+            endedAt: $occupant?->ended_at === null ? null : CarbonImmutable::parse($occupant->ended_at),
+            isInProgress: $occupant?->status === 'in_progress',
+            requestedSlotTime: $requested,
+            flatBaselineAlsoApplies: $requested !== null
+                && $rows->contains(static fn (Visit $visit): bool => $visit->requested_slot_time === null),
+            hasOpenOccupant: $occupant !== null && $occupant->status !== VisitStatus::Completed->value,
+        );
+    }
+
+    /**
+     * The consultations held by patients examined out of turn (Spec v11 §10).
+     * They hold no place, so the ranks above cannot represent them, yet each
+     * one takes the room for as long as it lasts.
+     *
+     * Read from the rows of the same query as the ranks: such a patient keeps
+     * their `sort_key` as the memory of the place they left, which is what puts
+     * them in it. A row that never started a consultation holds no time.
+     *
+     * @param  Collection<int, Visit>  $visits
+     * @return list<OutOfQueueConsultation>
+     */
+    private function outOfQueueConsultationsIn(Collection $visits, string $timezone): array
+    {
+        return $visits
+            ->filter(static fn (Visit $visit): bool => $visit->place_released_at !== null && $visit->started_at !== null)
+            ->map(static fn (Visit $visit): OutOfQueueConsultation => new OutOfQueueConsultation(
+                startedAt: CarbonImmutable::parse($visit->started_at)->setTimezone($timezone),
+                endedAt: $visit->ended_at === null ? null : CarbonImmutable::parse($visit->ended_at)->setTimezone($timezone),
+                isInProgress: $visit->status === VisitStatus::InProgress->value,
+            ))
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Each key's effective finish — when the place stops holding the queue back.
+     * With `startTimesByKey()` it gives the windows a typed clock time is
+     * located among (Spec §8.3, v10).
+     *
+     * @return array<int, CarbonImmutable>
+     */
+    public function finishTimesByKey(SessionVisit $session): array
+    {
+        $this->loadSessionState($session);
+
+        $id = (int) $session->id;
+
+        return array_combine($this->orderedKeys[$id], $this->cascadingFinishes[$id]);
+    }
+
+    /**
+     * Each key's cascaded start time — the Expected Time of whoever holds that
+     * place, or would hold it. This is what lets the forward search tell a
+     * vacated place that is still ahead from one whose time has gone, using the
+     * time patients are actually shown rather than the undelayed grid.
+     *
+     * @return array<int, CarbonImmutable>
+     */
+    public function startTimesByKey(SessionVisit $session): array
+    {
+        $this->loadSessionState($session);
+
+        $id = (int) $session->id;
+
+        return array_combine($this->orderedKeys[$id], $this->cascadingStarts[$id]);
+    }
+
+    /**
      * One query, feeding both `$orderedKeys` and `$cascadingStarts` — they must
      * agree on which visits exist and in what order, so they are built from the
      * same read rather than two separate ones that could observe different
@@ -185,35 +304,18 @@ class ExpectedTimeResolver
         $visits = $session->visits()
             ->whereNotNull('sort_key')
             ->orderBy('sort_key')
-            ->get(['sort_key', 'status', 'started_at', 'ended_at', 'requested_slot_time']);
+            ->get(['sort_key', 'status', 'started_at', 'ended_at', 'requested_slot_time', 'place_released_at']);
 
-        $this->orderedKeys[$id] = $visits
-            ->map(static fn (Visit $visit): int => (int) $visit->sort_key)
-            ->all();
+        // Spec §12.2a (v8) — one rank per *place*. Rows sharing a key (a
+        // vacated visit and whoever took its place) are one rank, never two:
+        // counting each row consumed a full duration per ghost row.
+        $places = $visits->groupBy(static fn (Visit $visit): int => (int) $visit->sort_key);
 
-        $ranks = $visits
-            ->map(fn (Visit $visit): RankState => new RankState(
-                slotPosition: $this->calculator->slotPositionOf((int) $visit->sort_key, $maxPatients),
-                isCompleted: $visit->status === 'completed',
-                endedAt: $visit->ended_at === null ? null : CarbonImmutable::parse($visit->ended_at),
-                isInProgress: $visit->status === 'in_progress',
-                // ->setTimezone($timezone): `requested_slot_time` round-trips
-                // through the database normalized to UTC (see
-                // BookingService::create()'s `->utc()` note) — an absolutely
-                // correct instant, but displayed in UTC unless converted
-                // back. Every other Carbon value flowing through this
-                // recurrence (`plannedStart`, `now`, a route c nominal) is
-                // already clinic-timezone-aware; leaving this one alone would
-                // make `cascadingStartTimes()`'s returned value inconsistent
-                // in display timezone depending on which term happened to
-                // win the `max()` — harmless for arithmetic (`getTimestamp()`
-                // is offset-independent) but corrupts any caller that
-                // compares two `expected_time` values as ISO8601 strings
-                // rather than as instants.
-                requestedSlotTime: $visit->requested_slot_time === null
-                    ? null
-                    : CarbonImmutable::parse($visit->requested_slot_time)->setTimezone($timezone),
-            ))
+        $this->orderedKeys[$id] = $places->keys()->map(static fn ($key): int => (int) $key)->values()->all();
+
+        $ranks = $places
+            ->map(fn (Collection $rows, int $key): RankState => $this->rankStateFor($rows, $key, $maxPatients, $timezone))
+            ->values()
             ->all();
 
         $plannedStart = $this->schedule->plannedStartAt(
@@ -223,44 +325,47 @@ class ExpectedTimeResolver
         );
         $now = CarbonImmutable::now($session->clinic?->timezone ?: config('app.timezone'));
 
-        // Decision A (2026-09-21, product-owner approved — supersedes the
-        // former §9.1(a) "out of scope" conclusion): while the session has
-        // not been started, every appointment's published Expected Time must
-        // incorporate the session's *live*, growing pre-start delay, not stay
-        // pinned at its nominal time. `accumulated_delay_seconds` is always 0
-        // before Start (nothing writes it until SessionLifecycleService::start()
-        // freezes it), so the flat term fed to an ordinary forward-search rank
-        // is the live `preStartDelayMinutes()` value instead, and a virtual
-        // rank-0 predecessor (`effective_finish(0) = plannedStart + that same
-        // live delay`) is what lets the cascade reach a directed/gap-inserted
-        // rank 1 — the one case a flat term alone cannot, since §12.2b
-        // deliberately excludes Δ from such a rank's own `nominal`. Post-Start,
-        // both are exactly today's behaviour: the frozen `accumulated_delay_seconds`
-        // and no virtual predecessor (null).
-        $isStarted = $session->actual_started_at !== null;
+        // Spec §12.3a (v9, supersedes Decision A's flat live delay). The delay
+        // a session accrues before its doctor starts is **not** added to every
+        // appointment. It is the finish of a virtual predecessor
+        // (`S + startFloorDelaySeconds()`): the first appointment cannot begin
+        // before it, and the cascade carries the lateness to whoever that
+        // overlaps and no further. An appointment whose own time is still ahead
+        // therefore keeps it until the clock gets there.
+        //
+        // The same floor applies after Start (the delay frozen then), so nothing
+        // published jumps at the instant of starting. Only genuine interruptions
+        // (§14.2) stay flat.
+        //
+        // Null when there is nothing to hold back — a future-dated or
+        // just-reached session — which is exactly "no predecessor".
+        $floorSeconds = $this->delay->startFloorDelaySeconds($session, $plannedStart, $now);
 
-        $delaySeconds = $isStarted
-            ? (int) $session->accumulated_delay_seconds
-            : $this->delay->preStartDelayMinutes($plannedStart, $now) * 60;
-
-        // Seeded only when there is genuine live delay to propagate — for a
-        // future-dated or just-reached session with nothing elapsed yet
-        // ($delaySeconds === 0), this reproduces exactly the pre-Decision-A
-        // "no predecessor" behaviour rather than introducing a same-valued
-        // but structurally different seed (`plannedStart` instead of `null`)
-        // into every unstarted session, including ones with no live delay at
-        // all to report.
-        $initialEffectiveFinish = ($isStarted || $delaySeconds === 0)
+        $initialEffectiveFinish = $floorSeconds === 0
             ? null
-            : $plannedStart->addSeconds($delaySeconds);
+            : $plannedStart->addSeconds($floorSeconds);
 
-        $this->cascadingStarts[$id] = $this->calculator->cascadingStartTimes(
+        // Spec v11 §12.2a — a patient examined out of turn occupies no rank but
+        // does occupy the room, so whoever is waiting cannot start before the
+        // doctor is free of them. Derived here, like everything else, and
+        // stored nowhere.
+        $roomBusyUntil = $this->calculator->roomBusyUntil(
+            $this->outOfQueueConsultationsIn($visits, $timezone),
+            $session->consultationDurationMinutes(),
+            $now,
+        );
+
+        $timeline = $this->calculator->cascadingTimeline(
             $plannedStart,
             $session->consultationDurationMinutes(),
-            $delaySeconds,
+            $this->delay->interruptionDelaySeconds($session, $plannedStart),
             $ranks,
             $now,
             $initialEffectiveFinish,
+            $roomBusyUntil,
         );
+
+        $this->cascadingStarts[$id] = $timeline['starts'];
+        $this->cascadingFinishes[$id] = $timeline['finishes'];
     }
 }

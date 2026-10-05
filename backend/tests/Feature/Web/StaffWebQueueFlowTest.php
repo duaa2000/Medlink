@@ -215,11 +215,12 @@ class StaffWebQueueFlowTest extends TestCase
     }
 
     /**
-     * Scheduling Spec §11: a cancelled appointment keeps its number, so the
-     * slot stays reserved and nobody behind it advances. The portal renders
-     * queue_number exactly as given, which only works if this holds.
+     * Scheduling Spec §8.3.2, §11: a cancelled appointment gives its number up
+     * to the place — which keeps its time, so nobody behind it advances — and
+     * nobody else is renumbered. The portal renders queue_number exactly as
+     * given, which only works if this holds.
      */
-    public function test_a_cancellation_leaves_every_queue_number_alone(): void
+    public function test_a_cancellation_renumbers_nobody_else(): void
     {
         $staff = $this->staff();
         $session = $this->sessionFor($staff);
@@ -234,10 +235,12 @@ class StaffWebQueueFlowTest extends TestCase
             ->assertOk();
 
         foreach ($before as [$id, $queueNumber]) {
+            $expected = $id === $visits[1]->id ? null : $queueNumber;
+
             $this->assertSame(
-                $queueNumber,
+                $expected,
                 Visit::query()->whereKey($id)->value('queue_number'),
-                'Cancelling one appointment must renumber nobody, including itself.'
+                'Cancelling one appointment releases its own number and renumbers nobody else.'
             );
         }
     }

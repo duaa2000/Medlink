@@ -118,7 +118,7 @@ class RequestedTimeDelayIsolationTest extends TestCase
     // Baseline (§3.2/§4) — directed slot claim
     // ===================================================================
 
-    /** A directed slot claim stores its own snapped grid time and publishes it with no Δ. */
+    /** A directed slot claim stores the exact time typed and publishes it with no Δ. */
     public function test_a_directed_slot_claim_stores_and_publishes_the_literal_requested_time(): void
     {
         $staff = $this->staffAt();
@@ -171,9 +171,17 @@ class RequestedTimeDelayIsolationTest extends TestCase
                 'phone' => '0911111111', 'attendee_name' => 'أول', 'requested_time' => '09:30',
             ])->assertCreated();
 
+        // The neighbour behind, so no position is free between the two.
+        $this->withHeader('Idempotency-Key', 'k0')
+            ->postJson($this->url($session), [
+                'phone' => '0900000000', 'attendee_name' => 'تالٍ', 'requested_time' => '09:45',
+            ])->assertCreated();
+
+        // 09:33 is inside the first appointment: placed after it, confirmed.
         $this->withHeader('Idempotency-Key', 'k2')
             ->postJson($this->url($session), [
                 'phone' => '0922222222', 'attendee_name' => 'ثاني', 'requested_time' => '09:33',
+                'confirm_schedule_drift' => true,
             ])->assertCreated();
 
         $inserted = Visit::query()->orderByDesc('id')->firstOrFail();
@@ -316,104 +324,108 @@ class RequestedTimeDelayIsolationTest extends TestCase
     }
 
     // ===================================================================
-    // Decision B (2026-09-21) — same-gap spacing for gap insertions
+    // Typed times inside an appointment (Spec §8.3, v10; Decision B withdrawn)
     // ===================================================================
 
-    /** Two gap insertions colliding on the same literal time are spaced apart by at least one consultation duration. */
-    public function test_two_gap_insertions_requesting_the_same_time_are_spaced_apart(): void
+    /**
+     * Insertions typed for the same time keep the time typed (never shifted at
+     * creation) and the order they arrived in; the cascade keeps them at least
+     * one consultation apart (§12.7), and the cap of three keys per gap stands.
+     */
+    public function test_insertions_for_the_same_time_keep_arrival_order_the_typed_time_and_the_cap(): void
     {
         $staff = $this->staffAt();
         $session = $this->openSession($staff);
         $this->authenticate($staff);
 
-        // Claim position 3 (09:30) first.
-        $this->withHeader('Idempotency-Key', 'k1')
-            ->postJson($this->url($session), [
-                'phone' => '0911111111', 'attendee_name' => 'أول', 'requested_time' => '09:30',
-            ])->assertCreated();
+        // Positions 3 (09:30) and 4 (09:45), with nothing free between them.
+        foreach ([['k1', '0911111111', '09:30'], ['k0', '0900000000', '09:45']] as [$key, $phone, $time]) {
+            $this->withHeader('Idempotency-Key', $key)
+                ->postJson($this->url($session), [
+                    'phone' => $phone, 'attendee_name' => 'مريض', 'requested_time' => $time,
+                ])->assertCreated();
+        }
 
-        // First gap insertion, literal 09:33.
-        $this->withHeader('Idempotency-Key', 'k2')
+        // First insertion for 09:33: inside position 3, so it goes after it and
+        // the employee confirms the later time (nothing is created before).
+        $first = $this->withHeader('Idempotency-Key', 'k2')
             ->postJson($this->url($session), [
                 'phone' => '0922222222', 'attendee_name' => 'ثاني', 'requested_time' => '09:33',
-            ])->assertCreated();
+            ]);
+        $first->assertStatus(409);
+        $this->assertSame(['placed_after_overlap'], $first->json('errors.details.adjustments'));
+        $this->assertSame(2, Visit::query()->count());
 
-        // Second gap insertion into the SAME gap, also requesting 09:33 —
-        // Decision B must shift it clear of the first by at least D=15min.
-        $this->withHeader('Idempotency-Key', 'k3')
-            ->postJson($this->url($session), [
-                'phone' => '0933333333', 'attendee_name' => 'ثالث', 'requested_time' => '09:33',
-            ])->assertCreated();
+        foreach ([['k2b', '0922222222'], ['k3', '0933333333'], ['k4', '0944444444']] as [$key, $phone]) {
+            $this->withHeader('Idempotency-Key', $key)
+                ->postJson($this->url($session), [
+                    'phone' => $phone, 'attendee_name' => 'مريض', 'requested_time' => '09:33',
+                    'confirm_schedule_drift' => true,
+                ])->assertCreated();
+        }
 
-        $inserted = Visit::query()->orderBy('id')->get()->slice(1)->values();
+        $inserted = Visit::query()->whereNull('queue_number')->orderBy('id')->get();
 
-        $this->assertSame('09:33', $this->clinicTime($inserted[0]->requested_slot_time, $session));
-        $this->assertSame('09:48', $this->clinicTime($inserted[1]->requested_slot_time, $session), 'Shifted exactly one duration (15min) later.');
+        $this->assertSame([3500, 3750, 3875], $inserted->pluck('sort_key')->all(), 'In the order they arrived.');
 
-        // The §8.5 cap (3 per gap) is unaffected by Decision B: a 3rd
-        // insertion (k4) still fits, but a 4th (k5) is refused outright,
-        // never silently placed elsewhere.
-        $this->withHeader('Idempotency-Key', 'k4')
-            ->postJson($this->url($session), [
-                'phone' => '0944444444', 'attendee_name' => 'رابع', 'requested_time' => '09:33',
-            ])->assertCreated();
+        foreach ($inserted as $visit) {
+            $this->assertSame('09:33', $this->clinicTime($visit->requested_slot_time, $session), 'The time typed is stored, never shifted.');
+        }
 
+        $resolver = $this->freshResolver();
+        $times = $inserted->map(fn (Visit $visit) => $resolver->forVisit($visit->fresh()))->all();
+
+        $this->assertTrue($times[1]->diffInMinutes($times[0], true) >= 15, 'Kept a consultation apart by the cascade.');
+        $this->assertTrue($times[2]->diffInMinutes($times[1], true) >= 15);
+
+        // The cap: a fourth key in the gap is refused outright.
         $this->withHeader('Idempotency-Key', 'k5')
             ->postJson($this->url($session), [
                 'phone' => '0955555555', 'attendee_name' => 'خامس', 'requested_time' => '09:33',
+                'confirm_schedule_drift' => true,
             ])->assertStatus(422);
     }
 
     /**
-     * Decision A + Decision B interacting: a pre-Start session with two
-     * colliding gap insertions still spaces them apart by D, and their
-     * published Expected Times both incorporate the session's live pre-start
-     * delay via the virtual predecessor (Decision A) once genuinely nothing
-     * ahead of them absorbs it.
+     * Pre-start, with the session's live delay running: insertions for the same
+     * time still keep the time typed, never earlier than it, and a duration apart.
      */
-    public function test_decision_a_and_decision_b_interact_in_a_pre_start_session(): void
+    public function test_insertions_in_a_pre_start_session_keep_their_typed_times_and_stay_apart(): void
     {
         $staff = $this->staffAt();
         $session = $this->openSession($staff, ['start_time' => '09:00:00']);
         $this->authenticate($staff);
 
         Carbon::setTestNow(Carbon::parse(now()->toDateString().' 09:00:00', $session->clinic->timezone));
-        // The session's own planned start has not been reached relative to
-        // "today" in this factory setup (session_date is tomorrow), so the
-        // pre-start-delay virtual-predecessor mechanism is exercised purely
-        // via a session whose planned start has already passed relative to
-        // "now" — reuse today's date instead.
+        // Reuse today's date so the planned start can pass while unstarted.
         $session->forceFill(['session_date' => Carbon::today($session->clinic->timezone)->toDateString()])->save();
 
-        $this->withHeader('Idempotency-Key', 'k1')
-            ->postJson($this->url($session), [
-                'phone' => '0911111111', 'attendee_name' => 'أول', 'requested_time' => '09:30',
-            ])->assertCreated();
+        foreach ([['k1', '0911111111', '09:30'], ['k0', '0900000000', '09:45']] as [$key, $phone, $time]) {
+            $this->withHeader('Idempotency-Key', $key)
+                ->postJson($this->url($session), [
+                    'phone' => $phone, 'attendee_name' => 'مريض', 'requested_time' => $time,
+                ])->assertCreated();
+        }
 
-        $this->withHeader('Idempotency-Key', 'k2')
-            ->postJson($this->url($session), [
-                'phone' => '0922222222', 'attendee_name' => 'ثاني', 'requested_time' => '09:33',
-            ])->assertCreated();
+        foreach ([['k2', '0922222222'], ['k3', '0933333333']] as [$key, $phone]) {
+            $this->withHeader('Idempotency-Key', $key)
+                ->postJson($this->url($session), [
+                    'phone' => $phone, 'attendee_name' => 'مريض', 'requested_time' => '09:33',
+                    'confirm_schedule_drift' => true,
+                ])->assertCreated();
+        }
 
-        $this->withHeader('Idempotency-Key', 'k3')
-            ->postJson($this->url($session), [
-                'phone' => '0933333333', 'attendee_name' => 'ثالث', 'requested_time' => '09:33',
-            ])->assertCreated();
-
-        $inserted = Visit::query()->orderBy('id')->get()->slice(1)->values();
+        $inserted = Visit::query()->whereNull('queue_number')->orderBy('id')->get();
         $this->assertSame('09:33', $this->clinicTime($inserted[0]->requested_slot_time, $session));
-        $this->assertSame('09:48', $this->clinicTime($inserted[1]->requested_slot_time, $session));
+        $this->assertSame('09:33', $this->clinicTime($inserted[1]->requested_slot_time, $session));
 
-        // Now move the clock forward well past planned start, still unstarted.
+        // Now move the clock well past the planned start, still unstarted.
         Carbon::setTestNow(Carbon::parse(now()->toDateString().' 13:00:00', $session->clinic->timezone));
 
         $resolver = $this->freshResolver();
         $firstExpected = $resolver->forVisit($inserted[0]->fresh());
         $secondExpected = $resolver->forVisit($inserted[1]->fresh());
 
-        // Both must be at least D apart still (Decision B's guarantee holds
-        // even after Decision A's live delay is layered on by the cascade),
-        // and neither may be earlier than its own stored literal time.
         $this->assertTrue($secondExpected->diffInMinutes($firstExpected, true) >= 15);
         $this->assertFalse($firstExpected->lessThan($inserted[0]->requested_slot_time));
         $this->assertFalse($secondExpected->lessThan($inserted[1]->requested_slot_time));

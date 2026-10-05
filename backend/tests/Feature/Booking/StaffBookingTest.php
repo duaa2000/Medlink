@@ -245,6 +245,9 @@ class StaffBookingTest extends TestCase
                 'phone' => '0922222222',
                 'attendee_name' => 'ثاني',
                 'confirm_over_capacity' => true,
+                // capacity and the Advance quota are both 1, so the second
+                // booking is past the quota too (Spec §7.7, D6).
+                'confirm_advance_quota' => true,
             ])->assertCreated();
 
         $second = Visit::query()->orderByDesc('id')->firstOrFail();
@@ -294,9 +297,18 @@ class StaffBookingTest extends TestCase
                 'phone' => '0911111111', 'attendee_name' => 'أول', 'requested_time' => '09:30',
             ])->assertCreated();
 
+        // The neighbour behind, so no position is free between the two.
+        $this->withHeader('Idempotency-Key', 'k0')
+            ->postJson($this->url($session), [
+                'phone' => '0900000000', 'attendee_name' => 'تالٍ', 'requested_time' => '09:45',
+            ])->assertCreated();
+
+        // 09:30 falls inside the first appointment: the booking goes after it,
+        // published later than typed, so the employee confirms.
         $this->withHeader('Idempotency-Key', 'k2')
             ->postJson($this->url($session), [
                 'phone' => '0922222222', 'attendee_name' => 'ثاني', 'requested_time' => '09:30',
+                'confirm_schedule_drift' => true,
             ])->assertCreated();
 
         $inserted = Visit::query()->orderByDesc('id')->firstOrFail();
@@ -318,13 +330,22 @@ class StaffBookingTest extends TestCase
         $session = $this->openSession($staff);
         $this->authenticate($staff);
 
-        // Claims position 3 (09:30), then fills its gap three times.
+        // Claims position 4 (09:45) and position 3 (09:30), then fills the gap
+        // between them three times. An insertion typed inside an appointment is
+        // placed after it, which needs the employee's confirmation; that is not
+        // what is under test here.
+        $this->withHeader('Idempotency-Key', 'k0')
+            ->postJson($this->url($session), [
+                'phone' => '0900000000', 'attendee_name' => 'تالٍ', 'requested_time' => '09:45',
+            ])->assertCreated();
+
         foreach (range(1, 4) as $i) {
             $this->withHeader('Idempotency-Key', "k{$i}")
                 ->postJson($this->url($session), [
                     'phone' => "091000000{$i}",
                     'attendee_name' => "مريض {$i}",
                     'requested_time' => '09:30',
+                    'confirm_schedule_drift' => true,
                 ])->assertCreated();
         }
 
@@ -335,7 +356,7 @@ class StaffBookingTest extends TestCase
                 'requested_time' => '09:30',
             ])->assertStatus(422);
 
-        $this->assertSame(4, Visit::query()->count(), 'The claim plus three insertions, and no more.');
+        $this->assertSame(5, Visit::query()->count(), 'Both positions plus three insertions, and no more.');
     }
 
     // ---------------------------------------------------------- authorization

@@ -162,6 +162,49 @@ class ScheduleTemplateCascadeTest extends TestCase
         );
     }
 
+    /**
+     * Spec §8.3.2 item 10 — a vacated place's literal time is part of its
+     * baseline (§12.2a), so it moves with the template start like every live
+     * visit's, in the same pass. The record keeps its key and holds no number.
+     */
+    public function test_a_vacated_places_literal_time_shifts_with_the_template_start(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-09-24 08:00:00', 'Asia/Damascus'));
+
+        [, $staff, $template] = $this->clinicWithThursdayTemplate();
+        $future = $this->sessionFor($template, '2026-10-01');
+
+        $vacated = Visit::factory()
+            ->forSession($future)
+            ->state([
+                'sort_key' => 1000,
+                'requested_slot_time' => Carbon::parse('2026-10-01 09:00:00', 'Asia/Damascus')->utc(),
+                'status' => 'cancelled',
+                'cancellation_reason' => 'test',
+            ])
+            ->create();
+
+        $this->authenticate($staff);
+
+        $this->patchJson("/api/v1/staff/schedule-templates/{$template->id}", [
+            'day_of_week' => 'thursday',
+            'start_time' => '09:30',
+            'end_time' => '13:30',
+            'max_patients' => 4,
+            'advance_booking_quota' => 2,
+        ])->assertOk();
+
+        $vacated = $vacated->fresh();
+
+        $this->assertSame(
+            '2026-10-01 09:30:00',
+            $vacated->requested_slot_time->tz('Asia/Damascus')->toDateTimeString(),
+        );
+        $this->assertSame('cancelled', $vacated->status);
+        $this->assertSame(1000, $vacated->sort_key);
+        $this->assertNull($vacated->queue_number);
+    }
+
     public function test_requested_slot_time_visit_is_postponed_when_the_shifted_slot_no_longer_fits(): void
     {
         Carbon::setTestNow(Carbon::parse('2026-09-24 08:00:00', 'Asia/Damascus'));

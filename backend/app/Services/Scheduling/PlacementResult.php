@@ -15,31 +15,40 @@ use App\Enums\PlacementRoute;
  */
 final class PlacementResult
 {
+    /**
+     * @param  list<PlacementAdjustment>  $adjustments  What differs from the
+     *                                                  request; see the enum.
+     */
     private function __construct(
         public readonly ?PlacementRoute $route,
         public readonly ?int $position,
         public readonly ?int $sortKey,
         public readonly ?int $queueNumber,
         public readonly ?PlacementRefusal $refusal,
-        public readonly ?self $proposedAlternative = null,
+        public readonly array $adjustments = [],
     ) {}
 
     /**
      * Spec §8.4 step 4: a slot claim takes a numbered position nobody holds, so
      * the `queue_number` is that position and is issued immediately (§5).
      *
-     * `$queueNumber` defaults to `$position`, true for every slot claim before
-     * v7. **v7 §8.3 (proposed) is the one exception**: a route (c) claim onto a
-     * position vacated by a `cancelled`/`no_show`/postponed-away visit still
-     * takes that position's own key and clock time, but not its number — the
-     * vacated visit keeps permanent, exclusive claim to it (`v_sv_qn_uq`,
-     * invariant 10, §20.3 G5). The caller passes a genuinely fresh number in
-     * that case, computed the same way §8.3.1's append-past-the-map already
-     * does.
+     * That holds for a position a cancelled, no-show or postponed-away visit
+     * left behind too (v8, §8.3.2): the vacated visit released its number, so
+     * the place's own number goes to its next occupant.
      */
-    public static function slotClaim(PlacementRoute $route, int $position, int $sortKey, ?int $queueNumber = null): self
+    public static function slotClaim(PlacementRoute $route, int $position, int $sortKey): self
     {
-        return new self($route, $position, $sortKey, $queueNumber ?? $position, null);
+        return new self($route, $position, $sortKey, $position, null);
+    }
+
+    /**
+     * Spec §8.3.2 (v8): a staff booking takes the place a cancelled insertion
+     * left. It has no position and no number of its own, exactly like the
+     * insertion it replaces (§8.5 step 5).
+     */
+    public static function vacatedInsertionReuse(int $sortKey): self
+    {
+        return new self(PlacementRoute::VacatedInsertionReuse, null, $sortKey, null, null);
     }
 
     /**
@@ -58,26 +67,19 @@ final class PlacementResult
     }
 
     /**
-     * Spec §8.4a (v7, proposed) — the requested position's own nominal time has
-     * already elapsed through accumulated schedule drift, but a real,
-     * not-yet-passed alternative exists nearby. Neither placed nor refused:
-     * the caller must show `$alternative` and receive an explicit confirmation
-     * before anything is created. Never returned for a literal requested time
-     * that is itself already in the past — that stays a hard refusal, decided
-     * before `PositionClaimService` is even reached.
+     * The same placement, carrying what differs from the request. The caller —
+     * the one holding the confirmation flow — decides whether to ask the
+     * employee; this class only records the fact.
+     *
+     * @param  list<PlacementAdjustment>  $adjustments
      */
-    public static function proposedAlternative(self $alternative): self
+    public function withAdjustments(array $adjustments): self
     {
-        return new self(null, null, null, null, null, $alternative);
+        return new self($this->route, $this->position, $this->sortKey, $this->queueNumber, $this->refusal, $adjustments);
     }
 
     public function isPlaced(): bool
     {
-        return $this->refusal === null && $this->proposedAlternative === null;
-    }
-
-    public function needsConfirmation(): bool
-    {
-        return $this->proposedAlternative !== null;
+        return $this->refusal === null;
     }
 }

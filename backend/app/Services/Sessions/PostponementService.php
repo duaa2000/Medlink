@@ -3,7 +3,6 @@
 namespace App\Services\Sessions;
 
 use App\Enums\BookingChannel;
-use App\Enums\PlacementRoute;
 use App\Enums\VisitStatus;
 use App\Events\VisitPostponed;
 use App\Exceptions\Booking\BookingRefusedException;
@@ -45,12 +44,12 @@ use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
  *  - Nobody else is renumbered or re-keyed, because nothing else is touched.
  *
  * **A postponed patient always receives a new `queue_number`** — same day or
- * not. Spec §11a.1 originally kept the number for a same-day move, which cannot
- * be honoured: the vacated row must keep its number to keep reserving it
- * (§11), and two live rows cannot hold one number. Unifying the rule also
- * removes an asymmetry that was never load-bearing — a different-day
- * postponement always issued a new number anyway. Nothing is taken from the
- * patient silently: postponement requires explicit confirmation (§11a.4).
+ * not. The vacated row gives up its number (§8.3.2, v8) and keeps only its
+ * key, so the place it leaves stays in the queue until someone takes it; the
+ * moved patient is numbered by the normal rules of the position they move to.
+ * One rule for both cases, and a different-day postponement always issued a
+ * new number anyway. Nothing is taken from the patient silently: postponement
+ * requires explicit confirmation (§11a.4).
  *
  * **What each path preserves differs, and deliberately so.** A different-day
  * move is a genuine new booking in another session, so §11a.2(b) subjects it to
@@ -372,6 +371,10 @@ class PostponementService
                 ? null
                 : $this->timeInSession($target, $request->targetTime),
             confirmOverCapacity: $request->confirmOverCapacity,
+            confirmScheduleDrift: $request->confirmScheduleDrift,
+            confirmAdvanceQuota: $request->confirmAdvanceQuota,
+            confirmedPlacementTime: $request->confirmedPlacementTime,
+            mustReceiveQueueNumber: true,
         ), $now);
 
         return $this->record($visit, $created, $target, $adjustment, $publishedAt);
@@ -409,7 +412,9 @@ class PostponementService
         // take it either.
         $this->vacate($visit);
 
-        $sessionPlacement = $this->placements->forSession($session->fresh());
+        $sessionPlacement = $this->placements->forSession($session->fresh(), $now);
+
+        $channel = BookingChannel::from((string) $visit->booking_channel);
 
         $placement = $this->claim->claim(
             $sessionPlacement,
@@ -421,21 +426,22 @@ class PostponementService
             // The appointment keeps its channel across a same-day move, so it
             // is re-placed under the same labelling rule it was first placed
             // under — not reclassified for having been postponed.
-            channel: BookingChannel::from((string) $visit->booking_channel),
-            confirmProposedAlternative: $request->confirmScheduleDrift,
+            channel: $channel,
         );
-
-        if ($placement->needsConfirmation()) {
-            throw PostponeScheduleDriftConfirmationRequiredException::forAlternative(
-                (int) $visit->id,
-                $placement->proposedAlternative,
-                $sessionPlacement->nominalTimeFor($placement->proposedAlternative->position),
-            );
-        }
 
         if (! $placement->isPlaced()) {
             throw BookingRefusedException::placement($placement->refusal);
         }
+
+        $slotBaseline = $this->requestedSlotTimeFor($sessionPlacement, $requestedTime, $placement);
+
+        // A typed target that would publish earlier than today is refused as
+        // exactly that (§11a.3), before any confirmation is asked for.
+        if ($requestedTime !== null && $slotBaseline !== null) {
+            $this->assertNotEarlier($visit, $publishedAt, $this->claim->shownTimeFor($sessionPlacement, $placement, $slotBaseline));
+        }
+
+        $this->assertPlacementConfirmed($visit, $request, $sessionPlacement, $placement, $channel, $requestedTime, $slotBaseline);
 
         $created = Visit::query()->create([
             'clinic_id' => $visit->clinic_id,
@@ -455,7 +461,7 @@ class PostponementService
             // one persisted timestamp in this codebase built from a
             // clinic-timezone-aware Carbon instance, so it is the one that
             // must be normalized explicitly before Eloquent writes it.
-            'requested_slot_time' => $this->requestedSlotTimeFor($session, $sessionPlacement, $requestedTime, $placement)?->utc(),
+            'requested_slot_time' => $slotBaseline?->utc(),
             'booked_by_staff_id' => $visit->booked_by_staff_id,
             'attendee_name' => $visit->attendee_name,
             'attendee_name_normalized' => $visit->attendee_name_normalized,
@@ -470,61 +476,79 @@ class PostponementService
     /**
      * Spec §12.2b — same rule and same reasoning as
      * `BookingService::requestedSlotTimeFor()`: a directed slot claim's
-     * baseline snaps to the claimed position's own grid time, a gap
-     * insertion's is the literal requested time as typed (subject to
-     * Decision B's same-gap spacing), and any other route (the requested
-     * time fell outside the session and the forward search took over) gets
-     * none — it is a route c placement in substance.
+     * baseline is the exact time asked for — as is an insertion's or a vacated
+     * place's — and any other route (a route c placement in substance) keeps the
+     * time it was promised while the session was running late, if any.
      */
     private function requestedSlotTimeFor(
-        SessionVisit $session,
         SessionPlacement $sessionPlacement,
         ?CarbonImmutable $requestedTime,
         PlacementResult $placement,
     ): ?CarbonImmutable {
-        if ($requestedTime === null) {
-            return null;
+        return $this->claim->honoursTypedTime($placement, $requestedTime)
+            ? $requestedTime
+            : $this->claim->promisedTimeFor($sessionPlacement, $placement);
+    }
+
+    /**
+     * Spec §8.4–§8.5 — the same rule as `BookingService::assertPlacementConfirmed()`,
+     * for a same-day move: nothing the employee did not see is applied. The
+     * confirmation is honoured only for the outcome that was shown.
+     */
+    private function assertPlacementConfirmed(
+        Visit $visit,
+        PostponementRequest $request,
+        SessionPlacement $sessionPlacement,
+        PlacementResult $placement,
+        BookingChannel $channel,
+        ?CarbonImmutable $requestedTime,
+        ?CarbonImmutable $slotBaseline,
+    ): void {
+        $adjustments = $placement->adjustments;
+
+        $overlap = $this->claim->overlapAdjustment($sessionPlacement, $placement, $requestedTime);
+
+        if ($overlap !== null) {
+            $adjustments[] = $overlap;
         }
 
-        return match ($placement->route) {
-            PlacementRoute::DirectedSlotClaim => $sessionPlacement->nominalTimeFor((int) $placement->position),
-            PlacementRoute::GapInsertion => $this->claim->resolveGapInsertionTime(
-                $requestedTime,
-                $this->existingGapSiblingTimes($session, (int) $placement->sortKey),
-                $session->consultationDurationMinutes(),
-            ),
-            default => null,
-        };
+        $outsideWindow = $this->claim->windowAdjustment($sessionPlacement, $placement, $channel, $requestedTime);
+
+        if ($outsideWindow !== null) {
+            $adjustments[] = $outsideWindow;
+        }
+
+        if ($adjustments === []) {
+            return;
+        }
+
+        $shownTime = $this->claim->shownTimeFor($sessionPlacement, $placement, $slotBaseline);
+
+        $confirmed = $request->confirmScheduleDrift
+            && ($request->confirmedPlacementTime === null || $request->confirmedPlacementTime->equalTo($shownTime));
+
+        if ($confirmed) {
+            return;
+        }
+
+        throw PostponeScheduleDriftConfirmationRequiredException::forPlacement(
+            (int) $visit->id,
+            $adjustments,
+            $shownTime,
+            $placement,
+            $requestedTime,
+        );
     }
 
     /**
-     * @return list<CarbonImmutable>
-     */
-    private function existingGapSiblingTimes(SessionVisit $session, int $sortKey): array
-    {
-        $low = intdiv($sortKey, SessionPlacement::KEY_STEP) * SessionPlacement::KEY_STEP;
-        $high = $low + SessionPlacement::KEY_STEP;
-
-        // ->get()->pluck() (Collection::pluck), never Builder::pluck() —
-        // same reasoning as BookingService::existingGapSiblingTimes().
-        return Visit::query()
-            ->where('session_visit_id', $session->id)
-            ->where('status', '!=', 'cancelled')
-            ->whereNotNull('requested_slot_time')
-            ->whereBetween('sort_key', [$low + 1, $high - 1])
-            ->get(['requested_slot_time'])
-            ->pluck('requested_slot_time')
-            ->map(static fn ($time): CarbonImmutable => CarbonImmutable::parse($time))
-            ->all();
-    }
-
-    /**
-     * Cancel an appointment so that it keeps its place in the ordering.
+     * Cancel an appointment so that its place keeps its position in the queue.
      *
      * A status change, never a soft delete. A soft-deleted row drops out of the
-     * session's ordered keys, which would hand its slot back to the queue and
+     * session's ordered keys, which would hand its place back to the queue and
      * pull everyone behind it earlier — the exact failure this design exists to
-     * avoid. Its `queue_number` is kept for the same reason (§11).
+     * avoid. The row keeps its key for that reason; it gives up its
+     * `queue_number` (the `Visit` model releases it, §8.3.2), which the next
+     * occupant of the place takes.
      */
     private function vacate(Visit $visit): void
     {

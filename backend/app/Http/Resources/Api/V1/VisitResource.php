@@ -14,10 +14,14 @@ use Illuminate\Http\Resources\Json\JsonResource;
  *
  * `queue_number` is the stored value, assigned at booking creation (Scheduling
  * Spec §5) and permanent once assigned — a patient is never shown a number that
- * is later replaced. It is `null` in exactly one case: a patient inserted by
- * staff *between* two appointments that already hold numbers, who receives
- * theirs when called (§8.5). Clients render the approved copy for that case and
- * must never substitute a placeholder or the array index.
+ * is later replaced. It is `null` for a patient inserted by staff *between* two
+ * appointments that already hold numbers, who receives theirs when called
+ * (§8.5); for an appointment that left its place (cancelled, no-show, postponed
+ * away — §8.3.2); and, since v11 (§10), for an appointment examined out of turn,
+ * which gave up its number and place and is `in_progress` or `completed`.
+ * Clients render the approved "assigned when you are called" copy only for a
+ * waiting appointment, and must never substitute a placeholder or the array
+ * index.
  *
  * `expected_time` is derived on read (§12) and never stored (§20.2 F5). It may
  * stay the same or move later, never earlier (§12.6).

@@ -2,6 +2,7 @@
 
 namespace App\Services\Sessions;
 
+use App\Enums\SessionActivation;
 use App\Enums\VisitStatus;
 use App\Exceptions\Booking\SessionNotActiveException;
 use App\Exceptions\Booking\SessionStartedTooEarlyException;
@@ -80,26 +81,7 @@ class SessionLifecycleService
                 return $locked;
             }
 
-            if (! in_array($locked->status, self::STARTABLE_FROM, true)) {
-                throw SessionNotActiveException::forStatus($locked->status, 'start');
-            }
-
-            $plannedStart = $this->schedule->plannedStartAt(
-                (string) $locked->session_date,
-                (string) $locked->start_time,
-                $locked->clinic?->timezone,
-            );
-
-            if ($now->lessThan($plannedStart)) {
-                throw SessionStartedTooEarlyException::before($plannedStart->toIso8601String());
-            }
-
-            // Assigned directly rather than through update(): neither column is
-            // mass-assignable, precisely so no request body can ever set them,
-            // and update() would silently discard both.
-            $locked->actual_started_at = $now;
-            $locked->accumulated_delay_seconds = $this->delay->frozenDelaySeconds($plannedStart, $now);
-            $locked->save();
+            $this->markStarted($locked, $now);
 
             // OPERATIONAL_MODEL_EXAMINE_NOW.md — the queue advances itself on
             // start: the first eligible waiting patient by internal ordering
@@ -115,6 +97,114 @@ class SessionLifecycleService
 
             return $locked->fresh();
         });
+    }
+
+    /**
+     * What it would take for this session to be running, or null when it
+     * already is — the question "Examine now" asks before it does anything.
+     *
+     * Reads state only. It throws when the session cannot be brought to the
+     * running state at all, so a confirmation is never offered for something
+     * that would then be refused:
+     *
+     *  - a closed day (`completed` / `cancelled`) has nothing left to run;
+     *  - an unstarted session cannot start before its planned start (§7.6) —
+     *    that rule is absolute, and examining a patient does not relax it;
+     *  - a session paused before it was ever started has no running state to
+     *    return to, and starting it from `paused` is not a transition that
+     *    exists; it must be resumed through the ordinary controls first.
+     *
+     * The caller holds the session's row lock.
+     */
+    public function activationNeeded(SessionVisit $session, ?CarbonImmutable $now = null): ?SessionActivation
+    {
+        $now ??= CarbonImmutable::now();
+
+        if ($session->status === 'paused') {
+            if ($session->actual_started_at === null) {
+                throw SessionNotActiveException::forStatus($session->status, 'examine');
+            }
+
+            return SessionActivation::Resume;
+        }
+
+        if ($session->status !== 'open') {
+            throw SessionNotActiveException::forStatus($session->status, 'examine');
+        }
+
+        if ($session->actual_started_at !== null) {
+            return null;
+        }
+
+        $plannedStart = $this->plannedStartOf($session);
+
+        if ($now->lessThan($plannedStart)) {
+            throw SessionStartedTooEarlyException::before($plannedStart->toIso8601String());
+        }
+
+        return SessionActivation::Start;
+    }
+
+    /**
+     * Bring the session to the running state **without admitting anyone**.
+     *
+     * `start()` and `resume()` each end by admitting the first waiting patient,
+     * which is right when staff press Start or Resume. Here the caller already
+     * knows who goes in next — the patient staff asked to examine — so admitting
+     * someone else first would put the wrong person in the room. The state
+     * transition is the same one those methods make; only the admission is
+     * left out.
+     *
+     * The caller holds the session's row lock and runs inside its transaction.
+     */
+    public function activate(SessionVisit $session, SessionActivation $activation, CarbonImmutable $now): void
+    {
+        match ($activation) {
+            SessionActivation::Start => $this->markStarted($session, $now),
+            SessionActivation::Resume => $this->markResumed($session),
+        };
+
+        DB::afterCommit(fn () => $this->realtime->sessionLifecycleChanged(
+            $session->fresh(),
+            $activation === SessionActivation::Start ? 'started' : 'resumed',
+        ));
+    }
+
+    /**
+     * The state change of Start: record the moment and freeze the pre-start
+     * delay (§7.6, §12.3a). Shared by `start()` and `activate()`.
+     */
+    private function markStarted(SessionVisit $locked, CarbonImmutable $now): void
+    {
+        if (! in_array($locked->status, self::STARTABLE_FROM, true)) {
+            throw SessionNotActiveException::forStatus($locked->status, 'start');
+        }
+
+        $plannedStart = $this->plannedStartOf($locked);
+
+        if ($now->lessThan($plannedStart)) {
+            throw SessionStartedTooEarlyException::before($plannedStart->toIso8601String());
+        }
+
+        // Assigned directly rather than through update(): neither column is
+        // mass-assignable, precisely so no request body can ever set them,
+        // and update() would silently discard both.
+        $locked->actual_started_at = $now;
+        $locked->accumulated_delay_seconds = $this->delay->frozenDelaySeconds($plannedStart, $now);
+        $locked->save();
+    }
+
+    /**
+     * The session's planned start in the clinic's timezone — what the Start
+     * rule (§7.6) is measured against, and what a confirmation shows.
+     */
+    public function plannedStartOf(SessionVisit $session): CarbonImmutable
+    {
+        return $this->schedule->plannedStartAt(
+            (string) $session->session_date,
+            (string) $session->start_time,
+            $session->clinic?->timezone,
+        );
     }
 
     /**
@@ -217,30 +307,13 @@ class SessionLifecycleService
             // eligible patient if the room is free.
             $this->admitNextEligibleVisit($locked);
 
-            $openPause = SessionAdjustment::query()
-                ->where('session_visit_id', $locked->id)
-                ->where('action', 'pause')
-                ->whereNull('resolved_at')
-                ->lockForUpdate()
-                ->latest('occurred_at')
-                ->first();
+            $resumed = $this->closeOpenInterruption($locked);
 
-            if ($openPause === null) {
+            if ($resumed === null) {
                 DB::afterCommit(fn () => $this->realtime->sessionLifecycleChanged($locked->fresh(), 'resumed'));
 
                 return $locked;
             }
-
-            $resumedAt = CarbonImmutable::now();
-            $openPause->update(['resolved_at' => $resumedAt]);
-
-            // Spec §14.2: applied at the moment the interruption is recorded as
-            // complete, and exactly once. Resolving the row first is what makes
-            // that true — a second resume finds no open pause and adds nothing.
-            $resumed = $this->accumulateDelay($locked, $this->delay->interruptionSeconds(
-                CarbonImmutable::parse($openPause->occurred_at),
-                $resumedAt,
-            ));
 
             DB::afterCommit(function () use ($resumed, $before) {
                 $fresh = $resumed->fresh();
@@ -251,6 +324,52 @@ class SessionLifecycleService
 
             return $resumed;
         });
+    }
+
+    /**
+     * The state change of Resume: back to `open`, and the interruption that
+     * just ended is added to the session's delay. Shared by `resume()` (which
+     * then admits the next patient) and `activate()` (which does not).
+     */
+    private function markResumed(SessionVisit $session): SessionVisit
+    {
+        $locked = $this->transition($session, from: ['paused'], to: 'open', action: 'resume');
+
+        return $this->closeOpenInterruption($locked) ?? $locked;
+    }
+
+    /**
+     * Resolves the session's currently open pause adjustment (if any) by
+     * setting its `resolved_at`, so the interruption contributes to
+     * accumulated delay exactly once (Spec §12.3, §14.2) — never again after
+     * this point, and never before it either.
+     *
+     * Null when no pause was open: nothing was added.
+     */
+    private function closeOpenInterruption(SessionVisit $locked): ?SessionVisit
+    {
+        $openPause = SessionAdjustment::query()
+            ->where('session_visit_id', $locked->id)
+            ->where('action', 'pause')
+            ->whereNull('resolved_at')
+            ->lockForUpdate()
+            ->latest('occurred_at')
+            ->first();
+
+        if ($openPause === null) {
+            return null;
+        }
+
+        $resumedAt = CarbonImmutable::now();
+        $openPause->update(['resolved_at' => $resumedAt]);
+
+        // Spec §14.2: applied at the moment the interruption is recorded as
+        // complete, and exactly once. Resolving the row first is what makes
+        // that true — a second resume finds no open pause and adds nothing.
+        return $this->accumulateDelay($locked, $this->delay->interruptionSeconds(
+            CarbonImmutable::parse($openPause->occurred_at),
+            $resumedAt,
+        ));
     }
 
     /**
@@ -381,12 +500,15 @@ class SessionLifecycleService
                 ->all();
 
             // Cancellation is a status change, never a delete: each row keeps its
-            // queue number so nobody is renumbered (Spec §11).
+            // key and nobody is renumbered (Spec §11). A cancelled row holds no
+            // number (§8.3.2). The Visit model releases it on every save, but a
+            // query-level update bypasses model events, so it is released here.
             $cancelled = $locked->visits()
                 ->whereIn('status', VisitStatus::nonTerminal())
                 ->update([
                     'status' => 'cancelled',
                     'cancellation_reason' => $reason,
+                    'queue_number' => null,
                 ]);
 
             $locked->update(['status' => 'cancelled']);
@@ -452,7 +574,7 @@ class SessionLifecycleService
 
         $next = Visit::query()
             ->where('session_visit_id', $session->id)
-            ->whereIn('status', ['booked', 'deferred', 'called'])
+            ->whereIn('status', VisitStatus::waiting())
             ->whereNotNull('sort_key')
             ->orderBy('sort_key')
             ->lockForUpdate()

@@ -65,13 +65,19 @@
       loaded = true;
     }
 
+    // "Your number will be set when you are called" is true only of an
+    // appointment still waiting (booked, or late). A visit with no number for
+    // any other reason (in the room after being examined out of turn, or
+    // finished) must not be told a number is still to come.
+    const waiting = visit.status === 'booked' || visit.status === 'late';
+
     if (visit.queue_number !== null && visit.queue_number !== undefined) {
       document.getElementById('ml-number-block').classList.remove('d-none');
       document.getElementById('ml-waiting-block').classList.add('d-none');
       document.getElementById('ml-queue-number').textContent = visit.queue_number;
     } else {
       document.getElementById('ml-number-block').classList.add('d-none');
-      document.getElementById('ml-waiting-block').classList.remove('d-none');
+      document.getElementById('ml-waiting-block').classList.toggle('d-none', !waiting);
     }
 
     document.getElementById('ml-expected-time').textContent =

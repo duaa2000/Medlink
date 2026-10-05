@@ -2,10 +2,11 @@
 
 namespace App\Services\Scheduling;
 
-use App\Enums\VisitStatus;
 use App\Models\SessionVisit;
 use App\Models\Visit;
+use App\Services\Sessions\SessionDelayService;
 use App\Services\Sessions\SessionSchedule;
+use Carbon\CarbonImmutable;
 
 /**
  * Reads one session's placement state out of the database and hands
@@ -16,64 +17,87 @@ use App\Services\Sessions\SessionSchedule;
  * and two constructions that disagreed about which keys are taken would hand
  * the same slot to two appointments.
  *
- * **Cancelled appointments keep their keys in `claimedKeys`.** That is the
- * whole point rather than an oversight — §11 and §13: a cancelled appointment's
- * position is not handed to someone else, so the queue behind it does not
- * shuffle up. Same-day postponement depends on it directly, since the
- * appointment it leaves behind is precisely a cancelled row holding a key.
+ * **A vacated visit keeps its key in `claimedKeys`.** That is the whole point
+ * rather than an oversight — §11 and §13: a vacated place is not handed back to
+ * the queue, so the queue behind it does not shuffle up. Same-day postponement
+ * depends on it directly, since the appointment it leaves behind is precisely a
+ * cancelled row holding a key.
  *
- * **`liveClaimedKeys` excludes them, on purpose** (v7 §8.3, proposed). It feeds
- * only route (c)'s forward search, so a `cancelled`, `no_show`, or
- * same-day-postponed-away visit's position becomes available there —
- * and there only. Every other consumer of `claimedKeys` (route (b), the
- * gap-insertion cap, §8.3.1's append sizing) is unaffected.
+ * **`liveClaimedKeys` excludes it, on purpose** (§8.3.2). It feeds only route
+ * (c)'s forward search, so a `cancelled`, `no_show`, or same-day-postponed-away
+ * visit's place becomes available there — and there only. Every other consumer
+ * of `claimedKeys` (route (b), the gap-insertion cap, §8.3.1's append sizing)
+ * is unaffected.
  */
 final class SessionPlacementBuilder
 {
     public function __construct(
         private readonly PlacementMapBuilder $map,
         private readonly SessionSchedule $schedule,
+        private readonly SessionDelayService $delay = new SessionDelayService,
+        private readonly ExpectedTimeCalculator $calculator = new ExpectedTimeCalculator,
     ) {}
 
-    public function forSession(SessionVisit $session): SessionPlacement
+    public function forSession(SessionVisit $session, ?CarbonImmutable $now = null): SessionPlacement
     {
+        $timezone = $session->clinic?->timezone;
+        $now ??= CarbonImmutable::now($timezone ?: config('app.timezone'));
+
+        $plannedStart = $this->schedule->plannedStartAt(
+            (string) $session->session_date,
+            (string) $session->start_time,
+            $timezone,
+        );
+
         $keyed = Visit::query()
             ->where('session_visit_id', $session->id)
             ->whereNotNull('sort_key')
-            ->get(['sort_key', 'status']);
+            ->get(['sort_key', 'status', 'place_released_at']);
 
         $claimedKeys = $keyed
             ->map(static fn (Visit $visit): int => (int) $visit->sort_key)
             ->all();
 
-        $vacated = [VisitStatus::Cancelled->value, VisitStatus::NoShow->value];
-
+        // A place is held by a row that still occupies it: not cancelled, not
+        // a no-show, not postponed away, and not a patient who was examined out
+        // of turn and released it (Spec v11 §10).
         $liveClaimedKeys = $keyed
-            ->reject(static fn (Visit $visit): bool => in_array($visit->status, $vacated, true))
+            ->filter(static fn (Visit $visit): bool => $visit->holdsItsPlace())
             ->map(static fn (Visit $visit): int => (int) $visit->sort_key)
             ->all();
 
-        // Every `queue_number` this session has ever handed out, live or
-        // vacated — not just the canonical positions in `claimedKeys`. A
-        // vacated-slot reuse or a past-the-map append hands out a number for
-        // a position that mints no new canonical key, so PositionClaimService
-        // ::nextFreshQueueNumber() cannot rely on claimedKeys alone to avoid
-        // reissuing it to a second such booking in the same session.
-        $highestIssuedQueueNumber = (int) Visit::query()
+        // Every `queue_number` the session holds now. A vacated visit has
+        // released its number (§8.3.2), so these are exactly the numbers no new
+        // occupant may be given — and, for a session that pre-dates v8, they
+        // include the above-the-map numbers its vacated-slot reuses were given.
+        $takenQueueNumbers = Visit::query()
             ->where('session_visit_id', $session->id)
-            ->max('queue_number');
+            ->whereNotNull('queue_number')
+            ->get(['queue_number'])
+            ->map(static fn (Visit $visit): int => (int) $visit->queue_number)
+            ->all();
+
+        // Read through a resolver of its own: the container's is memoised per
+        // request, and this snapshot is taken under the session lock, after
+        // other writes of the same request.
+        $resolver = new ExpectedTimeResolver($this->calculator, $this->schedule, $this->delay);
 
         return new SessionPlacement(
-            plannedStart: $this->schedule->plannedStartAt(
-                (string) $session->session_date,
-                (string) $session->start_time,
-                $session->clinic?->timezone,
-            ),
+            plannedStart: $plannedStart,
             durationMinutes: $session->consultationDurationMinutes(),
             map: $this->map->forSession($session),
             claimedKeys: $claimedKeys,
             liveClaimedKeys: $liveClaimedKeys,
-            highestIssuedQueueNumber: $highestIssuedQueueNumber,
+            highestIssuedQueueNumber: $takenQueueNumbers === [] ? 0 : max($takenQueueNumbers),
+            delaySeconds: $this->delay->flatDelaySeconds($session, $plannedStart, $now),
+            plannedEnd: $this->schedule->plannedEndAt(
+                (string) $session->session_date,
+                (string) $session->end_time,
+                $timezone,
+            ),
+            rankStartsByKey: $resolver->startTimesByKey($session),
+            takenQueueNumbers: $takenQueueNumbers,
+            rankFinishesByKey: $resolver->finishTimesByKey($session),
         );
     }
 }

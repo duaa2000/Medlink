@@ -258,6 +258,10 @@ class ExpectedTimeCalculator
      * @param  list<RankState>  $ranks  Ascending by internal ordering key —
      *                                  same order as `$orderedSortKeys`
      *                                  elsewhere in this class. Index 0 is rank 1.
+     *                                  One entry per *place* (v8, §12.2a): rows
+     *                                  sharing a key are a single rank, and a
+     *                                  place nobody occupies is still a rank that
+     *                                  holds one `D` until it is taken.
      * @param  int  $flatDelaySeconds  The v7-narrowed `Δ`: the frozen pre-start
      *                                 seed (§12.3a) and completed pause/resume
      *                                 interruptions (§14.2) only. Ordinary
@@ -294,26 +298,73 @@ class ExpectedTimeCalculator
         CarbonImmutable $now,
         ?CarbonImmutable $initialEffectiveFinish = null,
     ): array {
+        return $this->cascadingTimeline(
+            $plannedStart,
+            $durationMinutes,
+            $flatDelaySeconds,
+            $ranks,
+            $now,
+            $initialEffectiveFinish,
+        )['starts'];
+    }
+
+    /**
+     * The cascade of `cascadingStartTimes()` with each rank's **effective
+     * finish** alongside its start: the moment the next rank can begin — the
+     * recorded end of a completed appointment, `now` for a running one that has
+     * overrun, otherwise `start + D`.
+     *
+     * Spec §8.3 (v10) locates a typed clock time among these windows, and the
+     * time a placement would publish is `max(typed time, finish of the rank
+     * ahead)`.
+     *
+     * @param  list<RankState>  $ranks  See `cascadingStartTimes()`.
+     * @param  CarbonImmutable|null  $roomBusyUntil  Scheduling Spec v11 §12.2a —
+     *                                               the moment before which the doctor is
+     *                                               held by a consultation that occupies no
+     *                                               place in the queue (a patient examined
+     *                                               out of turn, `roomBusyUntil()`). No
+     *                                               rank with a live patient who has not
+     *                                               finished can start before it; a hole
+     *                                               is not held back, because nobody is
+     *                                               there to wait, and only passes on
+     *                                               what the rank before it hands over.
+     *                                               Null when there is no such consultation.
+     * @return array{starts: list<CarbonImmutable>, finishes: list<CarbonImmutable>}
+     */
+    public function cascadingTimeline(
+        CarbonImmutable $plannedStart,
+        int $durationMinutes,
+        int $flatDelaySeconds,
+        array $ranks,
+        CarbonImmutable $now,
+        ?CarbonImmutable $initialEffectiveFinish = null,
+        ?CarbonImmutable $roomBusyUntil = null,
+    ): array {
         $starts = [];
+        $finishes = [];
         $previousEffectiveFinish = $initialEffectiveFinish;
 
         foreach (array_values($ranks) as $index => $rank) {
-            $nominal = match (true) {
-                // Spec §12.2b — a directed/gap-inserted rank's own baseline is
-                // the literal requested time itself, no Δ term, under any
-                // timing. Checked first: a directed slot claim also has a
-                // slotPosition, and this must win over forRank()'s flat-Δ path.
-                $rank->requestedSlotTime !== null => $rank->requestedSlotTime,
-                $rank->slotPosition !== null => $this->forRank($plannedStart, $durationMinutes, $flatDelaySeconds, $rank->slotPosition),
-                default => null,
-            };
+            $nominal = $this->baselineOf($rank, $plannedStart, $durationMinutes, $flatDelaySeconds);
+
+            // Nothing starts before the rank ahead has finished — nor, for a
+            // live patient who has not finished, before the doctor is free.
+            $notBefore = $previousEffectiveFinish;
+
+            if ($roomBusyUntil !== null
+                && $rank->hasOpenOccupant
+                && ($notBefore === null || $roomBusyUntil->greaterThan($notBefore))
+            ) {
+                $notBefore = $roomBusyUntil;
+            }
 
             $start = $nominal;
 
-            if ($previousEffectiveFinish !== null
-                && ($start === null || $previousEffectiveFinish->greaterThan($start))
+            if ($notBefore !== null
+                && ($start === null || $notBefore->greaterThan($start))
             ) {
-                $start = $previousEffectiveFinish;
+                $start = $notBefore;
             }
 
             // Unreachable in practice — rank 1 always owns position 1 in a real
@@ -330,10 +381,79 @@ class ExpectedTimeCalculator
             };
 
             $starts[] = $start;
+            $finishes[] = $effectiveFinish;
             $previousEffectiveFinish = $effectiveFinish;
         }
 
-        return $starts;
+        return ['starts' => $starts, 'finishes' => $finishes];
+    }
+
+    /**
+     * Scheduling Spec v11 §12.2a — when the doctor is next free of consultations
+     * that hold no place in the queue, or null when there are none.
+     *
+     * A patient examined out of turn gave up their place, so the queue's own
+     * recurrence cannot see them; yet they take the room. Each such consultation
+     * ends at the later of one consultation duration after it began and its real
+     * end: still running, `now` (the same overrun rule an in-queue consultation
+     * follows); finished, its recorded end — but never less than one duration,
+     * so a quick one does not hand the waiting patients an earlier time than
+     * they were shown while it was running (§12.6).
+     *
+     * Non-decreasing in `now` while a consultation runs and fixed once it ends,
+     * and `max()` of non-decreasing terms is non-decreasing, so the never-earlier
+     * rule holds without storing anything (§20.2 F5).
+     *
+     * @param  list<OutOfQueueConsultation>  $consultations
+     */
+    public function roomBusyUntil(array $consultations, int $durationMinutes, CarbonImmutable $now): ?CarbonImmutable
+    {
+        $busyUntil = null;
+
+        foreach ($consultations as $consultation) {
+            $assumedEnd = $consultation->startedAt->addMinutes($durationMinutes);
+
+            $end = match (true) {
+                $consultation->isInProgress => $now->greaterThan($assumedEnd) ? $now : $assumedEnd,
+                $consultation->endedAt !== null && $consultation->endedAt->greaterThan($assumedEnd) => $consultation->endedAt,
+                default => $assumedEnd,
+            };
+
+            if ($busyUntil === null || $end->greaterThan($busyUntil)) {
+                $busyUntil = $end;
+            }
+        }
+
+        return $busyUntil;
+    }
+
+    /**
+     * The rank's own `nominal_slot_time`, or null for a key with no slot and no
+     * requested time (an appended key whose only basis is the queue).
+     */
+    private function baselineOf(
+        RankState $rank,
+        CarbonImmutable $plannedStart,
+        int $durationMinutes,
+        int $flatDelaySeconds,
+    ): ?CarbonImmutable {
+        $flat = $rank->slotPosition === null
+            ? null
+            : $this->forRank($plannedStart, $durationMinutes, $flatDelaySeconds, $rank->slotPosition);
+
+        // Spec §12.2b — a directed/gap-inserted rank's own baseline is the
+        // literal requested time itself, no Δ term, under any timing. It wins
+        // over the flat path, except where the same place also holds a row with
+        // no literal time (v8): then the later of the two applies.
+        if ($rank->requestedSlotTime === null) {
+            return $flat;
+        }
+
+        if ($rank->flatBaselineAlsoApplies && $flat !== null && $flat->greaterThan($rank->requestedSlotTime)) {
+            return $flat;
+        }
+
+        return $rank->requestedSlotTime;
     }
 
     /**

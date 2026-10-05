@@ -2,6 +2,12 @@
 
 **Status:** Implemented on branch `feature/scheduling-v7`, pending product-owner sign-off on the v7 redline in `docs/SCHEDULING_ALGORITHM_SPECIFICATION.md` and pending the automated verification listed in §6 — **no test suite, static analysis, or migration was actually run against a database in producing this implementation**, because no PHP runtime is available in this environment (see §6 for the exact commands and why). Do not treat this branch as verified until those commands have been run and passed.
 
+> **Superseded in part by Spec v8 (2026-10-05, vacated places — `docs/SCHEDULING_ALGORITHM_SPECIFICATION.md` §8.3.2, §12.2a, §21.17).** A vacated visit now gives up its `queue_number` (so the "fresh number" correction below no longer applies: the occupant of a vacated canonical position takes that position's number), the cascade ranks places rather than rows, and the forward search skips a vacated place only when its cascaded Expected Time has elapsed. The text below is retained as the record of the v7.5 implementation.
+
+> **Superseded in part by Spec v10 (2026-10-05, `docs/SCHEDULING_ALGORITHM_SPECIFICATION.md` §8.3, §8.4a, §12.2b):** typed times are no longer mapped onto the delay-adjusted grid to a position — they are located among the published appointments — and `gap_collision_shift` is replaced by `placed_after_overlap`; wherever this record describes the grid mapping, a vacated typed time gap-inserting after its occupant, or the schedule-drift adjustments, read Spec §8.3 and §8.4a instead.
+
+> **Superseded in part by Spec v9 (2026-10-05, `docs/SCHEDULING_ALGORITHM_SPECIFICATION.md` §12.3a).** The §12.2a "base case for rank 1" (`effective_finish(0)`) and the flat treatment of the frozen pre-start seed described below are replaced: the start delay is a floor applied through a virtual predecessor both before and after Start, and only interruptions remain a flat term.
+
 This document is the `CLAUDE.md` §13-shaped handover for the three approved-direction amendments in the v7 redline, now implemented in code. Decision 4 (zero Advance ⇒ all Daily) required no specification or code change and is noted only for completeness.
 
 ## Since drafting: what changed during implementation
