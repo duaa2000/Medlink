@@ -34,39 +34,15 @@
             <div class="ml-card ml-card-lg p-3 p-lg-4">
                 <div class="d-flex align-items-center gap-2 mb-3">
                     <span class="ml-step-num">٢</span>
-                    <h2 class="h6 fw-bold mb-0">نوع الحجز</h2>
+                    <h2 class="h6 fw-bold mb-0">اختر التاريخ</h2>
                 </div>
-                <div class="row g-3">
-                    <div class="col-md-6">
-                        <button id="ml-mode-today" type="button" class="ml-mode-card">
-                            <div class="d-flex align-items-center gap-2">
-                                <i class="bi bi-lightning-charge"></i>
-                                <span class="fw-bold">موعد اليوم</span>
-                            </div>
-                            <div class="ml-mode-sub mt-2">تُضاف مباشرة إلى دور اليوم عند توفر الحجز اليومي.</div>
-                            <div id="ml-today-status" class="small fw-bold mt-2"></div>
-                        </button>
-                    </div>
-                    <div class="col-md-6">
-                        <button id="ml-mode-advance" type="button" class="ml-mode-card">
-                            <div class="d-flex align-items-center gap-2">
-                                <i class="bi bi-calendar-event"></i>
-                                <span class="fw-bold">حجز مسبق</span>
-                            </div>
-                            <div class="ml-mode-sub mt-2">اختر يوماً من الأيام المتاحة للحجز. الحجز باليوم فقط دون وقت محدد.</div>
-                        </button>
-                    </div>
+                <div id="ml-daily-note" class="ml-info-banner mb-3 d-none">
+                    <div class="d-flex gap-2"><i class="bi bi-clock-history text-teal"></i>
+                    <span id="ml-daily-note-text" class="small"></span></div>
                 </div>
+                <div id="ml-days-grid" class="ml-daygrid"></div>
+                <div id="ml-days-empty" class="ml-empty d-none">لا توجد أيام متاحة للحجز حالياً.</div>
                 <div id="ml-mode-message" class="ml-info-banner mt-3 d-none"></div>
-            </div>
-
-            <div id="ml-days-card" class="ml-card ml-card-lg p-3 p-lg-4 d-none">
-                <div class="d-flex align-items-center gap-2 mb-3">
-                    <span class="ml-step-num">٣</span>
-                    <h2 class="h6 fw-bold mb-0">اختر اليوم</h2>
-                </div>
-                <div id="ml-days-grid" class="row g-2"></div>
-                <div id="ml-days-empty" class="ml-empty d-none">لا توجد أيام متاحة للحجز المسبق حالياً.</div>
             </div>
         </div>
 

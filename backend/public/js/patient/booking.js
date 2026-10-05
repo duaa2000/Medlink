@@ -10,11 +10,9 @@
   const page = document.querySelector('[data-clinic-id]');
   const clinicId = page.dataset.clinicId;
   const clinicTimezone = page.dataset.clinicTimezone;
-  const todayBtn = document.getElementById('ml-mode-today');
-  const advanceBtn = document.getElementById('ml-mode-advance');
-  const todayStatus = document.getElementById('ml-today-status');
+  const dailyNote = document.getElementById('ml-daily-note');
+  const dailyNoteEl = document.getElementById('ml-daily-note-text');
   const modeMessage = document.getElementById('ml-mode-message');
-  const daysCard = document.getElementById('ml-days-card');
   const daysGrid = document.getElementById('ml-days-grid');
   const daysEmpty = document.getElementById('ml-days-empty');
   const summaryDate = document.getElementById('ml-summary-date');
@@ -27,7 +25,6 @@
   }
 
   let selectedSessionVisitId = null;
-  let selectedLabel = null;
   let accountName = '';
   const idempotencyKey = MedLinkApi.newIdempotencyKey();
 
@@ -46,134 +43,132 @@
     return new Date().toLocaleDateString('en-CA', { timeZone: clinicTimezone || undefined });
   }
 
-  function selectMode(mode) {
-    todayBtn.classList.toggle('is-selected', mode === 'today');
-    advanceBtn.classList.toggle('is-selected', mode === 'advance');
-    daysCard.classList.toggle('d-none', mode !== 'advance');
-    modeMessage.classList.add('d-none');
-    selectedSessionVisitId = null;
-    confirmBtn.disabled = true;
-    summaryDate.textContent = '—';
-
-    if (mode === 'today') {
-      loadToday();
-    } else {
-      loadAdvanceDays();
-    }
+  function clinicDate(iso) {
+    return new Date(iso).toLocaleDateString('en-CA', { timeZone: clinicTimezone || undefined });
   }
 
   /**
-   * Explicit permission + the exact time it starts/started — never a
-   * "window" reference, and never left implicit.
+   * When same-day booking is accepted, in plain words. Display only — the
+   * server decides the channel and refuses what the window does not allow.
    */
-  function dailyStatusText(session) {
-    const daily = session.daily_booking;
-
-    if (!daily || !daily.enabled) {
-      return 'الحجز اليومي غير متاح لهذه الجلسة.';
+  function dailyNoteText(sessions) {
+    if (sessions.length === 0) {
+      return 'لا توجد جلسة لهذه العيادة اليوم.';
     }
-    if (daily.is_open_now) {
-      return 'الحجز اليومي مسموح به الآن.';
+    const daily = sessions[0].daily_booking;
+    if (!daily || !daily.enabled) {
+      return 'الحجز في نفس اليوم غير متاح في هذه العيادة.';
     }
     const opensAt = fmtTime(daily.opens_at);
-    return opensAt
-      ? 'الحجز اليومي غير مسموح به حالياً — يُسمح به الساعة ' + opensAt + '.'
-      : 'الحجز اليومي غير مسموح به حالياً.';
+    const closesAt = fmtTime(daily.closes_at);
+    const dayBefore = daily.opens_at && clinicDate(daily.opens_at) < today();
+    const startsAt = opensAt
+      ? ' الساعة ' + opensAt + (dayBefore ? ' من مساء اليوم السابق' : '')
+      : '';
+    // The window ends at the closing hour or when the places run out,
+    // whichever comes first (DailyBookingWindow::describe).
+    const until = closesAt ? ' حتى الساعة ' + closesAt + ' أو حتى اكتمال العدد' : ' حتى اكتمال العدد';
+    if (daily.is_open_now) {
+      return 'الحجز في نفس اليوم بدأ' + startsAt + ' وهو متاح الآن' + until + '.';
+    }
+    if (daily.has_opened) {
+      return 'انتهى الحجز في نفس اليوم (بدأ' + startsAt + '، وانتهى ببلوغ الوقت المحدد أو باكتمال العدد).';
+    }
+    if (!opensAt) {
+      return 'الحجز في نفس اليوم غير متاح حالياً.';
+    }
+    return 'الحجز في نفس اليوم يبدأ' + startsAt + ' ويستمر' + until
+      + '. قبل ذلك يمكنك اختيار أحد الأيام التالية.';
   }
 
-  function loadToday() {
-    todayStatus.textContent = '';
-
-    MedLinkApi.availabilityForDate(clinicId, today()).then((res) => {
-      const sessions = (res.data && res.data.sessions) || [];
-
-      if (sessions.length === 0) {
-        todayStatus.textContent = 'لا توجد جلسة لهذه العيادة اليوم.';
-        showModeMessage('لا توجد جلسة لهذه العيادة اليوم. جرّب الحجز المسبق.');
-        return;
-      }
-
-      todayStatus.textContent = sessions.map(dailyStatusText).join(' ');
-
-      const open = sessions.find((s) => s.daily_booking && s.daily_booking.is_open_now);
-      const advanceOpen = sessions.find((s) => s.accepting_bookings);
-
-      if (open) {
-        selectDay(open.session_visit_id, 'اليوم');
-        return;
-      }
-      if (advanceOpen) {
-        selectDay(advanceOpen.session_visit_id, 'اليوم');
-        return;
-      }
-      showModeMessage('لا يمكن حجز موعد اليوم الآن. جرّب الحجز المسبق.');
-    }).catch(() => showModeMessage('تعذّر تحميل بيانات اليوم.'));
+  function addDayTile(weekday, dateLabel, onPick) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ml-day';
+    btn.setAttribute('aria-pressed', 'false');
+    const name = document.createElement('strong');
+    name.textContent = weekday;
+    const date = document.createElement('span');
+    date.textContent = dateLabel;
+    btn.appendChild(name);
+    btn.appendChild(date);
+    btn.addEventListener('click', () => {
+      Array.from(daysGrid.querySelectorAll('.ml-day')).forEach((b) => {
+        b.classList.remove('is-selected');
+        b.setAttribute('aria-pressed', 'false');
+      });
+      btn.classList.add('is-selected');
+      btn.setAttribute('aria-pressed', 'true');
+      onPick();
+    });
+    daysGrid.appendChild(btn);
   }
 
-  function loadAdvanceDays() {
+  function localDate(dateString) {
+    // A bare YYYY-MM-DD parsed as local midnight, not UTC, or a timezone west
+    // of UTC shows the previous calendar day.
+    return new Date(dateString + 'T00:00:00');
+  }
+
+  function loadDays() {
     daysGrid.innerHTML = '';
     daysEmpty.classList.add('d-none');
 
-    MedLinkApi.availability(clinicId).then((res) => {
-      const days = (res.data && res.data.days) || [];
-      if (res.data && res.data.no_availability) {
+    Promise.all([
+      MedLinkApi.availability(clinicId),
+      MedLinkApi.availabilityForDate(clinicId, today()),
+    ]).then(([availability, todayRes]) => {
+      const todaySessions = (todayRes.data && todayRes.data.sessions) || [];
+      dailyNoteEl.textContent = dailyNoteText(todaySessions);
+      dailyNote.classList.remove('d-none');
+
+      // Today is offered only through the open Daily window — never as an
+      // Advance day, even though the API still lists it before that window opens.
+      const openToday = todaySessions.find((s) => s.daily_booking && s.daily_booking.is_open_now);
+      if (openToday) {
+        addDayTile('اليوم', localDate(today()).toLocaleDateString('ar-SY', { day: 'numeric', month: 'long' }),
+          () => selectDay(openToday.session_visit_id, 'اليوم', false));
+      }
+
+      const days = ((availability.data && availability.data.days) || [])
+        .filter((day) => day.date !== today() && (day.sessions || [])[0]);
+      days.forEach((day) => {
+        const session = day.sessions[0];
+        const date = localDate(day.date);
+        addDayTile(
+          date.toLocaleDateString('ar-SY', { weekday: 'long' }),
+          date.toLocaleDateString('ar-SY', { day: 'numeric', month: 'long' }),
+          () => pickAdvanceDay(day, session),
+        );
+      });
+
+      if (daysGrid.children.length === 0) {
         daysEmpty.textContent = 'لا توجد مواعيد متاحة حالياً، يرجى المحاولة لاحقاً.';
         daysEmpty.classList.remove('d-none');
-        return;
       }
-      if (days.length === 0) {
-        daysEmpty.classList.remove('d-none');
-        return;
-      }
-
-      days.forEach((day) => {
-        const session = (day.sessions || [])[0];
-        if (!session) return;
-
-        const col = document.createElement('div');
-        col.className = 'col-4 col-md-2';
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'ml-day';
-        const dayName = document.createElement('div');
-        dayName.className = 'fw-bold small';
-        // day.date is a bare YYYY-MM-DD — parse as local midnight, not UTC,
-        // or a timezone west of UTC shows the previous calendar day.
-        dayName.textContent = new Date(day.date + 'T00:00:00').toLocaleDateString('ar-SY', { weekday: 'long' });
-        const dayDate = document.createElement('div');
-        dayDate.className = 'small';
-        dayDate.textContent = day.date;
-        btn.appendChild(dayName);
-        btn.appendChild(dayDate);
-
-        btn.addEventListener('click', () => {
-          Array.from(daysGrid.querySelectorAll('.ml-day')).forEach((b) => b.classList.remove('is-selected'));
-          btn.classList.add('is-selected');
-
-          if (session.session_visit_id) {
-            selectDay(session.session_visit_id, day.date, true);
-          } else {
-            // §7.3 may return a null id — resolve the real one via §7.4.
-            MedLinkApi.availabilityForDate(clinicId, day.date).then((r2) => {
-              const s2 = (r2.data.sessions || [])[0];
-              if (s2) selectDay(s2.session_visit_id, day.date, true);
-            }).catch(() => showModeMessage('تعذّر تحميل بيانات هذا اليوم.'));
-          }
-        });
-
-        col.appendChild(btn);
-        daysGrid.appendChild(col);
-      });
     }).catch(() => showModeMessage('تعذّر تحميل الأيام المتاحة.'));
   }
 
+  function pickAdvanceDay(day, session) {
+    const label = localDate(day.date).toLocaleDateString('ar-SY', { weekday: 'long', day: 'numeric', month: 'long' });
+    if (session.session_visit_id) {
+      selectDay(session.session_visit_id, label, true);
+      return;
+    }
+    // §7.3 may return a null id — resolve the real one via §7.4.
+    MedLinkApi.availabilityForDate(clinicId, day.date).then((r2) => {
+      const s2 = (r2.data.sessions || [])[0];
+      if (s2) selectDay(s2.session_visit_id, label, true);
+    }).catch(() => showModeMessage('تعذّر تحميل بيانات هذا اليوم.'));
+  }
+
   function selectDay(sessionVisitId, label, isAdvance) {
+    modeMessage.classList.add('d-none');
     if (!sessionVisitId) {
       showModeMessage('هذا اليوم غير قابل للحجز بعد. يرجى اختيار يوم آخر.');
       return;
     }
     selectedSessionVisitId = sessionVisitId;
-    selectedLabel = label;
     summaryDate.textContent = label + (isAdvance ? ' — حجز مسبق' : '');
     confirmBtn.disabled = false;
   }
@@ -182,9 +177,6 @@
     modeMessage.textContent = text;
     modeMessage.classList.remove('d-none');
   }
-
-  todayBtn.addEventListener('click', () => selectMode('today'));
-  advanceBtn.addEventListener('click', () => selectMode('advance'));
 
   confirmBtn.addEventListener('click', () => {
     if (!selectedSessionVisitId) return;
@@ -206,5 +198,5 @@
     });
   });
 
-  selectMode('today');
+  loadDays();
 })();
