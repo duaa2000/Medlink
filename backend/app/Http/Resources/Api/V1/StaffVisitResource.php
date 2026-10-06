@@ -36,7 +36,14 @@ class StaffVisitResource extends JsonResource
     {
         return [
             'id' => $this->id,
-            'internal_queue_number' => $this->sort_key === null ? null : (int) $this->sort_key,
+            // Null for a patient examined out of turn (Scheduling Spec v11
+            // §10): they released their place, so they have no position in the
+            // queue — and the row still carries that place's key as its memory,
+            // which the next booking may now share. Reporting it would show two
+            // appointments at one position.
+            'internal_queue_number' => $this->sort_key === null || $this->place_released_at !== null
+                ? null
+                : (int) $this->sort_key,
             'queue_number' => $this->queue_number,
             'expected_time' => app(ExpectedTimeResolver::class)->forVisit($this->resource)?->toIso8601String(),
             'status' => $this->status,

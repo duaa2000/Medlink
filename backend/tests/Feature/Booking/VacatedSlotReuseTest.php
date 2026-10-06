@@ -13,9 +13,13 @@ use Illuminate\Support\Facades\Auth;
 use Tests\TestCase;
 
 /**
- * Scheduling Spec v7 §8.3 (proposed) — a no-time-specified booking (route (c))
+ * Scheduling Spec §8.3 / §8.3.2 (v8) — a no-time-specified booking (route (c))
  * may claim a position vacated by a `cancelled`, `no_show`, or same-day
- * postponed-away visit, at the identical internal ordering key.
+ * postponed-away visit, at the identical internal ordering key, and takes that
+ * position's own number: the vacated visit gave its number up when it left.
+ *
+ * The wider v8 behaviour is covered by VacatedPlaceBookingTest and
+ * VacatedPlaceCascadeTest.
  */
 class VacatedSlotReuseTest extends TestCase
 {
@@ -73,7 +77,7 @@ class VacatedSlotReuseTest extends TestCase
         return "/api/v1/staff/sessions/{$session->id}/visits";
     }
 
-    public function test_a_no_time_booking_claims_a_cancelled_positions_key_with_a_fresh_number(): void
+    public function test_a_no_time_booking_claims_a_cancelled_positions_key_and_number(): void
     {
         $staff = $this->staffAt();
         $session = $this->openSession($staff);
@@ -105,26 +109,26 @@ class VacatedSlotReuseTest extends TestCase
         $replacement = Visit::query()->where('status', 'booked')->where('sort_key', 2000)->firstOrFail();
 
         // Same key as the vacated position — the identical-key reuse this
-        // amendment specifies (Option B, v_sv_sk_uq rescoped to is_live).
+        // amendment specifies (v_sv_sk_uq is scoped to is_live).
         $this->assertSame(2000, $replacement->sort_key);
 
-        // A genuinely fresh number, never the vacated visit's own (2) — that
-        // stays permanently reserved (v_sv_qn_uq, still scoped to is_active).
-        $this->assertSame(4, $replacement->queue_number);
+        // The place's own number: the vacated visit released it when it left
+        // (Spec §8.3.2), so nobody else holds it.
+        $this->assertSame(2, $replacement->queue_number);
 
-        // The vacated row itself is completely untouched.
+        // The vacated row stays as a record: same status and key, no number.
         $vacated->refresh();
         $this->assertSame('cancelled', $vacated->status);
         $this->assertSame(2000, $vacated->sort_key);
-        $this->assertSame(2, $vacated->queue_number);
+        $this->assertNull($vacated->queue_number);
     }
 
     /**
-     * Route (b) — a staff-directed time landing exactly on a vacated
-     * position's clock time — is unaffected by this amendment: it still sees
-     * the position as claimed and gap-inserts after it, exactly as before v7.
+     * Route (b) (Spec §8.3, v10) — a staff-typed time landing inside a vacated
+     * place takes that place: its key, and the number it gives back. (Before v10
+     * it gap-inserted after it.)
      */
-    public function test_a_directed_time_at_a_vacated_position_still_gap_inserts(): void
+    public function test_a_directed_time_inside_a_vacated_position_takes_it(): void
     {
         $staff = $this->staffAt();
         $session = $this->openSession($staff);
@@ -149,9 +153,14 @@ class VacatedSlotReuseTest extends TestCase
                 'requested_time' => '09:15',
             ])->assertCreated();
 
-        $inserted = Visit::query()->orderByDesc('id')->firstOrFail();
+        $taken = Visit::query()->orderByDesc('id')->firstOrFail();
 
-        $this->assertNotSame(2000, $inserted->sort_key, 'Route (b) must not reuse the vacated key.');
-        $this->assertNull($inserted->queue_number, 'A gap insertion has no number at creation.');
+        $this->assertSame(2000, $taken->sort_key, 'The vacated place is taken, not squeezed after.');
+        $this->assertSame(2, $taken->queue_number, 'It gives back its own number.');
+        $this->assertSame(
+            '09:15',
+            $taken->requested_slot_time->clone()->setTimezone($staff->clinic->timezone ?: config('app.timezone'))->format('H:i'),
+            'The time typed is what is stored.',
+        );
     }
 }

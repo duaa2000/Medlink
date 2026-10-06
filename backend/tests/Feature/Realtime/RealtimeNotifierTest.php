@@ -9,6 +9,7 @@ use App\Models\SessionVisit;
 use App\Models\Visit;
 use App\Services\Realtime\RealtimeNotifier;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Event;
 use Tests\TestCase;
 
@@ -79,7 +80,13 @@ class RealtimeNotifierTest extends TestCase
         // not affect. Writing `actual_started_at` here is what makes this an
         // honest simulation of "already started, then delay accrued" rather
         // than a write the resolver would now correctly ignore.
-        $session->actual_started_at = now();
+        // Started on time (the start delay is derived from the planned and actual
+        // start, Spec §12.3a v9), so the 900 seconds are pure interruption delay and
+        // the test does not depend on the real clock.
+        $session->actual_started_at = Carbon::parse(
+            substr((string) $session->session_date, 0, 10).' '.$session->start_time,
+            $session->clinic->timezone ?: config('app.timezone'),
+        )->utc();
         $session->accumulated_delay_seconds = 900;
         $session->save();
 

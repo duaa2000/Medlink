@@ -66,6 +66,14 @@ class PostponeSessionRequest extends FormRequest
             // overtaken by schedule drift.
             'confirm_schedule_drift' => ['sometimes', 'boolean'],
 
+            // The `placement_time` the confirmation was shown for; the
+            // confirmation is honoured only if the outcome is still that one.
+            'confirmed_placement_time' => ['nullable', 'date'],
+
+            // Spec §7.7 — different-day path only, where a real Advance
+            // booking is created in the target and may exceed its quota.
+            'confirm_advance_quota' => ['sometimes', 'boolean'],
+
             // Nothing about placement, numbering or capacity state is
             // client-supplied. Rejected rather than ignored so a client that
             // tries learns immediately (CLAUDE.md §9).

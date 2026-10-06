@@ -57,19 +57,43 @@ window.MedLinkStaffUi = (function () {
     return el('span', 'ml-chip ml-chip-' + status, statusLabel(status));
   }
 
+  const WAITING_STATUSES = ['booked', 'called', 'deferred'];
+
+  /**
+   * Why a row has no number, when there is something worth saying.
+   *
+   * A *waiting* appointment without a number is one inserted between two that
+   * already hold numbers, which receives its number when it is called
+   * (STAFF_API_DOCS.md §7.3 rule 5). A patient examined out of turn has given
+   * up both number and place: the server reports no ordering key for them
+   * (`internal_queue_number` null), which is how they are told apart from an
+   * unnumbered insertion examined in turn. Anything else (a cancelled or
+   * no-show record) needs no explanation, and the "assigned when called"
+   * copy would be false for it.
+   */
+  function numberlessNote(visit) {
+    if (WAITING_STATUSES.indexOf(visit.status) !== -1) return 'يُمنح رقمه عند المناداة';
+
+    const examinedOutOfTurn = (visit.status === 'in_progress' || visit.status === 'completed')
+      && (visit.internal_queue_number === null || visit.internal_queue_number === undefined);
+
+    return examinedOutOfTurn ? 'عُوين قبل دوره فتخلّى عن رقمه' : null;
+  }
+
   /**
    * The queue-number bubble.
    *
-   * `queue_number` is null for exactly one case: an appointment inserted
-   * between two that already hold numbers, which receives its number when it
-   * is called (STAFF_API_DOCS.md §7.3 rule 5). Such a row shows a dash and
-   * explains itself — never a placeholder digit, and never the array index.
+   * A null `queue_number` shows a dash — never a placeholder digit, and never
+   * the array index — with an explanation where numberlessNote() has one.
    */
   function queueNumber(visit, muted) {
     if (visit.queue_number === null || visit.queue_number === undefined) {
       const pending = el('span', 'ml-qnum ml-qnum-pending', '—');
-      pending.title = 'يُمنح رقمه عند المناداة';
-      pending.setAttribute('aria-label', 'يُمنح رقمه عند المناداة');
+      const note = numberlessNote(visit);
+      if (note) {
+        pending.title = note;
+        pending.setAttribute('aria-label', note);
+      }
       return pending;
     }
     return el('span', 'ml-qnum' + (muted ? ' ml-qnum-muted' : ''), String(visit.queue_number));
@@ -259,6 +283,26 @@ window.MedLinkStaffUi = (function () {
     }
   }
 
+  /**
+   * The times a booking can take (Scheduling Spec v12, STAFF_API_DOCS.md
+   * §7.9a), one button each. **Times only**: the screen never says why a time
+   * is offered, so a row is the clinic-local time and nothing else.
+   *
+   * `options`: `slots` (the endpoint's `[{ slot_key, time }]`), `selected` (the
+   * chosen `slot_key`, or null), `onSelect(slotKey)`.
+   */
+  function renderOfferedSlots(container, options) {
+    container.textContent = '';
+
+    options.slots.forEach((slot) => {
+      const button = el('button', 'ml-slot', Api.formatTime(slot.time) || '—');
+      button.type = 'button';
+      button.setAttribute('aria-pressed', String(slot.slot_key === options.selected));
+      button.addEventListener('click', () => options.onSelect(slot.slot_key));
+      container.appendChild(button);
+    });
+  }
+
   function skeletonRows(count) {
     const frag = document.createDocumentFragment();
     for (let i = 0; i < count; i += 1) {
@@ -403,7 +447,7 @@ window.MedLinkStaffUi = (function () {
   function confirmOverCapacity(capacity) {
     const body = el('div');
     body.appendChild(el('p', 'mb-3',
-      'سيتجاوز هذا الحجز السعة المخططة للجلسة. السعة القصوى ' + capacity.max_patients + ' مريض.'));
+      'سيتجاوز هذا الحجز عدد المواعيد المخطط للدوام. العدد الأقصى ' + capacity.max_patients + ' مريض.'));
 
     const grid = el('div', 'ml-figure-grid');
     grid.appendChild(figure('الحجوزات الآن', capacity.current.active_booked_visits, false));
@@ -413,7 +457,7 @@ window.MedLinkStaffUi = (function () {
     body.appendChild(grid);
 
     body.appendChild(el('p', 'mt-3 mb-0 small text-muted',
-      'تُحتسب الأرقام من جديد عند التأكيد، فقد تختلف إن تغيّرت الجلسة في هذه الأثناء.'));
+      'تُحتسب الأرقام من جديد عند التأكيد، فقد تختلف إن تغيّر الدوام في هذه الأثناء.'));
 
     return dialog({
       title: 'تجاوز السعة المخططة',
@@ -421,6 +465,36 @@ window.MedLinkStaffUi = (function () {
       confirmLabel: 'تأكيد الإضافة رغم التجاوز',
       confirmClass: 'ml-btn-warn',
     });
+  }
+
+  /**
+   * A server-worded confirmation (Scheduling Spec §8.4-§8.5, §7.7).
+   *
+   * The server writes the message in clinic language and states exactly what
+   * will happen on confirmation, so it is shown as given rather than
+   * re-explained here. Never auto-confirmed.
+   */
+  function confirmServerMessage(title, message, confirmLabel) {
+    const body = el('div');
+    body.appendChild(el('p', 'mb-0', message));
+
+    return dialog({
+      title,
+      body,
+      confirmLabel,
+      confirmClass: 'ml-btn-warn',
+    });
+  }
+
+  /** Placement differs from the typed time (extra appointment, spaced-out
+   *  insertion, Advance past the planned end). */
+  function confirmPlacement(message) {
+    return confirmServerMessage('تأكيد موضع الموعد', message, 'تأكيد الإضافة');
+  }
+
+  /** A staff Advance booking past the Advance quota. */
+  function confirmAdvanceQuota(message) {
+    return confirmServerMessage('تجاوز الحجز المسبق', message, 'تأكيد الإضافة');
   }
 
   /**
@@ -669,21 +743,28 @@ window.MedLinkStaffUi = (function () {
     });
   }
 
-  /** Staff cancellations require a reason (STAFF_API_DOCS.md §8.2). */
+  /**
+   * Confirms a staff cancellation and collects its optional reason
+   * (STAFF_API_DOCS.md §8.2).
+   *
+   * Resolves `null` when the employee backs out, and the trimmed reason —
+   * possibly `''` — once they confirm. Callers must compare against `null`
+   * rather than test for truthiness, or a confirmed cancellation without a
+   * reason would be mistaken for backing out.
+   */
   function askCancellationReason(visit) {
     return new Promise((resolve) => {
       const body = el('div');
       body.appendChild(el('p', 'mb-3',
         'سيتم إلغاء موعد ' + (visit.attendee_name || (visit.patient && visit.patient.full_name) || 'المريض')
-        + '. سبب الإلغاء مطلوب.'));
+        + '. يمكنك كتابة سبب الإلغاء إن رغبت.'));
 
       const group = el('label', 'ml-input-group');
       group.appendChild(icon('edit_note'));
       const input = el('input');
       input.type = 'text';
       input.maxLength = 255;
-      input.required = true;
-      input.placeholder = 'سبب الإلغاء';
+      input.placeholder = 'سبب الإلغاء (اختياري)';
       group.appendChild(input);
       body.appendChild(group);
 
@@ -693,8 +774,7 @@ window.MedLinkStaffUi = (function () {
         confirmLabel: 'تأكيد الإلغاء',
         confirmClass: 'ml-btn-warn',
       }).then((confirmed) => {
-        const reason = input.value.trim();
-        resolve(confirmed && reason ? reason : null);
+        resolve(confirmed ? input.value.trim() : null);
       });
 
       setTimeout(() => input.focus(), 350);
@@ -712,6 +792,7 @@ window.MedLinkStaffUi = (function () {
     templateForDate,
     renderDayGrid,
     renderSlotGrid,
+    renderOfferedSlots,
     skeletonRows,
     replaceChildren,
     el,
@@ -722,6 +803,8 @@ window.MedLinkStaffUi = (function () {
     dialog,
     figure,
     confirmOverCapacity,
+    confirmPlacement,
+    confirmAdvanceQuota,
     confirmPostponement,
     confirmIdentityRelink,
     identityCorrectionModal,

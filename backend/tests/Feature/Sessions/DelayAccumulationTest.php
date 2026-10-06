@@ -70,7 +70,11 @@ class DelayAccumulationTest extends TestCase
     {
         $session = $this->openSession();
 
-        $session->forceFill(['actual_started_at' => now()])->save();
+        // Started on time, at the planned start: the start time is an input to
+        // the cascade (Spec §12.3a, v9), so it must not depend on the real clock.
+        $session->forceFill([
+            'actual_started_at' => $this->clinicDateTime($session, (string) $session->start_time)->utc(),
+        ])->save();
 
         return $session->fresh();
     }

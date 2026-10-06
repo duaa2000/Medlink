@@ -52,15 +52,12 @@ class ClinicResource extends Resource
                 Toggle::make('daily_booking_enabled')->default(true),
                 TextInput::make('standard_appointment_duration_minutes')->numeric()->default(15)->minValue(1),
                 TextInput::make('advance_booking_window_days')->numeric()->default(7)->minValue(1),
-                TextInput::make('daily_booking_opens_minutes_before')->numeric()->nullable(),
-                TextInput::make('daily_booking_closes_minutes_before')->numeric()->nullable(),
                 TimePicker::make('daily_booking_opens_at')
                     ->label('Daily Window Opens At')
-                    ->native(false)
+                    ->native()
                     ->seconds(false)
-                    ->displayFormat('H:i')
+                    ->format('H:i')
                     ->nullable()
-                    ->helperText('Setting this makes it the authority for this clinic; clearing it returns to the offset above.')
                     ->rule('date_format:H:i'),
                 Select::make('daily_booking_opens_days_before')
                     ->label('Daily Window Opens')
@@ -98,8 +95,6 @@ class ClinicResource extends Resource
                 TextEntry::make('daily_booking_enabled')->label('Daily Booking Enabled')->formatStateUsing(fn ($state) => $state ? 'Yes' : 'No'),
                 TextEntry::make('standard_appointment_duration_minutes')->label('Appointment Duration (min)'),
                 TextEntry::make('advance_booking_window_days')->label('Advance Booking Window (days)'),
-                TextEntry::make('daily_booking_opens_minutes_before')->label('Daily Window Opens (min before)')->placeholder('—'),
-                TextEntry::make('daily_booking_closes_minutes_before')->label('Daily Window Closes (min before)')->placeholder('—'),
                 TextEntry::make('daily_booking_opens_at')->label('Daily Window Opens At')->placeholder('—')->time('H:i'),
                 TextEntry::make('daily_booking_opens_days_before')
                     ->label('Daily Window Opens')

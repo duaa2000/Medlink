@@ -11,6 +11,14 @@ cascading delay model §12.2a, and the schedule-drift proposal §8.4a — see
 `docs/SCHEDULING_V7_IMPLEMENTATION_PLAN.md`, merged via `36cdc12`), **+ this document's own
 v7.2 amendment, now also implemented.**
 
+> **Note (2026-10-05):** the vacated-slot reuse described above was superseded in part by Spec v8 (vacated places, `docs/SCHEDULING_ALGORITHM_SPECIFICATION.md` §8.3.2, §12.2a): a vacated appointment gives up its `queue_number` and the cascade ranks places, not rows. This document's requested-time rules (§12.2b) are unchanged.
+
+> **Superseded in part by Spec v10 (2026-10-05, `docs/SCHEDULING_ALGORITHM_SPECIFICATION.md` §8.3, §12.2b, §12.7):** Decision B (same-gap spacing of insertion times at creation, `PositionClaimService::resolveGapInsertionTime()`, adjustment `gap_collision_shift`) is withdrawn — the cascade separates consecutive ranks by `D`, and an insertion's `requested_slot_time` is always exactly the time typed — and a typed time is no longer mapped onto the grid with `positionAt()` but located among the published appointments. The text below is the record of the 2026-09-21 decision.
+
+> **Superseded in part by Spec v9 (2026-10-05, `docs/SCHEDULING_ALGORITHM_SPECIFICATION.md` §12.3a, §12.2b):** Decision A (the live pre-start delay as a flat input to every appointment's Expected Time) is withdrawn — the start delay is now a floor (virtual predecessor) and a delayed route (c) booking keeps a stored promised time in `requested_slot_time`. The requested-time baseline rule and Decision B are unchanged. The text below is the record of the 2026-09-21 decision.
+
+**Amended by Spec v7.5 (2026-10-03):** a directed slot claim now stores the time **exactly as typed** (it is no longer snapped to its position's grid time), and the position is found on the **delay-adjusted** timeline, so a typed time lands on the slot whose published time contains it. Decision B's same-gap spacing is unchanged, but the later time it produces is now **confirmed with the employee before anything is created**. See Spec §8.4a and §12.2b.
+
 Working tree state at the time of writing (`git status`, `git log --oneline -15`): on
 `main`, 13 commits ahead of `origin/main`. There are pre-existing uncommitted changes
 **unrelated to this task** — `backend/app/Services/Availability/DailyBookingWindow.php`,

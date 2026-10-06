@@ -87,6 +87,57 @@ class StaffWebApiGuardTest extends TestCase
         $this->assertContains($response->status(), [403, 404]);
     }
 
+    /**
+     * Scheduling Spec v12 — the add-patient screen's list of times. The same
+     * controller as the Sanctum route, mounted under the session guard.
+     */
+    public function test_a_staff_session_cookie_reaches_the_available_slots_of_its_own_clinic(): void
+    {
+        $staff = ClinicStaff::factory()->create(['status' => 'active']);
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create([
+            'session_date' => now($staff->clinic->timezone)->toDateString(),
+            'status' => 'open',
+            'max_patients' => 6,
+        ]);
+
+        $this->actingAs($staff, 'staff_web')
+            ->getJson('/staff/api/sessions/'.$session->id.'/available-slots')
+            ->assertOk()
+            ->assertJsonPath('data.session_id', $session->id);
+    }
+
+    public function test_a_staff_sanctum_bearer_token_does_not_reach_the_web_available_slots(): void
+    {
+        Auth::forgetGuards();
+
+        $staff = ClinicStaff::factory()->create(['status' => 'active']);
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $token = app(ApiTokenService::class)
+            ->issueFor($staff, 'guard-test', '127.0.0.1', ['*'])
+            ->accessToken;
+
+        $this->withHeader('Authorization', 'Bearer '.$token)
+            ->getJson('/staff/api/sessions/'.$session->id.'/available-slots')
+            ->assertUnauthorized();
+    }
+
+    public function test_another_clinics_available_slots_are_refused(): void
+    {
+        $staff = ClinicStaff::factory()->create(['status' => 'active']);
+        $otherSession = SessionVisit::factory()->forClinic(Clinic::factory()->create())->create();
+
+        $this->actingAs($staff, 'staff_web')
+            ->getJson('/staff/api/sessions/'.$otherSession->id.'/available-slots')
+            ->assertForbidden();
+    }
+
+    public function test_the_available_slots_need_a_session(): void
+    {
+        $session = SessionVisit::factory()->create();
+
+        $this->getJson('/staff/api/sessions/'.$session->id.'/available-slots')->assertUnauthorized();
+    }
+
     public function test_another_clinics_settings_are_refused(): void
     {
         $staff = ClinicStaff::factory()->create(['status' => 'active']);

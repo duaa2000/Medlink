@@ -36,7 +36,7 @@
                 --}}
                 <div class="ml-note mt-4" id="mlWalkInNote">
                     <span class="ml-ico" aria-hidden="true">bolt</span>
-                    <span>مريض زائر الآن؟ اترك «تحديد وقت» مطفأً ليأخذ أول موعد متاح.</span>
+                    <span>مريض زائر الآن؟ الوقت المحدَّد مسبقاً هو أقرب موعد متاح، فيكفي الضغط على «إضافة».</span>
                 </div>
             </div>
 
@@ -59,33 +59,45 @@
 
                 <section class="ml-panel flex-fill">
                     <div class="ml-panel-head">
-                        <span class="flex-fill">تحديد وقت</span>
-                        <label class="form-check form-switch mb-0">
-                            <input class="form-check-input" type="checkbox" id="mlTimeToggle"
-                                   aria-label="تحديد وقت للموعد">
-                        </label>
+                        <span class="flex-fill">الأوقات المتاحة</span>
+                        <span class="ml-topbar-count">الوقت المتوقع</span>
                     </div>
-                    <div class="p-3" id="mlTimeSection" hidden>
+                    <div class="p-3">
                         {{--
-                            A typed time, not a list of shortcuts to pick
-                            from — matches the postpone screen's plain time
-                            inputs. The server still decides where the
-                            appointment actually lands — a free slot, or an
-                            insertion between two appointments (capped at 3
-                            per gap) — and answers with the real position.
-                            STAFF_API_DOCS.md §7.9.
+                            The times a booking can take (Scheduling Spec v12,
+                            STAFF_API_DOCS.md §7.9a): times only, with no
+                            explanation of why each is offered. The earliest is
+                            preselected, so a walk-in is one click. The list is a
+                            snapshot — the server rechecks the chosen place when
+                            the booking is made and answers 409 if it has gone.
                         --}}
-                        <div class="ml-cfg-input" style="max-width: 12rem">
-                            <span class="ml-ico" aria-hidden="true">schedule</span>
-                            <input type="time" id="mlExactTime" aria-label="الوقت الجديد">
+                        <div class="ml-slotgrid" id="mlSlotGrid" role="group" aria-label="الأوقات المتاحة"></div>
+                        <p class="ml-topbar-count mb-0" id="mlSlotsHint" hidden></p>
+
+                        <div class="d-flex align-items-center gap-2 mt-3">
+                            <label class="form-check form-switch mb-0">
+                                <input class="form-check-input" type="checkbox" id="mlTimeToggle"
+                                       aria-label="تحديد وقت آخر">
+                            </label>
+                            <span class="ml-topbar-count">تحديد وقت آخر</span>
                         </div>
-                        <p class="ml-topbar-count ml-cfg-hint mt-3 mb-0">
-                            يحدّد النظام الموضع النهائي في القائمة؛ قد يُدرج الموعد بين موعدين قائمين
-                            دون تغيير أرقامهما.
-                        </p>
-                    </div>
-                    <div class="p-3 ml-topbar-count" id="mlNoTimeHint">
-                        سيأخذ المريض أول موعد متاح في اليوم المحدد.
+
+                        <div class="mt-3" id="mlTimeSection" hidden>
+                            {{--
+                                A typed time still works exactly as before: the
+                                server locates it among the published
+                                appointments and says when it must be confirmed.
+                                STAFF_API_DOCS.md §7.9.
+                            --}}
+                            <div class="ml-cfg-input" style="max-width: 12rem">
+                                <span class="ml-ico" aria-hidden="true">schedule</span>
+                                <input type="time" id="mlExactTime" aria-label="الوقت الجديد">
+                            </div>
+                            <p class="ml-topbar-count ml-cfg-hint mt-3 mb-0">
+                                يحدّد النظام الموضع النهائي في القائمة؛ قد يُدرج الموعد بين موعدين قائمين
+                                دون تغيير أرقامهما.
+                            </p>
+                        </div>
                     </div>
                 </section>
             </div>

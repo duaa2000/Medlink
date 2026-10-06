@@ -45,6 +45,23 @@ enum VisitStatus: string
     }
 
     /**
+     * Waiting for their turn — the statuses an appointment can be examined
+     * from. `called` is a legacy source only: no code path produces it any more
+     * (docs/OPERATIONAL_MODEL_EXAMINE_NOW.md), but a row already in it still
+     * waits like the others.
+     *
+     * @return list<string>
+     */
+    public static function waiting(): array
+    {
+        return [
+            self::Booked->value,
+            self::Deferred->value,
+            self::Called->value,
+        ];
+    }
+
+    /**
      * Finished — a final outcome has been recorded.
      *
      * @return list<string>
@@ -55,6 +72,25 @@ enum VisitStatus: string
             self::Completed->value,
             self::NoShow->value,
             self::Cancelled->value,
+        ];
+    }
+
+    /**
+     * Statuses in which the appointment has left its place (Scheduling Spec
+     * §8.3.2, v8). The row stays as a record and keeps its `sort_key` as the
+     * memory of where it sat, but it no longer holds the place's number and no
+     * longer counts as the place's occupant.
+     *
+     * `is_live`'s generated-column definition (migration 2026_09_20_000001)
+     * excludes exactly these two statuses; the two must change together.
+     *
+     * @return list<string>
+     */
+    public static function vacating(): array
+    {
+        return [
+            self::Cancelled->value,
+            self::NoShow->value,
         ];
     }
 

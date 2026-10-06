@@ -42,13 +42,26 @@ class StoreSessionVisitRequest extends FormRequest
             // becomes a gap insertion when it falls between two claimed ones.
             'requested_time' => ['nullable', 'date_format:H:i'],
 
+            // Spec v12 §8.4, route (c′): the key of a place chosen from the
+            // available-slots list. It is a lookup into the places the server
+            // derives under the session lock — never trusted — and it excludes
+            // a typed time: the two are different ways of saying where.
+            'slot_key' => ['nullable', 'integer', 'min:1', 'max:100000000', 'prohibits:requested_time'],
+
             // §18.4: capacity is a warning for staff, not a refusal, and the
             // booking proceeds only once this is explicitly true.
             'confirm_over_capacity' => ['sometimes', 'boolean'],
 
-            // §8.4a (v7, proposed): accepts the alternative slot proposed when
-            // requested_time has been overtaken by schedule drift.
+            // §8.4–§8.5: accepts a placement that differs from the typed time
+            // (extra appointment, spaced-out gap insertion, Advance past the
+            // planned end). `confirmed_placement_time` is the time the
+            // employee was shown; the confirmation is honoured only if the
+            // outcome recomputed under lock is still that one.
             'confirm_schedule_drift' => ['sometimes', 'boolean'],
+            'confirmed_placement_time' => ['nullable', 'date'],
+
+            // §7.7, §18.1: accepts a staff Advance booking past the quota.
+            'confirm_advance_quota' => ['sometimes', 'boolean'],
 
             'clinic_id' => ['prohibited'],
             'session_visit_id' => ['prohibited'],

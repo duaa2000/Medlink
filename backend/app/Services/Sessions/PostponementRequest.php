@@ -3,6 +3,7 @@
 namespace App\Services\Sessions;
 
 use App\Models\ClinicStaff;
+use Carbon\CarbonImmutable;
 
 /**
  * One postponement to perform, as the domain sees it.
@@ -33,10 +34,15 @@ final class PostponementRequest
         public readonly ?int $shiftMinutes = null,
         public readonly bool $confirm = false,
         public readonly bool $confirmOverCapacity = false,
-        // Spec §8.4a (v7, proposed), same-day path only — accepts the
-        // alternative proposed for a target_time/shift_minutes-derived time
-        // overtaken by schedule drift.
+        // Spec §8.4–§8.5 — accepts a placement that differs from the
+        // target_time/shift_minutes-derived time (an extra appointment, a
+        // spaced-out gap insertion, an Advance appointment past the planned end).
         public readonly bool $confirmScheduleDrift = false,
+        // Spec §7.7 — different-day path only: accepts an Advance booking past
+        // the target's quota.
+        public readonly bool $confirmAdvanceQuota = false,
+        // The `placement_time` the confirmation was shown for.
+        public readonly ?CarbonImmutable $confirmedPlacementTime = null,
     ) {}
 
     public function isGroup(): bool

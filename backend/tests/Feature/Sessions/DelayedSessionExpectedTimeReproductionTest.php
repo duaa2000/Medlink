@@ -122,8 +122,13 @@ class DelayedSessionExpectedTimeReproductionTest extends TestCase
      * pressed at 11:15 (255 minutes = a clean 5-minute step, so nothing is
      * lost to flooring), then a directed booking for 15:45.
      *
-     * Confirms the mechanism precisely:
-     *  - SessionPlacement::positionAt()/nominalTimeFor() map 15:45 to its
+     * **Superseded by Spec v7.5 (D1):** this test originally recorded the
+     * defect (15:45 requested, 20:00 published). Placement now uses the
+     * delay-adjusted timeline, so the assertions below pin the corrected
+     * behaviour; the paragraphs that follow describe the *old* mechanism.
+     *
+     * Confirms the mechanism precisely (as it was):
+     *  - SessionPlacement::positionAt()/nominalTimeFor() mapped 15:45 to its
      *    position using ONLY plannedStart — confirmed by the fact that the
      *    claim below succeeds and lands on the position whose *undelayed*
      *    nominal time is exactly 15:45, even though "now" is 11:15 and the
@@ -144,7 +149,7 @@ class DelayedSessionExpectedTimeReproductionTest extends TestCase
      * conclusion (working as designed) is the same either way; the precise
      * causal path is worth stating accurately for the write-up.
      */
-    public function test_a_directed_booking_after_a_4h15m_late_start_shows_nominal_time_plus_frozen_delay(): void
+    public function test_a_directed_booking_after_a_4h15m_late_start_is_published_at_the_requested_time(): void
     {
         $clinic = $this->clinic();
         $session = $this->sessionPlannedAt($clinic, '07:00:00');
@@ -171,31 +176,41 @@ class DelayedSessionExpectedTimeReproductionTest extends TestCase
 
         $this->assertTrue($result->isPlaced());
 
-        // The position claimed must be the one whose UNDELAYED nominal time
-        // is 15:45 — proving placement itself ignored the day's delay.
-        $this->assertTrue($placement->nominalTimeFor($result->position)->equalTo($requestedTime->toImmutable()));
+        // Spec §8.4a (v7.5, D1): the typed time is mapped onto the
+        // DELAY-ADJUSTED timeline. The claimed position is the one whose
+        // published slot starts at 15:45 — position 19, whose planned grid
+        // time is only 11:30 — not the planned-grid position at 15:45 (36).
+        $this->assertSame(19, $result->position);
+        $this->assertTrue($placement->effectiveTimeFor($result->position)->equalTo($requestedTime->toImmutable()));
 
+        // As BookingService stores it: a directed claim keeps the typed time.
         $visit = Visit::factory()->forSession($session)->create([
             'sort_key' => $result->sortKey,
             'queue_number' => $result->position,
             'status' => 'booked',
+            'requested_slot_time' => $requestedTime->utc(),
         ]);
 
         $expected = $this->resolver()->forVisit($visit->fresh());
 
+        // The reported defect is gone: 15:45 requested, 15:45 published —
+        // not 20:00.
         $this->assertNotNull($expected);
-        $this->assertTrue($expected->equalTo($this->clinicDateTime('20:00:00')->toImmutable()));
+        $this->assertTrue($expected->equalTo($this->clinicDateTime('15:45:00')->toImmutable()));
     }
 
     /**
-     * Same shape, but with a full queue of prior appointments ahead of the
-     * directed booking, each of which finishes in EXACTLY its nominal
-     * duration (no extra slip beyond the frozen seed). Confirms part of
-     * Observation 1's step 2: the gap does not grow through the chain when
-     * nothing behind it runs long — it stays exactly the frozen 4h15m, never
-     * more.
+     * A full queue of prior appointments ahead of a later one, each finishing
+     * in EXACTLY its nominal duration.
+     *
+     * **Amended by Spec v9 (§12.3a).** The 4h15m start delay used to be added
+     * flat to every appointment, so an appointment booked for 15:45 was shown
+     * at 20:00 once the doctor started at 11:15. It now only holds back the
+     * *first* appointment and the cascade carries it to whoever that overlaps;
+     * an appointment further out keeps its own time. Nothing ahead of this one
+     * runs long, so it stays at 15:45.
      */
-    public function test_the_gap_does_not_grow_when_prior_consultations_run_exactly_on_time(): void
+    public function test_a_later_appointment_keeps_its_time_when_prior_consultations_run_exactly_on_time(): void
     {
         $clinic = $this->clinic();
         $session = $this->sessionPlannedAt($clinic, '07:00:00');
@@ -234,10 +249,9 @@ class DelayedSessionExpectedTimeReproductionTest extends TestCase
         $expected = $this->resolver()->forVisit($visit->fresh());
 
         $this->assertNotNull($expected);
-        // Exactly 4h15m later than the nominal 15:45 — not a minute more,
-        // because nothing ahead of it in the queue ran over its own
-        // delay-shifted schedule.
-        $this->assertTrue($expected->equalTo($this->clinicDateTime('20:00:00')->toImmutable()));
+        // Not 4h15m later: the late start delayed only the appointments it
+        // overlapped, and the queue ahead (11:15-12:30) finished long before.
+        $this->assertTrue($expected->equalTo($this->clinicDateTime('15:45:00')->toImmutable()));
     }
 
     /**
@@ -442,22 +456,14 @@ class DelayedSessionExpectedTimeReproductionTest extends TestCase
     // ===================================================================
 
     /**
-     * `PositionClaimService::claimFirstForwardPosition()`'s guard compares
-     * `SessionPlacement::nominalTimeFor($position)` — the UNDELAYED nominal
-     * time — against real wall-clock `$now`. With the session started 4h15m
-     * late, "now" is 11:15 and every position whose undelayed nominal time is
-     * before 11:15 (positions 1-17, i.e. 07:00 through 11:00) is skipped; the
-     * first position accepted is position 18, whose undelayed nominal time is
-     * exactly 11:15 — matching real "now".
-     *
-     * The booking is then told, via forRank()/cascadingStartTimes(), an
-     * Expected Time of nominal(18) + frozen delay = 11:15 + 4:15 = 15:30 —
-     * the SAME KIND of nominal-vs-Expected-Time gap (exactly one frozen delay
-     * wide) as the directed-time case in Observation 1. The two placement
-     * paths are consistent with each other under identical delay conditions;
-     * neither diverges from the other.
+     * **Amended by Spec v8.1 and v9.** The forward search tests a slot by the
+     * time it would be *shown* — `nominal + Δ` — not by the undelayed grid. With
+     * the session started 4h15m late and "now" 11:15, position 1 is shown at
+     * 07:00 + 4:15 = 11:15, which is not behind now, so it is the first
+     * position taken (before: position 18, shown 15:30). The booking is
+     * promised that time and keeps it (§12.2b): published 11:15, no gap.
      */
-    public function test_a_no_time_booking_under_the_same_delay_shows_the_same_kind_of_gap_as_a_directed_booking(): void
+    public function test_a_no_time_booking_under_the_same_delay_is_shown_the_first_slot_still_ahead(): void
     {
         $clinic = $this->clinic();
         $session = $this->sessionPlannedAt($clinic, '07:00:00');
@@ -476,18 +482,23 @@ class DelayedSessionExpectedTimeReproductionTest extends TestCase
         );
 
         $this->assertTrue($result->isPlaced());
-        $this->assertSame(18, $result->position);
-        $this->assertTrue($placement->nominalTimeFor(18)->equalTo($this->clinicDateTime('11:15:00')->toImmutable()));
+        $this->assertSame(1, $result->position);
+        $this->assertTrue($placement->effectiveTimeFor(1)->equalTo($this->clinicDateTime('11:15:00')->toImmutable()));
+
+        // As BookingService stores it: the time the booking was promised.
+        $promised = $this->claimService()->promisedTimeFor($placement, $result);
+        $this->assertNotNull($promised);
 
         $visit = Visit::factory()->forSession($session)->create([
             'sort_key' => $result->sortKey,
             'queue_number' => $result->position,
             'status' => 'booked',
+            'requested_slot_time' => $promised->utc(),
         ]);
 
         $expected = $this->resolver()->forVisit($visit->fresh());
 
         $this->assertNotNull($expected);
-        $this->assertTrue($expected->equalTo($this->clinicDateTime('15:30:00')->toImmutable()));
+        $this->assertTrue($expected->equalTo($this->clinicDateTime('11:15:00')->toImmutable()));
     }
 }

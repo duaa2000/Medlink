@@ -653,7 +653,7 @@ GET /api/v1/patient/visits
 
 Returns only the authenticated patient's own appointments. There is no patient-id parameter and no way to request another patient's records.
 
-> **Active appointments only.** This endpoint returns exactly the four live states — `booked`, `called`, `in_progress`, `late`. Completed, no-show and cancelled appointments are **not** returned and cannot be requested.
+> **Active appointments only.** This endpoint returns exactly the four live states — `booked`, `called`, `in_progress`, `late`. Completed, no-show and cancelled appointments are **not** returned and cannot be requested. *(Amended 2026-10-05, Spec v11: an `in_progress` appointment returned here may carry `queue_number: null` and `expected_time: null` — see "`queue_number` and `expected_time`" below.)*
 >
 > `late` is included on purpose. It is the patient-facing name for *turn passed, patient present and waiting* (Scheduling Spec §10) — an appointment very much in progress from the patient's side. Internally the clinic tracks it as `deferred`, but **that staff-facing term is never sent to a patient and is not accepted as a filter value** (§9). Use `late`.
 >
@@ -669,6 +669,8 @@ Returns only the authenticated patient's own appointments. There is no patient-i
 Passing `completed`, `no_show` or `cancelled` as `status` returns **`422 VALIDATION_FAILED`**, not an empty list, so a client is told plainly that the value is outside this contract.
 
 `GET /api/v1/patient/visits/{visit}` (§7.6) is unaffected: a patient may still read one of their own appointments by id in any status, which is what makes the cancellation response in §7.7 meaningful.
+
+> **`cancellation_reason` can be `null` on a cancelled appointment.** *(2026-10-06.)* A clinic may now cancel an appointment without writing a reason (`STAFF_API_DOCS.md` §8.2), so a read by id of an appointment cancelled by the clinic may return `cancellation_reason: null` — as a patient cancellation without a reason always could. Hide the "reason" line when it is `null`; do not infer anything else from it. No other field or contract changed.
 
 ```json
 {
@@ -714,9 +716,49 @@ Both are returned, and both need care on the client.
 
 > **Breaking change from Spec v1–v4.** Earlier revisions of this document said the number was assigned by a *queue run* at session start, and that every patient held `null` until then. **That mechanism has been removed.** There is no queue run. Session start assigns no number and changes no number. Clients written against the old behaviour — polling for a number to appear after the session begins — should be updated, though they remain correct in the narrow sense that they must still tolerate `null`.
 
-**`queue_number` may still be `null`, in one case.** A patient inserted by staff *between* two appointments that already hold numbers has no number of its own to take — assigning one would either misrepresent their position or renumber their neighbours, both forbidden. Such a patient receives their number **when they are called**. While `null`, show the approved copy: **"Queue number will be assigned when you are called."** *(The wording changed in v5; the former copy referenced the queue run.)* Never substitute a placeholder, a provisional number, a computed guess, or the array index. Once a number appears it is permanent: MedLink will never show a patient one number and later replace it.
+**`queue_number` can be `null` in three different situations, and a client must tell them apart by `status` — never by the `null` alone.** *(Amended 2026-10-05, Spec v11: this paragraph used to say "in one case".)*
+
+| Situation | What the appointment looks like | What to show |
+|---|---|---|
+| **Unnumbered staff insertion** — staff inserted the patient *between* two appointments that already hold numbers (Spec §8.5) | `status` is `booked` or `late` (still waiting) · `queue_number: null` · `expected_time` present | **"Queue number will be assigned when you are called."** — see the next paragraph |
+| **Vacated place** *(Spec v8)* — the appointment was cancelled (including one postponed away) or recorded as a no-show | `status` is `cancelled` or `no_show` · `queue_number: null` · readable by id only (§7.6) | No number, and **not** the copy above — see "A cancelled appointment has no number" below |
+| **Examined out of turn** *(new in Spec v11, 2026-10-05)* — the clinic took this patient into the room ahead of others who were still waiting | the **same appointment** (same `id`): `status: "in_progress"` · `queue_number: null` · `expected_time: null` — and later `completed`, with both still `null` | "You are now with the doctor" — no number, and not the copy above; see "An appointment examined out of turn gives up its number" below |
+
+**Unnumbered staff insertion.** A patient inserted by staff *between* two appointments that already hold numbers has no number of its own to take — assigning one would either misrepresent their position or renumber their neighbours, both forbidden. Such a patient receives their number **when they are called**. While `null`, show the approved copy: **"Queue number will be assigned when you are called."** *(The wording changed in v5; the former copy referenced the queue run.)* Never substitute a placeholder, a provisional number, a computed guess, or the array index. Once a number appears it is permanent: MedLink will never show a patient one number and later replace it. *(Amended 2026-10-05, Spec v11: read "replace" as "replace with a different number". A number can be **withdrawn** in the vacated and out-of-turn cases of the table above, but it is never swapped for another. The "assigned when you are called" copy applies **only** while the appointment is still waiting — `booked` or `late` — and must never be shown for `in_progress`, `completed`, `cancelled` or `no_show`.)*
+
+**A cancelled appointment has no number.** *(Spec v8.)* Wherever a cancelled, no-show or postponed-away appointment appears in a response, its `queue_number` is `null` — the number was given back to the place for its next occupant. This is not the "assigned when you are called" case: do not show that copy, and never render a number for it. Active appointments never lose or change their number — **with one exception**, below. *(Amended 2026-10-05, Spec v11: this sentence used to have no exception.)*
+
+**An appointment examined out of turn gives up its number.** *(New in Spec v11, 2026-10-05.)* When clinic staff take a waiting appointment into the room while at least one other appointment that is still waiting sits ahead of it in the queue's internal order, that patient goes in ahead of them and **releases their place**. It is the **same appointment** — same `id`, same history, same SSE stream, with **no replacement appointment** (unlike a postponement, which ends one appointment and creates another: `PATIENT_SSE_DOCS.md` §7.1) — and it reads:
+
+- `status: "in_progress"`, and later `completed`;
+- `queue_number: null`, for the rest of the appointment's life — also once it is `completed`;
+- `expected_time: null` — nothing further is expected of a patient who is already in the room.
+
+```json
+{
+  "id": 9005,
+  "status": "in_progress",
+  "queue_number": null,
+  "expected_time": null,
+  "session_state": { "doctor_started": true, "delay_minutes": 0, "message": "بدأ الطبيب باستقبال المرضى." }
+}
+```
+
+*(Only the fields that differ from the example above are shown; as always, no key is ever omitted.)*
+
+Rules for the client — web and mobile behave identically, and every one of them is decided by the server:
+
+- **Decide from `status`, never from the `null` alone.** `queue_number: null` on a waiting appointment (`booked`, `late`) means "assigned when you are called"; on `in_progress` it means the patient is in the room; on `completed`, `cancelled` and `no_show` there is no waiting copy at all.
+- For `in_progress`, show the existing copy — *"you are now with the doctor"* (`أنت الآن مع الطبيب`) — with **no number** and "—" for the time when they are `null`. **Never** show *"Queue number will be assigned when you are called."* for it: no number is coming, and the patient is already with the doctor. Once a response or an event reports `null`, stop showing a number you displayed earlier.
+- Keep tracking the **same `id`**. The place the patient left is a vacated place (Spec §8.3.2): the clinic's next booking may take it, and **its number goes to that new appointment** — so a number you once showed may later appear on a different `id`. Track an appointment by `id`, never by its number.
+- A patient who is simply next — nobody waiting sits ahead of them — keeps their number and place exactly as before and shows them as usual. An unnumbered staff insertion that reaches the room in its turn is also `in_progress` with `queue_number: null`; render it the same way.
+- Releasing the place does **not** free a seat: the appointment still counts in `booked_count` and in capacity (§7.4).
 
 **`expected_time` only ever moves later.** It is an approximate, server-derived estimate (Scheduling Spec §12) and may be revised as the session runs — but **never to an earlier time.** Build the UI on that guarantee: a patient told 11:20 will never be told 11:05.
+
+**An examination out of turn can push your time later — and only later.** *(Added 2026-10-05, Spec v11.)* A patient taken into the room ahead of others occupies the doctor but no place in the queue, so every appointment whose slot overlaps that consultation is moved after it. The push chains through consecutive appointments and stops at the first unclaimed position, so appointments behind an empty position keep their time; in a packed queue with no empty position it also runs through the place the patient left (which keeps reserving one consultation until someone takes it) and so reaches everyone behind — the deliberate price of never moving a time earlier. Example — 15-minute consultations, clock 09:20, the patient booked at 10:00 is taken in ahead of the patients booked at 09:30 and 09:45: those two are now shown 09:35 and 09:50, while an appointment at 10:30 behind an empty position stays at 10:30. A connected client receives the new time as the patient's own entry in `session.queue_recalculated` (`PATIENT_SSE_DOCS.md` §7.2); any other client sees it on its next fetch. **No separate push notification is sent for it.**
+
+`expected_time` is `null` — not an error — when nothing is expected of the appointment: it is finished (`completed`, `cancelled`, `no_show`), or it is the appointment that was examined out of turn.
 
 **No two appointments ever share the same `expected_time`.** Values are always sequential in queue order and separated by at least the clinic's consultation duration (Scheduling Spec §12.7). Do not treat two visible appointments with the same time as a valid state to render — it cannot occur.
 
@@ -741,9 +783,9 @@ Never compute either value locally, and never sort by `expected_time` — order 
 3. Prefer `message` over composing your own copy, so wording stays consistent across the Flutter app and the web client.
 4. Bookings are still accepted while a session is unstarted. A late doctor blocks nothing.
 
-**Worked example.** Planned start `09:00`. At `09:00`–`09:04` the patient sees *not started, delay 0*; at `09:05` *not started, delay 5*; if staff press Start at `09:07`, the patient sees *started*, and `5` minutes of delay is carried into every subsequent Expected Time — not 7. The residual is absorbed naturally by the first consultation.
+**Worked example.** Planned start `09:00`. At `09:00`–`09:04` the patient sees *not started, delay 0*; at `09:05` *not started, delay 5*; if staff press Start at `09:07`, the patient sees *started*, and `5` minutes — not 7 — is frozen as the session's **start floor** (Spec v9, §12.3a): the first appointment cannot begin before `09:05`, and the cascade carries lateness only to the appointments it overlaps (it is no longer added to every subsequent Expected Time). The residual is absorbed naturally by the first consultation.
 
-**Amendment (2026-09-21, Scheduling Spec §12.2b Decision A):** before this date, an appointment's own `expected_time` stayed pinned at its nominal time throughout the pre-start wait, so the client had to combine it with `delay_minutes` above to know the true picture. That is no longer true — while unstarted, `expected_time` already reflects this same live, floored pre-start delay directly, exactly as it does once the session is started. `delay_minutes`/`doctor_started`/`message` remain the correct source for the *session's* own state and copy; only the appointment's own `expected_time` no longer needs manual combining with it.
+**Amendment (2026-09-21, Scheduling Spec §12.2b Decision A):** before this date, an appointment's own `expected_time` stayed pinned at its nominal time throughout the pre-start wait, so the client had to combine it with `delay_minutes` above to know the true picture. That is no longer true — while unstarted, `expected_time` already reflects this same live, floored pre-start delay directly, exactly as it does once the session is started. `delay_minutes`/`doctor_started`/`message` remain the correct source for the *session's* own state and copy; only the appointment's own `expected_time` no longer needs manual combining with it. **(Superseded by Spec v9 (2026-10-05, `SCHEDULING_ALGORITHM_SPECIFICATION.md` §12.3a).)** While unstarted, `expected_time` no longer slides with the live pre-start delay for every appointment: the delay is a floor that moves only the appointments it overlaps, so an appointment whose time has not yet come keeps it. A booking made while the session is already late is shown `slot nominal + delay` at booking and keeps that time. `delay_minutes`/`doctor_started`/`message` are unchanged.
 
 ### 7.6 Get one appointment
 
@@ -751,7 +793,7 @@ Never compute either value locally, and never sort by `expected_time` — order 
 GET /api/v1/patient/visits/{visit}
 ```
 
-Same object shape as one `items[]` entry in §7.5.
+Same object shape as one `items[]` entry in §7.5. That includes the v11 case: an appointment examined out of turn is returned with `status` `in_progress` (or `completed`, which only this endpoint can return), `queue_number: null` and `expected_time: null`.
 
 | Status | `errors.code` | Condition |
 |---|---|---|
@@ -773,7 +815,7 @@ POST /api/v1/patient/visits/{visit}/cancel
 
 - **Cancelling before the appointment day (§13)** frees the capacity; it becomes available again for advance booking.
 - **Cancelling on the appointment day (§14)** does **not** reopen advance capacity. It creates an operational gap that clinic staff may use for a patient physically present at the clinic.
-- Cancellation **never renumbers anyone.** Other patients' positions are unaffected, and the cancelled appointment retains its own number. This is a status change, not a deletion.
+- Cancellation **never renumbers anyone else.** Other patients' positions and numbers are unaffected. *(Amended 2026-10-05, Spec v8: the cancelled appointment itself no longer retains its number — it becomes a record with `queue_number: null`, and the number returns to the place for its next occupant.)* This is a status change, not a deletion.
 - **Cancellation advances nobody.** No other patient's `expected_time` is moved earlier as a result, whether or not the gap is filled. The same applies to a no-show (Scheduling Spec §11).
 - Only an appointment in `booked` status can be cancelled by the patient. Once called, in progress, completed, or already cancelled, it returns `409`.
 
@@ -856,7 +898,7 @@ Determined by the session selected and the moment of the request — **never** b
 }
 ```
 
-`queue_number` and `expected_time` are **real values in this response** — there is no waiting period. See §7.5 for the one case where `queue_number` is `null` (a staff insertion between two numbered appointments), which cannot arise from this endpoint.
+`queue_number` and `expected_time` are **real values in this response** — there is no waiting period. See §7.5 for the situations in which `queue_number` is `null` — none of them can arise in this response, because a patient booking always takes a numbered place. *(Amended 2026-10-05, Spec v11: this sentence used to name "the one case"; §7.5 now lists three.)*
 
 #### Errors
 
@@ -922,9 +964,9 @@ So `remaining_capacity: 0` has two possible causes, and the UI should read them 
 
 | Enum | Values |
 |---|---|
-| Appointment status | `booked`, `called`, `in_progress`, `late`, `completed`, `no_show`, `cancelled`. Only the first four are returned by §7.5; the rest can appear on a single appointment read by id (§7.6) |
+| Appointment status | `booked`, `called`, `in_progress`, `late`, `completed`, `no_show`, `cancelled`. Only the first four are returned by §7.5; the rest can appear on a single appointment read by id (§7.6). *(Spec v11, 2026-10-05:)* an `in_progress` appointment may carry `queue_number: null` and `expected_time: null` (§7.5) |
 
-> **Late-patient visibility — do not expose the internal term.** Internally, a late appointment (turn passed, patient present and waiting) is tracked as `deferred` — but that is a **staff-facing term** (see `STAFF_API_DOCS.md` §8.1). The Patient API represents the same state with a safe, understandable value instead, distinct from the raw internal enum: **`status: "late"`**, returned wherever a patient reads their own appointment (§7.5, §7.6). `deferred` is never sent to a patient and is rejected as a filter value with `422`. A late patient keeps their existing `queue_number` and is never automatically moved to the end of the queue, renumbered, or converted to `no_show`. The system does not automatically change their position or automatically insert them into consultation — only an explicit staff action does either (Scheduling Spec §10).
+> **Late-patient visibility — do not expose the internal term.** Internally, a late appointment (turn passed, patient present and waiting) is tracked as `deferred` — but that is a **staff-facing term** (see `STAFF_API_DOCS.md` §8.1). The Patient API represents the same state with a safe, understandable value instead, distinct from the raw internal enum: **`status: "late"`**, returned wherever a patient reads their own appointment (§7.5, §7.6). `deferred` is never sent to a patient and is rejected as a filter value with `422`. A late patient keeps their existing `queue_number` and is never automatically moved to the end of the queue, renumbered, or converted to `no_show`. The system does not automatically change their position or automatically insert them into consultation — only an explicit staff action does either (Scheduling Spec §10). *(Added 2026-10-05, Spec v11: nothing about the status set or the `deferred` → `late` remap changed. What v11 adds is that an `in_progress` appointment — one the clinic examined out of turn — may have `queue_number: null` and `expected_time: null` (§7.5); that is neither the "late" case nor "not yet assigned".)*
 | Booking channel | `advance`, `daily` — classification and reporting only; it does **not** create separate queues or affect ordering (Policy §3) |
 | Session status | `open`, `paused`, `completed`, `cancelled` |
 | Day of week | `sunday`, `monday`, `tuesday`, `wednesday`, `thursday`, `friday`, `saturday` |
@@ -972,7 +1014,7 @@ The scheduling rules are now approved in [`SCHEDULING_ALGORITHM_SPECIFICATION.md
 
 | Capability | Governing rule |
 |---|---|
-| **`queue_number` assigned at booking creation**, its one remaining `null` case, and the exact copy shown while unassigned | Spec §5 |
+| **`queue_number` assigned at booking creation**, its `null` cases (an unnumbered staff insertion that is still waiting; a vacated appointment, v8; an appointment examined out of turn, v11) *(amended 2026-10-05: used to read "its one remaining `null` case")*, and the exact copy shown while unassigned | Spec §5, §8.3.2, §10 |
 | `expected_time`, the guarantee that it never moves earlier, and that no two appointments ever share one | Spec §12, §12.7, §13 |
 | Advance distribution across the session, the fixed advance:daily ratio, and the general-case accumulator | Spec §6, §6.3.1 |
 | The placement map and its stability across arrivals | Spec §6.3.2 |
@@ -983,6 +1025,7 @@ The scheduling rules are now approved in [`SCHEDULING_ALGORITHM_SPECIFICATION.md
 | Live queue position, including Daily slot claims (uncapped) and staff-directed insertions (capped at 3 per gap) | Spec §8.4, §8.5 |
 | Internal-key gap width, fixed at 1000 | Spec §8.2 |
 | Cancellation and no-show behavior | Spec §11 |
+| **Examining a patient out of turn — new in v11 (2026-10-05):** the examined appointment gives up its place and number (`in_progress` with `queue_number: null` and `expected_time: null`, same `id`); appointments whose slot overlaps the consultation are pushed later, never earlier; capacity is unchanged | Spec v11 §10, §12.2a |
 | Late-patient handling — a safe patient-facing representation, distinct from the internal `deferred` term | Spec §10 |
 | Session continuation past the planned end | Spec §15 |
 | Capacity, over-capacity, and the patient refusal rule | Spec §18 |
@@ -1003,7 +1046,7 @@ The scheduling rules are now approved in [`SCHEDULING_ALGORITHM_SPECIFICATION.md
 
 *(The over-capacity warning-history item listed here at v5 is resolved: Spec §18.5 approves that no warning history is stored. It never affected any patient-facing contract. **No scheduling rule remains UNRESOLVED** as of Spec v6 §20.4.)*
 
-**Postponement is now specified** (Spec §11a). It is a **staff-only** operation — there is no patient-facing postpone action, and none is planned. A patient's own action remains cancellation (§7.7). A patient whose appointment is postponed by the clinic will see their `expected_time` move **later**, never earlier; their `queue_number` is **unchanged** for a same-day postponement, and is reassigned by the new session's rules if they are moved to a different day.
+**Postponement is now specified** (Spec §11a). It is a **staff-only** operation — there is no patient-facing postpone action, and none is planned. A patient's own action remains cancellation (§7.7). A patient whose appointment is postponed by the clinic will see their `expected_time` move **later**, never earlier; a postponed patient **always receives a new `queue_number`**, a same-day postponement and a move to a different day alike. *(Corrected 2026-10-05: this sentence used to say the number is unchanged for a same-day postponement. That contradicted Scheduling Spec v6.2/v8 and the implementation: the original appointment is cancelled in place and gives up its number, a new appointment takes the new position and is numbered by the normal rules for it, and no other patient is ever renumbered. `PATIENT_SSE_DOCS.md` §7.1 states the same.)*
 
 *(The two items listed here in v2–v4 — the general-case distribution accumulator and the internal-key gap width — were approved in Spec §6.3.1 and §8.2 respectively and have been removed from this list. They were stale.)*
 
@@ -1011,7 +1054,7 @@ The scheduling rules are now approved in [`SCHEDULING_ALGORITHM_SPECIFICATION.md
 
 **Booking creation is documented and unblocked** (§7.8). **Rescheduling is not a patient capability at all** — postponement is staff-only and fully contracted on the staff side (`STAFF_API_DOCS.md` §7.7); a patient's own action remains cancellation. The persistence supporting the nullable `queue_number` state, the internal ordering key, and idempotency-key storage is specified in Spec §20 and is no longer deferred.
 
-**For client developers:** the rules above are stable and safe to design against — in particular, build on the guarantee that `expected_time` never moves earlier, that an assigned `queue_number` never changes, and that `doctor_started` — never the clock — is the only signal that examinations have begun.
+**For client developers:** the rules above are stable and safe to design against — in particular, build on the guarantee that `expected_time` never moves earlier, that an assigned `queue_number` is never replaced by a different one (it is withdrawn only for a vacated appointment, Spec v8, or an appointment examined out of turn, Spec v11 — §7.5), and that `doctor_started` — never the clock — is the only signal that examinations have begun.
 
 ---
 
@@ -1029,6 +1072,9 @@ stream is a notification channel only.
 
 | Version | Date | Change |
 |---|---|---|
+| **v11** | **2026-10-05** | **An appointment examined out of turn gives up its number (Scheduling Spec v11, §10, §12.2a).** When clinic staff take a waiting appointment into the room ahead of others who are still waiting, that appointment — the **same** `id`, no replacement — becomes `in_progress` with **`queue_number: null`** and **`expected_time: null`**, and stays number-less for life (also once `completed`). This is an explicit exception to "active appointments never lose or change their number"; §7.5's "`null` in one case" is rewritten as three situations (unnumbered staff insertion — waiting only; vacated; examined out of turn), told apart by `status`. Patients whose slot overlaps the consultation have their `expected_time` pushed **later, never earlier**, delivered as their own entry in `session.queue_recalculated`; no separate push notification. **No endpoint, field, status value or error code was added or changed** — on the wire this is non-breaking, but a client that treats every `null` `queue_number` as "assigned when you are called", or assumes an active appointment always has a number, will mis-render it (§7.5 states the status-based rule). **Documentation corrections in the same pass:** §11 no longer says a same-day postponement leaves `queue_number` unchanged (a postponed patient always receives a new number, Spec v6.2/v8), and §7.8, §9 and §11 were reworded to match. Backend deploy: run migration `2026_10_05_000002_add_place_released_at_to_visits_table`; nothing to change in clients' requests. |
+| **v9** | **2026-10-05** | **Promised times and the start floor (Scheduling Spec v9, §12.3a).** An appointment's `expected_time` no longer slides with the session's pre-start delay before its time has come; a booking made while the doctor is late keeps the time it was shown (`slot nominal + delay`). **No endpoint, field or error code changed**; `session_state.delay_minutes` is unchanged. No data migration: appointments already stored are shown from their slot time under the new rules (some may read earlier than before at deployment, accepted). |
+| **v8** | **2026-10-05** | **Vacated places (Scheduling Spec v8).** A cancelled, no-show or postponed-away appointment no longer retains its `queue_number`: it is `null` in every response, and the number goes to the place's next occupant (§7.5, §7.6 cancellation). Active appointments are unaffected — a patient is still never shown a number that is later replaced. Additive: clients already tolerate `null`. |
 | v1 draft | 2026-08-21 | Initial contract. Discovery consolidated into `GET /api/v1/doctors/{doctor}`; standard envelope introduced for all `/api/v1` endpoints; booking creation deferred under Policy §20 |
 | v2 draft | 2026-08-22 | Aligned to the approved Scheduling Algorithm specification. `daily_booking_opening_time` documented as clinic-configured and possibly one day before the session; `accepting_bookings` now reflects the daily-window close (midpoint / staff stop / Daily Capacity). Availability capacity restated against Daily Capacity (`max_patients − advance booked at window-open`). `queue_number` (nullable until assigned) and `expected_time` (never moves earlier) both documented. Cancellation and no-show clarified to advance nobody. `deferred` defined as *late*. `Idempotency-Key` added; booking cutoff explicitly dropped. §11 rewritten from a governance block to an approved-rules summary. **No schema changes specified.** |
 | v3 draft | 2026-08-22 | **The internal `deferred` term is no longer exposed to patients** — the status enum now documents a distinct, safe patient-facing representation instead (superseding v2's direct exposure). **Queue run corrected to session start**, independent of the Daily window's state. `queue_number`-unassigned copy set to the exact approved text. `expected_time` documented as never shared between two appointments. Idempotency-Key contract fully specified (24-hour retention, same/different-payload behavior). §11's UNRESOLVED list narrowed accordingly. |

@@ -34,6 +34,8 @@ class StoreVisitRequest extends FormRequest
             // would invite a client to try.
             'confirm_over_capacity' => ['prohibited'],
             'requested_time' => ['prohibited'],
+            // Nor can a patient name a place from the staff list (Spec v12).
+            'slot_key' => ['prohibited'],
             'queue_number' => ['prohibited'],
             'booking_channel' => ['prohibited'],
         ];

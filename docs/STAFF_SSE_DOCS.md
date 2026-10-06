@@ -204,8 +204,8 @@ different staff member than the one connected).
 |---|---|
 | `change_type` | `booked`, `status_changed`, `cancelled`, or `postponed` |
 | `status` | Uses the **raw internal status set**, matching `StaffVisitResource` (`STAFF_API_DOCS.md`) — includes `deferred` as-is; unlike the patient stream, this is never remapped |
-| `queue_number` | May be absent/`null` if not yet assigned — same unassigned case as the REST contract |
-| `expected_time` | Same derivation as the REST contract; only ever moves later, never earlier |
+| `queue_number` | May be absent/`null` if not yet assigned — same unassigned case as the REST contract — and is `null` for a `cancelled` or postponed-away appointment, because a vacated appointment gives its number back to the place (Spec v8). *(Amended 2026-10-05, Spec v11:)* also `null` for a patient **examined out of turn**, who released their own number — for the `in_progress` event and every later event of that visit, including `completed`. A `null` on an `in_progress` or `completed` visit is **not** "not assigned yet" |
+| `expected_time` | Same derivation as the REST contract; only ever moves later, never earlier. `null` wherever the REST contract's is — a `completed`, `cancelled` or `no_show` appointment, and *(Spec v11)* a patient examined out of turn, whose place was released |
 | `actor` | Who made the change — `patient` or `staff` (with the acting staff member's id) |
 
 **`postponed`** is emitted once per affected appointment when staff postpone (`STAFF_API_DOCS.md` §7.7),
@@ -220,6 +220,38 @@ the target session's. Do not expect one appointment to change its position or it
 
 `actor` is present on this event as it is on every other. That is transport metadata for the client and
 does not contradict Spec §19: **nothing about who postponed is persisted.**
+
+**Examine now** *(Amended 2026-10-05, Spec v11; `STAFF_API_DOCS.md` §8.1a)* emits ordinary
+`status_changed` events — there is no new `change_type`:
+
+- For the **examined** visit: `status: "in_progress"`. When the patient was examined **out of
+  turn** — they went in ahead of someone still waiting, so they released their place and number —
+  `queue_number` is `null` and `expected_time` is `null`. When they were examined in turn, both
+  keep their values.
+- When the request **ends a current patient** (`confirm_end_current`), a **second**
+  `status_changed` follows for that patient — `status: "completed"`. One commit therefore yields a
+  **pair** of events with two different `visit_id`s; apply both. The ended patient's `queue_number`
+  is unchanged, and their `expected_time` is `null` as for any completed appointment.
+- Both events carry the same `actor`: the staff member who pressed the button.
+
+```json
+{
+  "event": "visit.changed",
+  "change_type": "status_changed",
+  "visit_id": 9005,
+  "clinic_id": 12,
+  "patient_id": 734,
+  "session_id": 355,
+  "status": "in_progress",
+  "queue_number": null,
+  "expected_time": null,
+  "actor": { "type": "staff", "id": 7 },
+  "occurred_at": "2026-08-26T09:20:14+03:00"
+}
+```
+
+A client that applies event fields optimistically must accept the `null`s: they describe a patient
+who is in the room without a place in the queue, not a field that has yet to be filled in.
 
 ### 7.2 `session.lifecycle_changed`
 
@@ -244,6 +276,32 @@ A `cancelled` transition means every non-terminal appointment in the session was
 side effect — refetch the session's visit list (`STAFF_API_DOCS.md` §7.3) rather than expecting
 a `visit.changed` event per affected appointment.
 
+**`started` and `resumed` can now also arrive from `examine-now`** *(New — Spec v11;
+`STAFF_API_DOCS.md` §8.1a)*, not only from the Start and Resume endpoints. The difference matters:
+Start and Resume auto-admit the first waiting patient, whereas "Examine now" with
+`confirm_session_activation` activates the session and admits **nobody** — it then examines the
+patient the employee chose. Never infer who is in the room from a lifecycle event; read the
+`visit.changed` events that accompany it. The payloads are unchanged — `started` carries
+`actual_started_at`, `resumed` only the common fields:
+
+```json
+{
+  "event": "session.lifecycle_changed",
+  "transition": "resumed",
+  "session_id": 355,
+  "clinic_id": 12,
+  "occurred_at": "2026-08-26T09:20:14+03:00"
+}
+```
+
+**Typical order.** One `examine-now` that activates a session, ends a current patient and moves
+times publishes, from the same commit: (1) `session.lifecycle_changed` (`started` or `resumed`),
+only if the session was activated; (2) `visit.changed` `status_changed` for the examined visit
+(§7.1); (3) `visit.changed` `status_changed` for the ended patient, only if one was in the room;
+(4) `session.queue_recalculated` (§7.3), only if some appointment's Expected Time moved. This is
+typical, not guaranteed — there is no delivery guarantee (§13) — and every event is a hint to
+refresh (§8), so the result must not depend on the order. A refused request publishes nothing.
+
 ### 7.3 `session.queue_recalculated`
 
 Fired when a mutation (a booking, a status change, or a session lifecycle action) causes one or
@@ -264,6 +322,17 @@ actually changed are included — not every appointment in the session.
 
 On the staff channel, `changes` may contain multiple entries — every appointment in the session
 whose Expected Time shifted as a result of the triggering mutation.
+
+**A consultation outside the queue pushes the waiting appointments.** *(New — Spec v11.)* A
+patient examined out of turn (`STAFF_API_DOCS.md` §8.1a) occupies the room but no place, so every
+waiting appointment whose slot overlaps the consultation — and the ones the push chains through —
+moves later at once. A single `examine-now` can therefore produce a `changes` list with **many
+visits**. The **examined visit is excluded**: its own `visit.changed` (§7.1) already reports
+`expected_time: null`. Starting or resuming the session in the same request can also move times
+(the pre-start delay frozen at Start, the interruption added at Resume), and those arrive in the
+same `changes`. Times only ever move **later**. Once the consultation has run past one
+consultation duration, the waiting appointments keep moving with the clock, which the live-delay
+tick below reports with this same event.
 
 **Also fired by the periodic live-delay tick.** *(Added 2026-09-20.)* When a currently
 in-progress consultation keeps running past its assumed end, every later appointment's
@@ -306,6 +375,8 @@ pushed live via `session.queue_recalculated` — a client only sees the correcte
 fetch. Closing this gap (teaching `tickPreStartDelays()` to broadcast both events, mirroring
 `tickInProgressOverruns()`) is tracked as a follow-up, out of scope for the backend-derivation
 change that introduced it. See `docs/LIVE_DELAY_SSE_BROADCASTING.md`'s own 2026-09-21 amendment.
+
+**Superseded in part by Spec v9 (2026-10-05, §12.3a).** The pre-start delay is no longer a flat input to *every* appointment's `expected_time`: it is a start floor that moves only the appointments it overlaps (and a booking made while the session is late keeps its promised time). The "known gap" above therefore concerns only those few appointments. The `session.delay_ticked` event and its `delay_minutes` payload are unchanged.
 
 Fired only when `delay_minutes` has genuinely stepped to a new five-minute multiple since the
 last tick — never a repeat of an unchanged value, and never before the first full step (a
@@ -356,6 +427,10 @@ there is no alternate, header-based auth path for this endpoint.
 On stream close, re-mint a ticket and reconnect (§9) — Dart's HTTP clients do not auto-reconnect
 the way browser `EventSource` does, so this must be handled explicitly in application code.
 
+### Refreshing the available-slots list (Scheduling Spec v12)
+
+An add-an-appointment screen that already holds this stream may re-read `GET /api/v1/staff/sessions/{id}/available-slots` (`STAFF_API_DOCS.md` §7.9a) on `visit.changed`, `session.queue_recalculated` and `session.lifecycle_changed` for that session. No event was added for it: the list is a derived snapshot, and the booking rechecks the chosen place under a lock (`409 SLOT_NO_LONGER_AVAILABLE`), so the stream only makes a stale list rarer — it is never a guarantee.
+
 ## 11. Client Notes — Blade / plain JS
 
 Native `EventSource` works directly:
@@ -403,6 +478,9 @@ the browser's built-in retry.
 
 | Version | Date | Change |
 |---|---|---|
+| **v3.3** | **2026-10-06** | **Documentation note only (Scheduling Spec v12).** No new event, field or channel. §10 notes that an add-an-appointment screen may refresh the available-slots list on the existing events. |
+| **v3.2** | **2026-10-05** | **"Examine now" out of turn and session activation (Scheduling Spec v11).** No new event, field or channel. `visit.changed` (§7.1): `queue_number` and `expected_time` are `null` for a patient examined out of turn, in the room and after completion; an `examine-now` that ends a current patient emits a pair of `status_changed` events (`in_progress` for the examined visit, `completed` for the ended one). `session.lifecycle_changed` (§7.2): `started` and `resumed` can now also come from `examine-now`, without any patient being auto-admitted; typical order of the events of one request is described there. `session.queue_recalculated` (§7.3): a consultation outside the queue pushes the waiting appointments, so `changes` may list many visits, with the examined visit excluded. |
+| **v3.1** | **2026-10-05** | **Documentation note only (Scheduling Spec v9).** The pre-start delay is a start floor, not a flat input to every appointment's `expected_time` (§7.4 amendment). No event, payload or channel changed. |
 | **v3** | **2026-09-20** | **New periodic trigger source, and a new event.** §2 now documents that a database commit is not the only thing that can fire an event: a per-minute scheduled sweep (`sessions:broadcast-live-delay-ticks`) recomputes two values that are derived on read and never written while they accrue — the pre-start delay (§12.3a) and the cascading model's live in-progress-overrun term — and dispatches an event whenever one has changed since the last sweep. The in-progress-overrun case reuses the existing `session.queue_recalculated` (§7.3) verbatim — same derivation, same payload shape, indistinguishable from a mutation-triggered occurrence. The pre-start case gets a **new event, `session.delay_ticked`** (§7.4), staff-only like `session.lifecycle_changed`, because no existing event's payload shape fits a session-level minutes figure with no per-visit change to report. Fired only on an actual five-minute step change, and stops once the session starts. No existing endpoint, field, or connection behaviour changed. |
 | v2 draft | 2026-09-09 | **`postponed` added to `visit.changed`.** Postponement is now contracted in `STAFF_API_DOCS.md` §7.7, so the "No postponement events yet" non-goal is removed. A postponement emits one `postponed` event per affected appointment plus a single `session.queue_recalculated` for the patients who were not postponed but whose `expected_time` shifted behind them. A different-day postponement cancels the source and creates a new appointment, so it surfaces as `postponed` on the source and `booked` in the target session's stream rather than as one appointment changing session. No other event, field, or connection behaviour changed. |
 | v1 draft | 2026-08-26 | Initial contract: ticket-based authentication, `visit.changed`, `session.lifecycle_changed`, and `session.queue_recalculated` events, clinic-scoped channel, connection lifecycle, and client notes for Flutter and Blade/JS. |

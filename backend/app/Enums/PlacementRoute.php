@@ -19,4 +19,11 @@ enum PlacementRoute: string
 
     /** Route (c). No time given, or an elapsed one: first free position from now. */
     case ForwardSlotClaim = 'forward_slot_claim';
+
+    /**
+     * Route (c), staff only (Spec §8.3.2, v8): the place a cancelled insertion
+     * left behind. It takes that place's key and, like every insertion, no
+     * number; it creates no new key, so it does not use the 3-per-gap cap.
+     */
+    case VacatedInsertionReuse = 'vacated_insertion_reuse';
 }

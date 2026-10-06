@@ -32,4 +32,19 @@ enum PlacementRefusal: string
      * forward search already skips elapsed positions on its own.
      */
     case RequestedTimeInPast = 'requested_time_in_past';
+
+    /**
+     * Spec §8.4, §8.5: an explicit requested time before the duty effectively
+     * starts — the planned start while it has not started, `actual_started_at`
+     * once it has (strictly after). Refused outright, like a time already past.
+     */
+    case RequestedTimeBeforeSessionStart = 'requested_time_before_session_start';
+
+    /**
+     * Spec v12 §8.4 (route (c′)): the place the employee chose from the offered
+     * list is no longer one a booking may take — someone else took it, its time
+     * has passed, or it was never offered for this session. Nothing is created;
+     * the employee picks again from a fresh list.
+     */
+    case ChosenPlaceUnavailable = 'chosen_place_unavailable';
 }

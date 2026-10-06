@@ -10,6 +10,7 @@ use App\Http\Requests\Api\V1\Staff\UpdateVisitStatusRequest;
 use App\Http\Resources\Api\V1\StaffVisitResource;
 use App\Http\Responses\ApiResponse;
 use App\Models\Visit;
+use App\Services\Visits\ExamineNowService;
 use App\Services\Visits\VisitIdentityCorrectionService;
 use App\Services\Visits\VisitStatusService;
 use Illuminate\Http\JsonResponse;
@@ -19,6 +20,7 @@ class VisitController extends Controller
 {
     public function __construct(
         private readonly VisitStatusService $visits,
+        private readonly ExamineNowService $examination,
         private readonly VisitIdentityCorrectionService $identity,
     ) {}
 
@@ -43,16 +45,20 @@ class VisitController extends Controller
     /**
      * Make this visit the session's current patient.
      *
-     * Replaces the old "call" step: there is no intermediate status here, and
-     * nothing advances automatically once this patient's consultation ends —
-     * see VisitStatusService::examineNow().
+     * Replaces the old "call" step: there is no intermediate status here.
+     * Starting or resuming the session, ending the current patient and
+     * releasing the place of a patient who goes ahead of others are all
+     * decided, under one lock, by ExamineNowService.
      */
     public function examineNow(ExamineNowRequest $request, Visit $visit): JsonResponse
     {
-        $updated = $this->visits->examineNow(
+        $validated = $request->validated();
+
+        $updated = $this->examination->examine(
             $visit,
             $request->user(),
-            (bool) ($request->validated()['confirm_end_current'] ?? false),
+            confirmEndCurrent: (bool) ($validated['confirm_end_current'] ?? false),
+            confirmSessionActivation: (bool) ($validated['confirm_session_activation'] ?? false),
         );
 
         return ApiResponse::success([
@@ -62,7 +68,7 @@ class VisitController extends Controller
     }
 
     /**
-     * Staff cancellation. A reason is required so the action is attributable.
+     * Staff cancellation. The reason is optional.
      */
     public function cancel(CancelVisitRequest $request, Visit $visit): JsonResponse
     {
@@ -72,13 +78,16 @@ class VisitController extends Controller
         $cancelled = $this->visits->cancelByStaff(
             $visit,
             $request->user(),
-            $request->validated()['cancellation_reason'],
+            $request->validated()['cancellation_reason'] ?? null,
             $now,
         );
 
         return ApiResponse::success([
             'id' => $cancelled->id,
-            'internal_queue_number' => $cancelled->queue_number,
+            // The internal ordering key, as everywhere else in the staff API.
+            // The number itself is released on cancellation (Spec §8.3.2).
+            'internal_queue_number' => $cancelled->sort_key === null ? null : (int) $cancelled->sort_key,
+            'queue_number' => $cancelled->queue_number,
             'status' => $cancelled->status,
             'cancellation_reason' => $cancelled->cancellation_reason,
             'cancelled_on_appointment_day' => $onAppointmentDay,

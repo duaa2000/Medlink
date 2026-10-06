@@ -104,17 +104,12 @@
   function actionsFor(visit) {
     if (Ui.isTerminal(visit.status)) return [];
 
+    // No "examine now" here: starting an examination is a queue operation with
+    // session-wide consequences (who is current, whose place is released, who
+    // is pushed later), so it lives on the home page next to the current
+    // patient and the session controls. This table is for correcting,
+    // postponing and cancelling appointments.
     const actions = [];
-    const started = Boolean(session && session.is_started);
-
-    actions.push({
-      label: 'معاينة الآن',
-      icon: 'login',
-      variant: '',
-      disabled: !started || busy,
-      title: started ? 'معاينة هذا المريض الآن' : 'ابدأ استقبال المواعيد أولاً',
-      onClick: (target) => setStatus(target, 'in_progress'),
-    });
 
     actions.push({
       label: 'تأجيل',
@@ -272,17 +267,11 @@
       });
   }
 
-  function setStatus(visit, status) {
-    return withBusy(
-      Api.updateVisitStatus(visit.id, status).then((res) => {
-        Ui.toast(res.message || 'تم تحديث حالة الموعد.');
-      })
-    );
-  }
-
   function cancel(visit) {
     return Ui.askCancellationReason(visit).then((reason) => {
-      if (!reason) return null;
+      // `null` is the employee backing out; an empty reason is a confirmed
+      // cancellation without one (STAFF_API_DOCS.md §8.2).
+      if (reason === null) return null;
       return withBusy(
         Api.cancelVisit(visit.id, reason).then((res) => {
           Ui.toast(res.message || 'تم إلغاء الموعد.');

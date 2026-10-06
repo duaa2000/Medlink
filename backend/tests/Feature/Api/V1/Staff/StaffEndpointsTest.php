@@ -42,6 +42,19 @@ class StaffEndpointsTest extends TestCase
         return $staff;
     }
 
+    /**
+     * A session whose doctor has been confirmed as present. "Examine now" is
+     * only accepted in a running session (or after a confirmation that starts
+     * it, which the dedicated activation tests cover), so every test about the
+     * examination itself starts from one.
+     */
+    private function startedSession(ClinicStaff $staff): SessionVisit
+    {
+        return SessionVisit::factory()
+            ->forClinic($staff->clinic)
+            ->create(['actual_started_at' => now()->subHour()]);
+    }
+
     // ---------------------------------------------------------------- profile
 
     public function test_staff_profile_returns_clinic_context_and_never_the_password(): void
@@ -446,7 +459,7 @@ class StaffEndpointsTest extends TestCase
         $this->assertCount(1, $sessionVisitLookups, 'expected exactly one `session_visits` lookup (route binding), got: '.implode(' | ', $sessionVisitLookups));
     }
 
-    public function test_cancelled_appointments_are_hidden_but_keep_their_number(): void
+    public function test_cancelled_appointments_are_hidden_and_release_their_number(): void
     {
         $staff = $this->actingAsStaff();
         $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
@@ -462,11 +475,16 @@ class StaffEndpointsTest extends TestCase
         // in the internal key and in the patient-facing number alike.
         $this->assertSame([1000, 3000], array_column($visible, 'internal_queue_number'));
         $this->assertSame([1, 3], array_column($visible, 'queue_number'));
-        $this->assertSame(2, $cancelled->fresh()->queue_number);
+
+        // The cancelled appointment is a record only (Spec §8.3.2): it keeps
+        // its key as the memory of the place and holds no number.
+        $this->assertNull($cancelled->fresh()->queue_number);
+        $this->assertSame(2000, $cancelled->fresh()->sort_key);
 
         $withCancelled = $this->getJson("/api/v1/staff/sessions/{$session->id}/visits?include_cancelled=1")
             ->json('data.items');
         $this->assertCount(3, $withCancelled);
+        $this->assertSame([1, null, 3], array_column($withCancelled, 'queue_number'));
     }
 
     public function test_booking_origin_is_independent_of_booking_channel(): void
@@ -783,7 +801,8 @@ class StaffEndpointsTest extends TestCase
         $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
 
         $visit = Visit::factory()->forSession($session)->create();
-        $number = $visit->queue_number;
+        $other = Visit::factory()->forSession($session)->completed()->create();
+        $otherNumber = $other->queue_number;
 
         $this->postJson("/api/v1/staff/sessions/{$session->id}/cancel-day", [
             'action' => 'cancel_day',
@@ -794,14 +813,20 @@ class StaffEndpointsTest extends TestCase
             ->assertJsonPath('data.adjustment.action', 'cancel_day')
             ->assertJsonPath('data.cancelled_visits_count', 1);
 
+        // (A completed appointment is not counted, nor touched.)
+
         $this->assertDatabaseHas('session_adjustments', [
             'session_visit_id' => $session->id,
             'action' => 'cancel_day',
         ]);
 
-        // Nobody is renumbered by a day cancellation.
+        // A cancelled appointment is a record: it keeps its key and holds no
+        // number (Spec §8.3.2) — also when a whole day is cancelled in one
+        // query — while a finished appointment keeps its number untouched.
         $this->assertSame('cancelled', $visit->fresh()->status);
-        $this->assertSame($number, $visit->fresh()->queue_number);
+        $this->assertNull($visit->fresh()->queue_number);
+        $this->assertSame(1000, $visit->fresh()->sort_key);
+        $this->assertSame($otherNumber, $other->fresh()->queue_number);
     }
 
     /**
@@ -827,7 +852,7 @@ class StaffEndpointsTest extends TestCase
     public function test_status_transitions_never_change_a_queue_number(): void
     {
         $staff = $this->actingAsStaff();
-        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $session = $this->startedSession($staff);
 
         $visit = Visit::factory()->forSession($session)->create();
         $neighbour = Visit::factory()->forSession($session)->create();
@@ -880,7 +905,7 @@ class StaffEndpointsTest extends TestCase
         // in that status (from before this operational-model change) still
         // works normally — nothing in the current flow ever produces it again.
         $staff = $this->actingAsStaff();
-        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $session = $this->startedSession($staff);
         $visit = Visit::factory()->forSession($session)->called()->create();
         $number = $visit->queue_number;
 
@@ -903,7 +928,7 @@ class StaffEndpointsTest extends TestCase
     public function test_examine_now_starts_an_eligible_visit_with_no_current_patient(): void
     {
         $staff = $this->actingAsStaff();
-        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $session = $this->startedSession($staff);
         $visit = Visit::factory()->forSession($session)->create();
 
         $response = $this->postJson("/api/v1/staff/visits/{$visit->id}/examine-now")
@@ -918,7 +943,7 @@ class StaffEndpointsTest extends TestCase
     public function test_examine_now_is_refused_when_another_visit_is_already_current(): void
     {
         $staff = $this->actingAsStaff();
-        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $session = $this->startedSession($staff);
         $current = Visit::factory()->forSession($session)->inProgress()->create(['attendee_name' => 'أحمد']);
         $target = Visit::factory()->forSession($session)->create(['attendee_name' => 'سامر']);
 
@@ -937,7 +962,7 @@ class StaffEndpointsTest extends TestCase
     public function test_examine_now_with_confirmation_ends_the_current_patient_and_starts_the_target(): void
     {
         $staff = $this->actingAsStaff();
-        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $session = $this->startedSession($staff);
         $current = Visit::factory()->forSession($session)->inProgress()->create();
         $target = Visit::factory()->forSession($session)->create();
         $currentNumber = $current->queue_number;
@@ -959,7 +984,7 @@ class StaffEndpointsTest extends TestCase
     public function test_at_most_one_visit_can_be_in_progress_at_once(): void
     {
         $staff = $this->actingAsStaff();
-        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $session = $this->startedSession($staff);
         $a = Visit::factory()->forSession($session)->create();
         $b = Visit::factory()->forSession($session)->create();
 
@@ -979,7 +1004,7 @@ class StaffEndpointsTest extends TestCase
     public function test_examine_now_is_rejected_for_a_finished_visit(): void
     {
         $staff = $this->actingAsStaff();
-        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $session = $this->startedSession($staff);
 
         foreach (['completed', 'cancelled', 'noShow'] as $state) {
             $visit = Visit::factory()->forSession($session)->{$state}()->create();
@@ -995,13 +1020,16 @@ class StaffEndpointsTest extends TestCase
         $staff = $this->actingAsStaff();
         $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
         $visit = Visit::factory()->forSession($session)->inProgress()->create();
-        $number = $visit->queue_number;
 
         $this->patchJson("/api/v1/staff/visits/{$visit->id}/status", ['status' => 'no_show'])
             ->assertOk()
-            ->assertJsonPath('data.visit.status', 'no_show');
+            ->assertJsonPath('data.visit.status', 'no_show')
+            ->assertJsonPath('data.visit.queue_number', null)
+            ->assertJsonPath('data.visit.internal_queue_number', 1000);
 
-        $this->assertSame($number, $visit->fresh()->queue_number);
+        // A no-show leaves its place: the record keeps the key, not the number.
+        $this->assertNull($visit->fresh()->queue_number);
+        $this->assertSame(1000, $visit->fresh()->sort_key);
     }
 
     public function test_examine_now_is_denied_to_another_clinic(): void
@@ -1073,7 +1101,7 @@ class StaffEndpointsTest extends TestCase
     public function test_did_not_attend_frees_the_room_without_auto_advancing(): void
     {
         $staff = $this->actingAsStaff();
-        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $session = $this->startedSession($staff);
         $current = Visit::factory()->forSession($session)->inProgress()->create();
         $waiting = Visit::factory()->forSession($session)->create();
 
@@ -1139,7 +1167,7 @@ class StaffEndpointsTest extends TestCase
         $this->assertSame('in_progress', $next->fresh()->status);
     }
 
-    public function test_staff_cancellation_requires_a_reason_and_renumbers_nobody(): void
+    public function test_staff_cancellation_keeps_the_reason_it_is_given_and_renumbers_nobody(): void
     {
         $staff = $this->actingAsStaff();
         $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
@@ -1147,15 +1175,85 @@ class StaffEndpointsTest extends TestCase
         $neighbour = Visit::factory()->forSession($session)->create();
         $neighbourNumber = $neighbour->queue_number;
 
-        $this->postJson("/api/v1/staff/visits/{$visit->id}/cancel")->assertStatus(422);
-
         $this->postJson("/api/v1/staff/visits/{$visit->id}/cancel", [
             'cancellation_reason' => 'المريض اعتذر عن الحضور',
         ])
             ->assertOk()
-            ->assertJsonPath('data.status', 'cancelled');
+            ->assertJsonPath('data.status', 'cancelled')
+            ->assertJsonPath('data.cancellation_reason', 'المريض اعتذر عن الحضور')
+            // The internal ordering key, never a number the row no longer holds.
+            ->assertJsonPath('data.internal_queue_number', 1000)
+            ->assertJsonPath('data.queue_number', null);
 
+        $this->assertSame('المريض اعتذر عن الحضور', $visit->fresh()->cancellation_reason);
+        $this->assertNull($visit->fresh()->queue_number);
         $this->assertSame($neighbourNumber, $neighbour->fresh()->queue_number);
+    }
+
+    /**
+     * The reason is optional (STAFF_API_DOCS.md §8.2): omitted, null, empty and
+     * whitespace-only all cancel the appointment and store no reason.
+     */
+    public function test_staff_cancellation_needs_no_reason(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $neighbour = Visit::factory()->forSession($session)->create();
+        $neighbourNumber = $neighbour->queue_number;
+
+        $payloads = [
+            'omitted' => [],
+            'null' => ['cancellation_reason' => null],
+            'empty' => ['cancellation_reason' => ''],
+            'whitespace' => ['cancellation_reason' => '   '],
+        ];
+
+        foreach ($payloads as $case => $payload) {
+            $visit = Visit::factory()->forSession($session)->create();
+
+            $this->postJson("/api/v1/staff/visits/{$visit->id}/cancel", $payload)
+                ->assertOk()
+                ->assertJsonPath('data.status', 'cancelled')
+                ->assertJsonPath('data.cancellation_reason', null)
+                ->assertJsonPath('data.queue_number', null);
+
+            $fresh = $visit->fresh();
+            $this->assertSame('cancelled', $fresh->status, "case: {$case}");
+            $this->assertNull($fresh->cancellation_reason, "case: {$case}");
+            $this->assertNull($fresh->queue_number, "case: {$case}");
+        }
+
+        $this->assertSame($neighbourNumber, $neighbour->fresh()->queue_number, 'Nobody else is renumbered.');
+    }
+
+    public function test_a_given_cancellation_reason_is_still_validated(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $visit = Visit::factory()->forSession($session)->create();
+
+        $this->postJson("/api/v1/staff/visits/{$visit->id}/cancel", [
+            'cancellation_reason' => str_repeat('م', 256),
+        ])->assertStatus(422)->assertJsonPath('errors.code', 'VALIDATION_FAILED');
+
+        $this->postJson("/api/v1/staff/visits/{$visit->id}/cancel", [
+            'cancellation_reason' => ['not', 'a', 'string'],
+        ])->assertStatus(422)->assertJsonPath('errors.code', 'VALIDATION_FAILED');
+
+        $this->assertSame('booked', $visit->fresh()->status, 'A refused request cancels nothing.');
+    }
+
+    public function test_cancelling_an_already_cancelled_appointment_is_still_refused_without_a_reason(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $visit = Visit::factory()->forSession($session)->create();
+
+        $this->postJson("/api/v1/staff/visits/{$visit->id}/cancel")->assertOk();
+
+        $this->postJson("/api/v1/staff/visits/{$visit->id}/cancel")
+            ->assertStatus(409)
+            ->assertJsonPath('errors.code', 'CANCELLATION_NOT_ALLOWED');
     }
 
     public function test_a_visit_in_another_clinic_cannot_be_touched(): void
@@ -1168,8 +1266,31 @@ class StaffEndpointsTest extends TestCase
         $this->patchJson("/api/v1/staff/visits/{$foreignVisit->id}/status", ['status' => 'deferred'])
             ->assertForbidden();
 
+        // With and without a reason: making the reason optional must not turn
+        // a refused request into one that is checked less strictly.
         $this->postJson("/api/v1/staff/visits/{$foreignVisit->id}/cancel", ['cancellation_reason' => 'x'])
             ->assertForbidden();
+        $this->postJson("/api/v1/staff/visits/{$foreignVisit->id}/cancel")
+            ->assertForbidden();
+
+        $this->assertSame('booked', $foreignVisit->fresh()->status);
+    }
+
+    public function test_cancelling_without_a_reason_still_requires_a_staff_token(): void
+    {
+        $session = SessionVisit::factory()->create();
+        $visit = Visit::factory()->forSession($session)->create();
+
+        $this->postJson("/api/v1/staff/visits/{$visit->id}/cancel")->assertUnauthorized();
+
+        $patient = Patient::factory()->create();
+        $token = app(ApiTokenService::class)->issueFor($patient, 'p', '127.0.0.1', ['*'])->accessToken;
+
+        $this->withHeader('Authorization', 'Bearer '.$token)
+            ->postJson("/api/v1/staff/visits/{$visit->id}/cancel")
+            ->assertUnauthorized();
+
+        $this->assertSame('booked', $visit->fresh()->status);
     }
 
     // ------------------------------------------------------------- patients

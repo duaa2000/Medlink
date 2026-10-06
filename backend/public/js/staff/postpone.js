@@ -454,6 +454,28 @@
           });
         }
 
+        // Spec §8.4-§8.5: the placement differs from the requested time.
+        // Same pattern as the add-patient screen: show the server's own
+        // wording, and confirm only the outcome that was shown.
+        if (error.status === 409 && error.code === 'POSTPONE_SCHEDULE_DRIFT_CONFIRMATION_REQUIRED') {
+          return Ui.confirmPlacement(error.message).then((confirmed) => {
+            if (!confirmed) return null;
+            return send(Object.assign({}, body, {
+              confirm_schedule_drift: true,
+              confirmed_placement_time: error.details.placement_time,
+            }), key);
+          });
+        }
+
+        // §7.7 — a different-day move creates a real Advance booking in the
+        // target, which may exceed that day's Advance quota.
+        if (error.status === 409 && error.code === 'ADVANCE_QUOTA_CONFIRMATION_REQUIRED') {
+          return Ui.confirmAdvanceQuota(error.message).then((confirmed) => {
+            if (!confirmed) return null;
+            return send(Object.assign({}, body, { confirm_advance_quota: true }), key);
+          });
+        }
+
         // §11a.3 rejection 1: the patient already holds a real promise
         // (published_expected_time) and the requested time cannot clear it.
         // Same pattern as dashboard.js's CURRENT_PATIENT_EXISTS handling —

@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\V1\Staff\AvailableSlotsController;
 use App\Http\Controllers\Api\V1\Staff\ClinicPatientController;
 use App\Http\Controllers\Api\V1\Staff\ClinicSettingsController;
 use App\Http\Controllers\Api\V1\Staff\NotificationController;
@@ -60,6 +61,11 @@ Route::middleware(['auth:staff_web', 'throttle:api-read'])->group(function () {
     Route::get('/sessions/{sessionVisit}/visits', [SessionController::class, 'visits'])
         ->whereNumber('sessionVisit')
         ->name('sessions.visits.index');
+
+    // Scheduling Spec v12: the times the add-patient screen offers.
+    Route::get('/sessions/{sessionVisit}/available-slots', AvailableSlotsController::class)
+        ->whereNumber('sessionVisit')
+        ->name('sessions.available-slots');
 
     Route::get('/patients', [ClinicPatientController::class, 'index'])->name('patients.index');
 

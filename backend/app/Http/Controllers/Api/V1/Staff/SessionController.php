@@ -160,8 +160,8 @@ class SessionController extends Controller
      * booking creation, so a null one can only be a pre-existing row, and
      * putting it ahead of today's queue would misrepresent the working order.
      *
-     * Cancelled rows keep their key and their number, so the visible sequence
-     * may have gaps.
+     * Cancelled rows keep their key but not their number (Spec §8.3.2), so the
+     * visible sequence may have gaps.
      */
     public function visits(ListSessionVisitsRequest $request, SessionVisit $sessionVisit): JsonResponse
     {
@@ -173,6 +173,9 @@ class SessionController extends Controller
         $query = Visit::query()
             ->where('session_visit_id', $sessionVisit->id)
             ->with(['clinicPatient.patient', 'bookedByStaff'])
+            // A patient examined out of turn has no position (Spec v11 §10):
+            // listed after everyone who does, like a row with no key at all.
+            ->orderByRaw('place_released_at IS NOT NULL')
             ->orderByRaw('sort_key IS NULL')
             ->orderBy('sort_key')
             ->orderBy('id');
@@ -243,6 +246,11 @@ class SessionController extends Controller
             requestedTime: $requestedTime,
             confirmOverCapacity: $request->boolean('confirm_over_capacity'),
             confirmScheduleDrift: $request->boolean('confirm_schedule_drift'),
+            confirmAdvanceQuota: $request->boolean('confirm_advance_quota'),
+            confirmedPlacementTime: $request->filled('confirmed_placement_time')
+                ? CarbonImmutable::parse($request->string('confirmed_placement_time')->toString())
+                : null,
+            chosenSlotKey: $request->filled('slot_key') ? $request->integer('slot_key') : null,
         ));
 
         return ApiResponse::created(
@@ -345,6 +353,10 @@ class SessionController extends Controller
             confirm: $request->boolean('confirm'),
             confirmOverCapacity: $request->boolean('confirm_over_capacity'),
             confirmScheduleDrift: $request->boolean('confirm_schedule_drift'),
+            confirmAdvanceQuota: $request->boolean('confirm_advance_quota'),
+            confirmedPlacementTime: $request->filled('confirmed_placement_time')
+                ? CarbonImmutable::parse($request->string('confirmed_placement_time')->toString())
+                : null,
         ));
 
         return ApiResponse::success([

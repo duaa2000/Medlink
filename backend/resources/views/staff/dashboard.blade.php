@@ -26,8 +26,10 @@
     --}}
     <div class="d-flex flex-column gap-3 h-100" id="mlDashboard">
 
-        {{-- Session summary: total booked vs. already examined. --}}
-        <div class="d-flex flex-wrap gap-2" id="mlSummaryRow" hidden></div>
+        {{-- Top row: the session summary (total booked vs. already examined). --}}
+        <div class="d-flex flex-wrap align-items-center gap-2">
+            <div class="d-flex flex-wrap gap-2" id="mlSummaryRow" hidden></div>
+        </div>
 
         {{-- State: no session, or no patients (design 1b) --}}
         <div class="ml-card flex-fill d-flex" id="mlDashboardEmpty" hidden>

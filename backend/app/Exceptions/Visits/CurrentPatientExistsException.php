@@ -26,19 +26,14 @@ final class CurrentPatientExistsException extends DomainRuleException
             [
                 'current_patient' => [
                     'visit_id' => $current->id,
-                    'name' => self::displayName($current),
+                    'name' => $current->displayName(),
                 ],
                 'target_patient' => [
                     'visit_id' => $target->id,
-                    'name' => self::displayName($target),
+                    'name' => $target->displayName(),
                 ],
             ],
         );
-    }
-
-    private static function displayName(Visit $visit): ?string
-    {
-        return $visit->attendee_name ?? $visit->clinicPatient?->patient?->full_name;
     }
 
     public function errorCode(): ApiErrorCode

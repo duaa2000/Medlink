@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\V1\Staff\AvailableSlotsController;
 use App\Http\Controllers\Api\V1\Staff\ClinicPatientController;
 use App\Http\Controllers\Api\V1\Staff\ClinicSettingsController;
 use App\Http\Controllers\Api\V1\Staff\DeviceTokenController;
@@ -59,6 +60,14 @@ Route::get('/sessions/{sessionVisit}/visits', [SessionController::class, 'visits
     ->whereNumber('sessionVisit')
     ->name('sessions.visits.index');
 
+// Scheduling Spec v12: the times a staff booking can take, for the employee to
+// choose from. Read-only and derived — nothing is reserved; the booking
+// (`slot_key` on POST /sessions/{id}/visits) rechecks the chosen place under
+// the session lock.
+Route::get('/sessions/{sessionVisit}/available-slots', AvailableSlotsController::class)
+    ->whereNumber('sessionVisit')
+    ->name('sessions.available-slots');
+
 Route::middleware('throttle:api-write')->group(function (): void {
     // Spec §7.6: the explicit confirmation that the doctor has arrived. No
     // scheduled process may perform it, so there is no counterpart anywhere else.
@@ -98,7 +107,10 @@ Route::middleware('throttle:api-write')->group(function (): void {
 
     // Replaces the removed "call" step. Makes {visit} the session's current
     // patient; refuses with CURRENT_PATIENT_EXISTS if another visit already is,
-    // unless confirm_end_current is sent.
+    // unless confirm_end_current is sent, and with SESSION_ACTIVATION_REQUIRED
+    // if the session has not started or is paused, unless
+    // confirm_session_activation is sent. A patient who goes ahead of others
+    // releases their place and number (Scheduling Spec v11 §10).
     Route::post('/visits/{visit}/examine-now', [VisitController::class, 'examineNow'])
         ->whereNumber('visit')->name('visits.examine-now');
 

@@ -61,10 +61,22 @@ final class BookingRefusedException extends DomainRuleException
             // The caller's own input was already stale when submitted — a
             // validation-shaped refusal, not a state conflict.
             PlacementRefusal::RequestedTimeInPast => ApiErrorCode::REQUESTED_TIME_IN_PAST,
+
+            PlacementRefusal::RequestedTimeBeforeSessionStart => ApiErrorCode::REQUESTED_TIME_BEFORE_SESSION_START,
+
+            // The list the employee chose from was a snapshot and the session
+            // has moved on since: a conflict with its current state.
+            PlacementRefusal::ChosenPlaceUnavailable => ApiErrorCode::SLOT_NO_LONGER_AVAILABLE,
+        };
+
+        $message = match ($refusal) {
+            PlacementRefusal::RequestedTimeBeforeSessionStart => 'لا يمكن حجز موعد في وقت يسبق بداية الدوام.',
+            PlacementRefusal::ChosenPlaceUnavailable => 'لم يعد هذا الموعد متاحاً. حُدّثت القائمة، اختر وقتاً آخر.',
+            default => 'تعذر تحديد موضع لهذا الحجز في الجلسة.',
         };
 
         return new self(
-            'تعذر تحديد موضع لهذا الحجز في الجلسة.',
+            $message,
             ['reason' => $refusal->value],
             $code,
         );

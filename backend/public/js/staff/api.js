@@ -355,15 +355,27 @@ window.MedLinkStaffApi = (function () {
     sessionVisits: (id, query) => request('GET', '/sessions/' + id + '/visits' + (query ? '?' + query : '')),
     startSession: (id, idempotencyKey) =>
       request('POST', '/sessions/' + id + '/start', {}, { 'Idempotency-Key': idempotencyKey }),
+    // STAFF_API_DOCS.md §7.9a. A snapshot of the times a booking can take; the
+    // booking (`slot_key` on addVisit) rechecks the chosen one under a lock.
+    availableSlots: (sessionId) => request('GET', '/sessions/' + sessionId + '/available-slots'),
     addVisit: (sessionId, body, idempotencyKey) =>
       request('POST', '/sessions/' + sessionId + '/visits', body, { 'Idempotency-Key': idempotencyKey }),
     postpone: (sessionId, body, idempotencyKey) =>
       request('POST', '/sessions/' + sessionId + '/postpone', body, { 'Idempotency-Key': idempotencyKey }),
 
     updateVisitStatus: (id, status) => request('PATCH', '/visits/' + id + '/status', { status }),
-    examineNow: (id, confirmEndCurrent) =>
-      request('POST', '/visits/' + id + '/examine-now', confirmEndCurrent ? { confirm_end_current: true } : {}),
-    cancelVisit: (id, reason) => request('POST', '/visits/' + id + '/cancel', { cancellation_reason: reason }),
+    // STAFF_API_DOCS.md §8.1a. Each confirmation is sent only once the
+    // employee has seen what it will do — the server answers 409 until then.
+    examineNow: (id, confirmations) => {
+      const body = {};
+      if (confirmations && confirmations.confirmEndCurrent) body.confirm_end_current = true;
+      if (confirmations && confirmations.confirmSessionActivation) body.confirm_session_activation = true;
+      return request('POST', '/visits/' + id + '/examine-now', body);
+    },
+    // STAFF_API_DOCS.md §8.2. The reason is optional: it is left out of the
+    // body when the employee wrote none, never sent as an empty string.
+    cancelVisit: (id, reason) =>
+      request('POST', '/visits/' + id + '/cancel', reason ? { cancellation_reason: reason } : {}),
     // STAFF_API_DOCS.md §8.3. `body` carries `phone`, optional
     // `attendee_name`, and `confirm_relink` once the two-step exchange is
     // confirmed — no idempotency key, this corrects existing state rather

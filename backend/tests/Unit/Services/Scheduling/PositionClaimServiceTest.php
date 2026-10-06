@@ -3,6 +3,7 @@
 namespace Tests\Unit\Services\Scheduling;
 
 use App\Enums\BookingChannel;
+use App\Enums\PlacementAdjustment;
 use App\Enums\PlacementRefusal;
 use App\Enums\PlacementRoute;
 use App\Services\Scheduling\DistributionCalculator;
@@ -117,46 +118,191 @@ class PositionClaimServiceTest extends TestCase
     }
 
     /**
-     * Spec §8.4a (v7): a requested time on a free but elapsed position no
-     * longer silently falls back to the forward search (the pre-v7 defect
-     * §8.4a closes) — it proposes that same forward alternative and requires
-     * explicit confirmation before it is used.
+     * Spec §8.4, D2 correction: a directed claim is placed at the time asked
+     * for. It is not rounded to a slot start, and nothing about it is flagged
+     * as an adjustment.
      */
-    public function test_a_requested_time_that_has_already_passed_proposes_the_forward_alternative(): void
+    public function test_a_directed_claim_carries_no_adjustment(): void
     {
-        $result = $this->service->claim($this->placement(), $this->at('10:00'), $this->at('09:15'));
+        $result = $this->service->claim($this->placement(), $this->at('08:00'), $this->at('09:50'));
 
-        $this->assertTrue($result->needsConfirmation());
-        $this->assertFalse($result->isPlaced());
-        $this->assertSame(PlacementRoute::ForwardSlotClaim, $result->proposedAlternative->route);
+        $this->assertSame(PlacementRoute::DirectedSlotClaim, $result->route);
+        $this->assertSame(4, $result->position, '09:50 lies in position 4 (09:45–10:00).');
+        $this->assertSame([], $result->adjustments);
+    }
+
+    /**
+     * Spec §8.4, D1: a typed time is mapped onto the delay-adjusted timeline,
+     * so in a session running an hour late, 10:35 lands on the position whose
+     * *published* time contains it — not on the planned-grid position at 10:30.
+     */
+    public function test_a_typed_time_is_mapped_onto_the_delay_adjusted_timeline(): void
+    {
+        $map = (new PlacementMapBuilder(new DistributionCalculator))->build(12, 3);
+        $delayed = new SessionPlacement($this->plannedStart, 15, $map, [], null, 0, 3600);
+
+        $result = $this->service->claim($delayed, $this->at('08:00'), $this->at('10:35'));
+
+        // Effective grid starts 10:00: 10:35 is 35 minutes in, so position 3.
+        $this->assertSame(3, $result->position);
+        $this->assertSame('10:30', $delayed->effectiveTimeFor(3)->format('H:i'));
+        $this->assertSame('09:30', $delayed->nominalTimeFor(3)->format('H:i'));
+    }
+
+    public function test_the_planned_and_effective_timelines_are_identical_without_delay(): void
+    {
+        $placement = $this->placement();
+
         $this->assertSame(
-            5,
-            $result->proposedAlternative->position,
-            '10:00 falls in position 5, which is the first future one.'
+            $placement->nominalTimeFor(5)->getTimestamp(),
+            $placement->effectiveTimeFor(5)->getTimestamp(),
         );
     }
 
-    /** Confirming the proposal above accepts that same forward alternative directly. */
-    public function test_confirming_the_proposal_claims_the_forward_alternative(): void
+    /**
+     * Spec §8.4, Inv. 1: a typed time past the last position yields no
+     * position, so staff are placed as an extra appointment — and that
+     * substitution is recorded for the caller to confirm, never silent.
+     */
+    public function test_a_typed_time_beyond_the_map_takes_the_next_position_and_says_so(): void
     {
+        // 8 positions end at 11:00; 14:00 is beyond them.
         $result = $this->service->claim(
             $this->placement(),
-            $this->at('10:00'),
-            $this->at('09:15'),
-            confirmProposedAlternative: true,
+            $this->at('08:00'),
+            $this->at('14:00'),
+            mayExtendBeyondMap: true,
         );
 
         $this->assertTrue($result->isPlaced());
+        $this->assertSame(1, $result->position);
+        $this->assertSame([PlacementAdjustment::MovedToNextAvailable], $result->adjustments);
+    }
+
+    public function test_a_typed_time_beyond_a_full_map_is_an_extra_appointment_and_says_so(): void
+    {
+        $result = $this->service->claim(
+            $this->placement([1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000]),
+            $this->at('08:00'),
+            $this->at('14:00'),
+            mayExtendBeyondMap: true,
+        );
+
+        $this->assertSame(9, $result->position);
+        $this->assertSame([PlacementAdjustment::ExtraAppointmentOnDuty], $result->adjustments);
+    }
+
+    public function test_a_typed_time_before_the_duty_starts_falls_back_to_the_forward_search(): void
+    {
+        $result = $this->service->claim($this->placement(), $this->at('07:00'), $this->at('08:30'));
+
         $this->assertSame(PlacementRoute::ForwardSlotClaim, $result->route);
-        $this->assertSame(5, $result->position);
+        $this->assertSame([PlacementAdjustment::MovedToNextAvailable], $result->adjustments);
+    }
+
+    // ------------------------------------------- Advance window (Spec §7.7)
+
+    /** 12 positions at 15 minutes: 09:00 … 11:45. A planned end of 10:00 leaves four inside. */
+    private function placementEndingAt(string $plannedEnd): SessionPlacement
+    {
+        $map = (new PlacementMapBuilder(new DistributionCalculator))->build(12, 12);
+
+        return new SessionPlacement($this->plannedStart, 15, $map, [], null, 0, 0, $this->at($plannedEnd));
+    }
+
+    public function test_a_patient_advance_booking_never_takes_a_position_starting_after_the_planned_end(): void
+    {
+        // Positions 1-4 are inside [09:00, 10:00); claim them all.
+        $placement = new SessionPlacement(
+            $this->plannedStart,
+            15,
+            (new PlacementMapBuilder(new DistributionCalculator))->build(12, 12),
+            [1000, 2000, 3000, 4000],
+            null,
+            0,
+            0,
+            $this->at('10:00'),
+        );
+
+        $result = $this->service->claim(
+            $placement,
+            $this->at('08:00'),
+            channel: BookingChannel::Advance,
+            enforceAdvanceWindow: true,
+        );
+
+        $this->assertFalse($result->isPlaced());
+        $this->assertSame(PlacementRefusal::NoForwardPositionAvailable, $result->refusal);
+    }
+
+    public function test_the_last_advance_appointment_may_start_inside_and_run_past_the_planned_end(): void
+    {
+        // 09:45 starts before 10:00 and ends at 10:00 exactly; 09:50 would run past it.
+        $placement = $this->placementEndingAt('09:50');
+
+        $this->assertTrue($placement->startsInsidePlannedWindow(4), '09:45 starts before the planned end.');
+        $this->assertFalse($placement->startsInsidePlannedWindow(5), '10:00 starts after the planned end.');
+    }
+
+    public function test_a_patient_daily_booking_is_not_limited_by_the_planned_window(): void
+    {
+        $placement = $this->placementEndingAt('09:30');
+
+        $result = $this->service->claim(
+            $placement,
+            $this->at('09:40'),
+            channel: BookingChannel::Daily,
+            enforceAdvanceWindow: true,
+        );
+
+        $this->assertTrue($result->isPlaced());
+        $this->assertSame(4, $result->position, 'Daily takes the next free position (09:45) even though it starts after 09:30.');
+    }
+
+    public function test_staff_advance_booking_past_the_planned_end_is_flagged_not_refused(): void
+    {
+        $placement = $this->placementEndingAt('09:30');
+
+        $result = $this->service->claim($placement, $this->at('09:40'), channel: BookingChannel::Advance);
+
+        $this->assertTrue($result->isPlaced());
+        $this->assertSame(
+            PlacementAdjustment::OutsideAdvanceWindow,
+            $this->service->windowAdjustment($placement, $result, BookingChannel::Advance, null),
+        );
+        $this->assertNull($this->service->windowAdjustment($placement, $result, BookingChannel::Daily, null));
+    }
+
+    public function test_a_gap_insertion_is_judged_against_the_planned_end_by_its_typed_time(): void
+    {
+        $placement = new SessionPlacement(
+            $this->plannedStart,
+            15,
+            (new PlacementMapBuilder(new DistributionCalculator))->build(12, 12),
+            [3000, 4000],
+            null,
+            0,
+            0,
+            $this->at('10:00'),
+        );
+
+        $result = $this->service->claim($placement, $this->at('08:00'), $this->at('09:30'));
+
+        $this->assertSame(PlacementRoute::GapInsertion, $result->route);
+        $this->assertNull($this->service->windowAdjustment($placement, $result, BookingChannel::Advance, $this->at('09:30')));
+        $this->assertSame(
+            PlacementAdjustment::OutsideAdvanceWindow,
+            $this->service->windowAdjustment($placement, $result, BookingChannel::Advance, $this->at('10:00')),
+        );
     }
 
     // ----------------------------------------------- route (a), gap insertion
 
     public function test_a_requested_time_on_a_claimed_position_becomes_a_gap_insertion(): void
     {
-        // Position 3 sits at 09:30 and is taken, so 09:30 squeezes in after it.
-        $result = $this->service->claim($this->placement([3000]), $this->at('08:00'), $this->at('09:30'));
+        // 09:30 falls inside position 3's window and position 4 follows it, so
+        // 09:30 squeezes in between them.
+        $result = $this->service->claim($this->placement([3000, 4000]), $this->at('08:00'), $this->at('09:30'));
 
         $this->assertSame(PlacementRoute::GapInsertion, $result->route);
         $this->assertSame(3500, $result->sortKey);
@@ -170,7 +316,7 @@ class PositionClaimServiceTest extends TestCase
     /** Spec §8.2 — successive insertions subdivide the 1000-wide gap, never colliding. */
     public function test_successive_insertions_into_one_gap_keep_arrival_order(): void
     {
-        $claimed = [3000];
+        $claimed = [3000, 4000];
 
         foreach ([3500, 3750, 3875] as $expected) {
             $result = $this->service->claim(
@@ -190,7 +336,7 @@ class PositionClaimServiceTest extends TestCase
     public function test_a_fourth_insertion_into_the_same_gap_is_refused(): void
     {
         $result = $this->service->claim(
-            $this->placement([3000, 3500, 3750, 3875]),
+            $this->placement([3000, 3500, 3750, 3875, 4000]),
             $this->at('08:00'),
             $this->at('09:30'),
         );
@@ -206,9 +352,9 @@ class PositionClaimServiceTest extends TestCase
     public function test_a_full_gap_does_not_block_a_different_gap(): void
     {
         $result = $this->service->claim(
-            $this->placement([3000, 3500, 3750, 3875, 5000]),
+            $this->placement([3000, 3500, 3750, 3875, 4000, 5000, 6000]),
             $this->at('08:00'),
-            $this->at('10:00'), // position 5, which is claimed
+            $this->at('10:50'), // inside position 5's window (10:45-11:00)
         );
 
         $this->assertSame(PlacementRoute::GapInsertion, $result->route);
@@ -463,12 +609,13 @@ class PositionClaimServiceTest extends TestCase
      * still ahead of "now" (10:00). A genuine no-time-specified booking
      * (route (c)) is made at that moment.
      *
-     * Per the v7 §8.3 (proposed) vacated-position-reuse rule,
+     * Per the vacated-position-reuse rule (§8.3, §8.3.2 v8),
      * `isPositionAvailableForForwardSearch()` treats position 10 as available
      * because it is only in `claimedKeys`, not `liveClaimedKeys`, and the
-     * `nominalTimeFor(10)->lessThan($now)` guard does not skip it because
-     * 11:15 is not before 10:00. The forward loop therefore reaches position
-     * 10 and reuses its key with a freshly-issued queue number.
+     * elapsed-time guard does not skip it because 11:15 is not before 10:00
+     * (no cascaded time is supplied here, so the grid time is used). The
+     * forward loop therefore reaches position 10 and reuses its key and its
+     * own number.
      */
     public function test_a_vacated_position_whose_nominal_time_is_still_future_is_reused(): void
     {
@@ -484,7 +631,7 @@ class PositionClaimServiceTest extends TestCase
         $this->assertSame(PlacementRoute::ForwardSlotClaim, $result->route);
         $this->assertSame(10, $result->position, 'The vacated position should be reused, not position 32/12/append.');
         $this->assertSame(10000, $result->sortKey);
-        $this->assertNotSame(10, $result->queueNumber, 'Position 10 own number stays reserved by the cancelled visit.');
+        $this->assertSame(10, $result->queueNumber, 'The vacated place gives its own number to its next occupant (§8.3.2).');
     }
 
     /**
@@ -538,85 +685,21 @@ class PositionClaimServiceTest extends TestCase
         $this->assertSame(2000, $result->sortKey);
     }
 
-    // =================================================================
-    // Decision B (2026-09-21) — same-gap collision/spacing for
-    // resolveGapInsertionTime(), resolving the former Open Question 6.
-    // =================================================================
-
-    /** No existing siblings in the gap — the requested time is used exactly as-is. */
-    public function test_gap_insertion_time_is_unchanged_when_no_sibling_exists(): void
-    {
-        $resolved = $this->service->resolveGapInsertionTime($this->at('09:07'), [], 15);
-
-        $this->assertTrue($resolved->equalTo($this->at('09:07')));
-    }
-
-    /** A tie with an existing sibling is shifted later by exactly one consultation duration. */
-    public function test_gap_insertion_time_ties_with_a_sibling_are_shifted_later_by_one_duration(): void
-    {
-        $resolved = $this->service->resolveGapInsertionTime(
-            $this->at('09:07'),
-            [$this->at('09:07')],
-            15,
-        );
-
-        $this->assertTrue($resolved->equalTo($this->at('09:22')));
-    }
-
-    /** A near-tie (landing within less than D of a sibling) is also shifted clear. */
-    public function test_gap_insertion_time_within_the_minimum_separation_is_shifted_clear(): void
-    {
-        $resolved = $this->service->resolveGapInsertionTime(
-            $this->at('09:10'), // 3 minutes after the sibling — less than D=15
-            [$this->at('09:07')],
-            15,
-        );
-
-        $this->assertTrue($resolved->equalTo($this->at('09:22')), 'Shifted to exactly one duration after the sibling it collided with.');
-    }
-
-    /** A request already clear of every sibling by at least D is never shifted. */
-    public function test_gap_insertion_time_already_clear_is_unchanged(): void
-    {
-        $resolved = $this->service->resolveGapInsertionTime(
-            $this->at('09:30'), // 23 minutes after the sibling — already >= D=15
-            [$this->at('09:07')],
-            15,
-        );
-
-        $this->assertTrue($resolved->equalTo($this->at('09:30')));
-    }
-
     /**
-     * The cap on how many insertions one gap may hold (§8.5, 3 per gap) is
-     * enforced entirely by `insertIntoGapAfter()`'s own key arithmetic,
-     * upstream of and independent from this method — Decision B changes
-     * only what *Expected Time* a gap insertion computes, never whether it
-     * is permitted. A 4th insertion is still rejected outright.
+     * The cap on how many insertions one gap may hold (§8.5, 3 per gap) counts
+     * every key ever issued in the gap, and a fourth is refused outright.
      */
-    public function test_the_3_per_gap_cap_is_unaffected_by_decision_b(): void
+    public function test_the_3_per_gap_cap_refuses_a_fourth_insertion(): void
     {
         $result = $this->service->claim(
             $this->placement(claimedKeys: [
-                2000, 2250, 2500, 2750, // position 2 plus 3 already-capped insertions
+                2000, 2250, 2500, 2750, 3000, // position 2, three insertions, position 3
             ]),
             $this->at('08:00'),
-            $this->at('09:20'), // still lands on position 2's window
+            $this->at('09:20'), // inside position 2's window
         );
 
         $this->assertFalse($result->isPlaced());
         $this->assertSame(PlacementRefusal::GapFull, $result->refusal);
-    }
-
-    /** Chained collisions resolve iteratively: shifting past one sibling can land within D of another. */
-    public function test_gap_insertion_time_resolves_a_chain_of_collisions(): void
-    {
-        $resolved = $this->service->resolveGapInsertionTime(
-            $this->at('09:07'),
-            [$this->at('09:07'), $this->at('09:22')], // two siblings, back to back
-            15,
-        );
-
-        $this->assertTrue($resolved->equalTo($this->at('09:37')), 'Shifted past both siblings, not just the first.');
     }
 }

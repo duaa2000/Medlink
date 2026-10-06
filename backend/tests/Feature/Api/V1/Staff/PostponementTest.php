@@ -143,7 +143,11 @@ class PostponementTest extends TestCase
         $created = Visit::query()->where('session_visit_id', $target->id)->sole();
         $this->assertNotSame($visit->id, $created->id);
         $this->assertSame('booked', $created->status);
-        $this->assertSame($originalNumber, $visit->fresh()->queue_number);
+        $this->assertNotNull($created->queue_number);
+
+        // The source is a record now: its number went back to its place (§8.3.2).
+        $this->assertNotNull($originalNumber);
+        $this->assertNull($visit->fresh()->queue_number);
     }
 
     /**
@@ -555,8 +559,8 @@ class PostponementTest extends TestCase
         }
     }
 
-    /** The vacated row is what holds the slot — it must keep key and number. */
-    public function test_the_vacated_row_keeps_its_key_and_its_number(): void
+    /** The vacated row's key is what holds the place — the number goes back to the place. */
+    public function test_the_vacated_row_keeps_its_key_and_gives_up_its_number(): void
     {
         [, $session, $visits] = $this->oneDayWithFour();
         $first = $visits[0];
@@ -575,7 +579,8 @@ class PostponementTest extends TestCase
         $this->assertSame('cancelled', $vacated->status);
         $this->assertSame('postponed', $vacated->cancellation_reason);
         $this->assertSame($key, (int) $vacated->sort_key);
-        $this->assertSame($number, $vacated->queue_number);
+        $this->assertNotNull($number);
+        $this->assertNull($vacated->queue_number);
     }
 
     /** Spec §11a.1 as amended in v6.2 — one rule, both cases. */
@@ -597,8 +602,9 @@ class PostponementTest extends TestCase
             ->orderByDesc('sort_key')
             ->first();
 
+        $this->assertNotNull($created->queue_number);
         $this->assertNotSame($first->queue_number, $created->queue_number);
-        $this->assertSame($first->queue_number, $first->fresh()->queue_number);
+        $this->assertNull($first->fresh()->queue_number, 'The vacated row gave its number back to its place.');
     }
 
     /**
@@ -817,15 +823,14 @@ class PostponementTest extends TestCase
         // position" as it was pre-v7. The vacated row's own key is untouched.
         $this->assertSame((int) $first->sort_key, (int) $second->sort_key);
 
-        // The vacated visit's own queue_number stays permanently reserved
-        // (v_sv_qn_uq, still scoped to is_active) — the replacement gets a
-        // genuinely fresh one instead, never the number the position would
-        // ordinarily carry.
-        $this->assertNotSame((int) $first->queue_number, (int) $second->queue_number);
+        // The place's own number goes to its next occupant (§8.3.2): the
+        // cancelled visit released it when it left.
+        $this->assertSame(intdiv((int) $second->sort_key, 1000), (int) $second->queue_number);
 
-        // The cancelled row itself is completely untouched.
+        // The cancelled row stays as a record: same status and key, no number.
         $this->assertSame('cancelled', $first->fresh()->status);
         $this->assertSame((int) $first->sort_key, (int) $first->fresh()->sort_key);
+        $this->assertNull($first->fresh()->queue_number);
     }
 
     // ------------------------------------ different-day, no time (v7 §8.3)
@@ -879,11 +884,11 @@ class PostponementTest extends TestCase
         // vacated, not a slot past the end of the map.
         $this->assertSame((int) $vacated->sort_key, (int) $created->sort_key);
 
-        // A genuinely fresh number, never the vacated visit's own — that
-        // stays permanently reserved.
-        $this->assertNotSame((int) $vacated->queue_number, (int) $created->queue_number);
+        // The place's own number (§8.3.2) — the vacated visit released it.
+        $this->assertSame(2, (int) $created->queue_number);
 
         $vacated->refresh();
+        $this->assertNull($vacated->queue_number);
         $this->assertSame('cancelled', $vacated->status);
         $this->assertNotSame((int) $created->id, (int) $vacated->id);
     }
@@ -949,9 +954,11 @@ class PostponementTest extends TestCase
         // — not the same one twice, and nothing appended past the map.
         $this->assertSame($vacatedKeys, $usedKeys);
 
-        $reusedNumbers = $newlyBooked->pluck('queue_number')->all();
-        $this->assertNotContains((int) $booked[1]->queue_number, $reusedNumbers);
-        $this->assertNotContains((int) $booked[3]->queue_number, $reusedNumbers);
+        // Each takes its place's own number; the vacated visits hold none.
+        $reusedNumbers = $newlyBooked->pluck('queue_number')->map(fn ($number) => (int) $number)->sort()->values()->all();
+        $this->assertSame([2, 4], $reusedNumbers);
+        $this->assertNull($booked[1]->fresh()->queue_number);
+        $this->assertNull($booked[3]->fresh()->queue_number);
     }
 
     /**
@@ -990,6 +997,9 @@ class PostponementTest extends TestCase
             'target_session_id' => $target->id,
             'target_time' => '09:00',
             'confirm' => true,
+            // 09:00 falls inside the first appointment: the booking goes after
+            // it, published later than typed (Spec §8.3, v10).
+            'confirm_schedule_drift' => true,
         ])->assertOk();
 
         $inserted = Visit::query()

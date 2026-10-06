@@ -40,6 +40,15 @@ enum ApiErrorCode: string
     case CURRENT_PATIENT_EXISTS = 'CURRENT_PATIENT_EXISTS';
 
     /**
+     * "Examine now" targeted a visit in a session that is not running — not
+     * started, or paused. Not a refusal: `details.required_action` says whether
+     * confirming will `start` or `resume` the session, and the same request
+     * with `confirm_session_activation` does that and then examines the
+     * patient, in one transaction.
+     */
+    case SESSION_ACTIVATION_REQUIRED = 'SESSION_ACTIVATION_REQUIRED';
+
+    /**
      * STAFF_API_DOCS.md §7.7 — a postponement described but not yet accepted.
      * Like OVER_CAPACITY_CONFIRMATION_REQUIRED and unlike CONFLICT, it is not
      * a refusal: the response carries what would change, and the same request
@@ -101,6 +110,31 @@ enum ApiErrorCode: string
     case POSTPONE_SCHEDULE_DRIFT_CONFIRMATION_REQUIRED = 'POSTPONE_SCHEDULE_DRIFT_CONFIRMATION_REQUIRED';
 
     /**
+     * Scheduling Spec §7.7, §18.1 — a staff booking that would exceed the
+     * Advance quota. Not a refusal: the response carries the quota figures and
+     * the effect on Daily Capacity, and the same request with
+     * `confirm_advance_quota` succeeds. Patients are refused instead.
+     */
+    case ADVANCE_QUOTA_CONFIRMATION_REQUIRED = 'ADVANCE_QUOTA_CONFIRMATION_REQUIRED';
+
+    /**
+     * Scheduling Spec §8.4, §8.5 — an explicit requested time that falls before
+     * the duty effectively starts: the planned start while the duty has not
+     * started, `actual_started_at` once it has. Refused outright, never
+     * redirected.
+     */
+    case REQUESTED_TIME_BEFORE_SESSION_START = 'REQUESTED_TIME_BEFORE_SESSION_START';
+
+    /**
+     * Scheduling Spec v12 §8.4 — a staff booking named a place (`slot_key`)
+     * from the available-slots list that a booking can no longer take: it was
+     * taken meanwhile, its time has passed, or it does not belong to the
+     * session. Nothing was created. A normal outcome of a snapshot list, not a
+     * dead end: the client re-fetches the list and the employee chooses again.
+     */
+    case SLOT_NO_LONGER_AVAILABLE = 'SLOT_NO_LONGER_AVAILABLE';
+
+    /**
      * A staff-submitted phone correction resolved to a different, existing
      * active patient with prior history. Not a refusal: the response carries
      * that patient's identity so staff can decide, and the same request with
@@ -154,16 +188,20 @@ enum ApiErrorCode: string
             self::PATIENT_BANNED,
             self::OVER_CAPACITY_CONFIRMATION_REQUIRED,
             self::CURRENT_PATIENT_EXISTS,
+            self::SESSION_ACTIVATION_REQUIRED,
             self::POSTPONE_CONFIRMATION_REQUIRED,
             self::POSTPONE_WOULD_MOVE_EARLIER,
             self::VISIT_ALREADY_FINISHED,
             self::SCHEDULE_DRIFT_CONFIRMATION_REQUIRED,
+            self::ADVANCE_QUOTA_CONFIRMATION_REQUIRED,
             self::POSTPONE_SCHEDULE_DRIFT_CONFIRMATION_REQUIRED,
             self::POSTPONE_TIME_IN_PAST,
             self::IDENTITY_RELINK_CONFIRMATION_REQUIRED,
             self::IDENTITY_RELINK_TARGET_ALREADY_BOOKED,
-            self::IDENTITY_CORRECTION_NOT_ALLOWED => 409,
-            self::REQUESTED_TIME_IN_PAST => 422,
+            self::IDENTITY_CORRECTION_NOT_ALLOWED,
+            self::SLOT_NO_LONGER_AVAILABLE => 409,
+            self::REQUESTED_TIME_IN_PAST,
+            self::REQUESTED_TIME_BEFORE_SESSION_START => 422,
             self::RATE_LIMITED => 429,
             self::SCHEDULING_RULE_NOT_SPECIFIED => 501,
             self::SERVER_ERROR => 500,

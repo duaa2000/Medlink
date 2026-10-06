@@ -180,18 +180,18 @@
   /**
    * Row actions.
    *
-   * Calling a patient in and starting their examination are gated on
-   * `is_started`: until an employee has confirmed the doctor arrived, nothing
-   * in the session has begun, and a status change would claim otherwise.
-   * Cancelling and postponing stay available — those are reception work and
-   * do not depend on the doctor being in the room.
+   * "Examine now" is offered on every waiting appointment, whatever state the
+   * session is in. Whether the doctor has arrived or intake is paused is the
+   * server's call, not the browser's: it answers with a confirmation that
+   * starts or resumes the session together with the examination
+   * (examineNow() below), so there is no dead, disabled button to explain.
+   * Cancelling and postponing are reception work and never depend on the
+   * doctor being in the room.
    */
   function actionsFor(visit) {
     if (Ui.isTerminal(visit.status)) return [];
 
     const actions = [];
-    const started = Boolean(session && session.is_started);
-    const gate = started ? false : 'ابدأ استقبال المواعيد أولاً';
 
     // There is no "call" step: any waiting, late, or (legacy) called patient
     // may be examined directly, in or out of turn — staff decide, not the
@@ -202,8 +202,7 @@
         label: 'معاينة الآن',
         icon: 'login',
         variant: '',
-        disabled: !started || busy,
-        title: gate,
+        disabled: busy,
         onClick: (target) => examineNow(target),
       });
     }
@@ -358,46 +357,98 @@
   }
 
   /**
+   * What the employee must confirm before an examination can go ahead, read
+   * from the server's 409, or null when the error is not a confirmation.
+   *
+   * Two answers exist and they can apply together (a paused session keeps its
+   * current patient), so each carries the confirmations it grants and the
+   * dialog always names everything confirming will do:
+   *
+   *  - SESSION_ACTIVATION_REQUIRED: the session has not started or is paused;
+   *    confirming starts / resumes it and then examines the patient.
+   *  - CURRENT_PATIENT_EXISTS: another patient is in the room; confirming
+   *    completes that consultation first.
+   */
+  function confirmationFor(error) {
+    if (error.status !== 409 || !error.details) return null;
+
+    const targetName = (error.details.target_patient && error.details.target_patient.name)
+      || 'المريض المحدد';
+    const current = error.details.current_patient;
+    const currentName = current ? (current.name || 'المريض الحالي') : null;
+
+    if (error.code === 'SESSION_ACTIVATION_REQUIRED') {
+      const resuming = error.details.required_action === 'resume';
+      const steps = [resuming ? 'ستُستأنف الجلسة' : 'ستبدأ الجلسة الآن'];
+      if (currentName) steps.push('وتنتهي معاينة ' + currentName);
+      steps.push('ثم تبدأ معاينة ' + targetName + '.');
+
+      return {
+        grants: currentName
+          ? { confirmSessionActivation: true, confirmEndCurrent: true }
+          : { confirmSessionActivation: true },
+        dialog: {
+          title: resuming ? 'استئناف الجلسة ومعاينة المريض؟' : 'بدء الجلسة ومعاينة المريض؟',
+          body: steps.join('، '),
+          confirmLabel: resuming ? 'استئناف ومعاينة' : 'بدء ومعاينة',
+        },
+      };
+    }
+
+    if (error.code === 'CURRENT_PATIENT_EXISTS') {
+      return {
+        grants: { confirmEndCurrent: true },
+        dialog: {
+          title: 'إنهاء المعاينة الحالية؟',
+          body: 'سينهي هذا استشارة ' + (currentName || 'المريض الحالي')
+            + ' ويبدأ استشارة ' + targetName + '.',
+          confirmLabel: 'تأكيد',
+        },
+      };
+    }
+
+    return null;
+  }
+
+  /**
+   * One examination request, retried with the confirmations the employee grants.
+   * Stops (rethrows) if the server asks again for something already confirmed,
+   * so a server-side regression can never trap the screen in a dialog loop.
+   */
+  function attemptExamination(visit, confirmations) {
+    return Api.examineNow(visit.id, confirmations).then((res) => {
+      Ui.toast(res.message || 'بدأت معاينة المريض.');
+    }).catch((error) => {
+      const confirmation = confirmationFor(error);
+      const alreadyGranted = confirmation
+        && Object.keys(confirmation.grants).every((key) => confirmations[key]);
+      if (!confirmation || alreadyGranted) throw error;
+
+      return Ui.dialog(confirmation.dialog).then((confirmed) => {
+        if (!confirmed) return null;
+        return attemptExamination(visit, Object.assign({}, confirmations, confirmation.grants));
+      });
+    });
+  }
+
+  /**
    * Make `visit` the session's current patient. Replaces the old call step —
    * there is no intermediate status, and nothing here decides who is next; the
-   * request itself can target any eligible visit, in or out of turn.
-   *
-   * A CURRENT_PATIENT_EXISTS response is not a failure: another visit is
-   * already being examined, and the confirmation names both patients so staff
-   * see exactly what confirming will end and start before they do.
+   * request itself can target any eligible visit, in or out of turn. Everything
+   * the request implies beyond the examination itself (starting or resuming the
+   * session, ending the current patient) is named in a dialog first.
    */
   function examineNow(visit) {
     if (busy) return null;
 
-    return withBusy(
-      Api.examineNow(visit.id).then((res) => {
-        Ui.toast(res.message || 'بدأت معاينة المريض.');
-      }).catch((error) => {
-        if (error.status === 409 && error.code === 'CURRENT_PATIENT_EXISTS' && error.details) {
-          const currentName = error.details.current_patient && error.details.current_patient.name;
-          const targetName = error.details.target_patient && error.details.target_patient.name;
-
-          return Ui.dialog({
-            title: 'إنهاء المعاينة الحالية؟',
-            body: 'سينهي هذا استشارة ' + (currentName || 'المريض الحالي')
-              + ' ويبدأ استشارة ' + (targetName || 'المريض المحدد') + '.',
-            confirmLabel: 'تأكيد',
-          }).then((confirmed) => {
-            if (!confirmed) return null;
-            return Api.examineNow(visit.id, true).then((res) => {
-              Ui.toast(res.message || 'بدأت معاينة المريض.');
-            });
-          });
-        }
-
-        throw error;
-      })
-    );
+    return withBusy(attemptExamination(visit, {}));
   }
 
   function cancel(visit) {
     return Ui.askCancellationReason(visit).then((reason) => {
-      if (!reason) return null;
+      // `null` is the employee backing out; an empty reason is a confirmed
+      // cancellation without one (STAFF_API_DOCS.md §8.2).
+      if (reason === null) return null;
       return withBusy(
         Api.cancelVisit(visit.id, reason).then((res) => {
           Ui.toast(res.message || 'تم إلغاء الموعد.');

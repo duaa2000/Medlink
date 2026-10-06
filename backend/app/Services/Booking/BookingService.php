@@ -5,8 +5,9 @@ namespace App\Services\Booking;
 use App\Enums\BookingChannel;
 use App\Enums\ChannelRefusal;
 use App\Enums\PlacementRefusal;
-use App\Enums\PlacementRoute;
+use App\Enums\SessionDay;
 use App\Events\CapacityThresholdReached;
+use App\Exceptions\Booking\AdvanceQuotaConfirmationRequiredException;
 use App\Exceptions\Booking\BookingRefusedException;
 use App\Exceptions\Booking\DuplicateAttendeeException;
 use App\Exceptions\Booking\OverCapacityConfirmationRequiredException;
@@ -21,6 +22,7 @@ use App\Services\Scheduling\PlacementResult;
 use App\Services\Scheduling\PositionClaimService;
 use App\Services\Scheduling\SessionPlacement;
 use App\Services\Scheduling\SessionPlacementBuilder;
+use App\Services\Sessions\SessionSchedule;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -54,6 +56,8 @@ class BookingService
         private readonly PatientIdentityResolver $identity,
         private readonly AttendeeNameNormalizer $names,
         private readonly RealtimeNotifier $realtime,
+        private readonly StaffPlacementChannelResolver $staffChannels,
+        private readonly SessionSchedule $schedule,
     ) {}
 
     public function create(BookingRequest $request, ?CarbonImmutable $now = null): Visit
@@ -77,7 +81,15 @@ class BookingService
             $clinic = $session->clinic;
             $assessment = $this->capacity->assess($session);
 
-            $channel = $this->determineChannel($request, $session, $clinic, $now, $assessment);
+            // Staff and patients differ in their gate, not in their
+            // classification (§7.7), so they are decided by separate paths.
+            $staffChannels = $request->isStaffBooking()
+                ? $this->staffChannels->resolve($session, $clinic, $now)
+                : null;
+
+            $channel = $staffChannels !== null
+                ? $staffChannels->channel
+                : $this->determinePatientChannel($session, $clinic, $now, $assessment);
 
             $attendeeName = $request->attendeeName ?? $request->patient->full_name;
             $clinicPatient = $this->identity->clinicRecordFor($clinic, $request->patient);
@@ -85,40 +97,22 @@ class BookingService
 
             $this->assertAttendeeNotAlreadyBooked($session, (int) $clinicPatient->id, $normalized, $attendeeName);
             $this->assertCapacityPermits($request, $assessment);
+            $overAdvanceQuota = $this->advanceQuotaExceededByStaff($request, $session, $staffChannels);
             $this->assertRequestedTimeNotInPast($request, $now);
 
-            $sessionPlacement = $this->placements->forSession($session);
+            $sessionPlacement = $this->placements->forSession($session, $now);
 
-            $placement = $this->claim->claim(
-                $sessionPlacement,
-                $now,
-                $request->requestedTime,
-                // §9: "A clinic employee may add a patient manually at any
-                // time, including after the Daily window has closed and after
-                // the session has passed its planned end." Two situations leave
-                // the map with nothing to give — every position claimed (an
-                // over-capacity addition, §18.4) and every position already
-                // elapsed (a late-in-the-day walk-in) — and staff must be able
-                // to add in both. A patient has no such guarantee and is
-                // refused, which is why this turns on the actor.
-                mayExtendBeyondMap: $request->isStaffBooking(),
-                // §8.4 route (c): the forward search may only take a position
-                // this channel is allowed to hold, which is what spreads
-                // Advance across the session instead of clustering it (§6.3.2).
-                channel: $channel,
-                confirmProposedAlternative: $request->confirmScheduleDrift,
-            );
+            $this->assertRequestedTimeAfterEffectiveStart($request, $session, $sessionPlacement);
 
-            if ($placement->needsConfirmation()) {
-                throw ScheduleDriftConfirmationRequiredException::forAlternative(
-                    $placement->proposedAlternative,
-                    $sessionPlacement->nominalTimeFor($placement->proposedAlternative->position),
-                );
-            }
+            $placement = $this->claimPlace($request, $sessionPlacement, $now, $staffChannels, $channel, $overAdvanceQuota);
 
             if (! $placement->isPlaced()) {
                 throw BookingRefusedException::placement($placement->refusal);
             }
+
+            $slotBaseline = $this->requestedSlotTimeFor($sessionPlacement, $request->requestedTime, $placement);
+
+            $this->assertPlacementConfirmed($request, $sessionPlacement, $placement, $channel, $slotBaseline);
 
             $visit = Visit::query()->create([
                 'clinic_id' => $session->clinic_id,
@@ -140,7 +134,7 @@ class BookingService
                 // must be normalized explicitly, or its stored instant would
                 // silently disagree with its own displayed clock digits by the
                 // clinic's UTC offset the moment it round-trips through the DB.
-                'requested_slot_time' => $this->requestedSlotTimeFor($session, $sessionPlacement, $request->requestedTime, $placement)?->utc(),
+                'requested_slot_time' => $slotBaseline?->utc(),
                 'booked_by_staff_id' => $request->bookedByStaff?->id,
                 'attendee_name' => $request->attendeeName,
                 // Always populated, even for a self-booking: MySQL permits many
@@ -179,87 +173,204 @@ class BookingService
     }
 
     /**
-     * Spec §12.2b — the literal clock-time input a directed/gap-inserted rank's
-     * Expected Time is derived from. Null for every ordinary forward-search
-     * (route c) placement, including the case where a `requestedTime` was
-     * given but fell outside the session's positions and the forward search
-     * took over instead — that placement is route c in substance, and giving
-     * it a `requested_slot_time` would wrongly exclude it from the flat-Δ term
-     * every other route c appointment carries.
+     * Spec §12.2b — the literal clock-time input a rank's Expected Time is
+     * derived from: the time staff typed for a directed claim, an insertion or a
+     * vacated place, or —
+     * for an ordinary forward-search (route c) placement, including one where a
+     * `requestedTime` fell outside the session's positions and the forward
+     * search took over — the time it was promised while the session was running
+     * late (v9, `PositionClaimService::promisedTimeFor()`). Null for a route c
+     * booking made with no delay running: its slot time stays derived.
      */
     private function requestedSlotTimeFor(
-        SessionVisit $session,
         SessionPlacement $sessionPlacement,
         ?CarbonImmutable $requestedTime,
         PlacementResult $placement,
     ): ?CarbonImmutable {
-        if ($requestedTime === null) {
-            return null;
+        // A time typed by staff is kept exactly: a directed claim, an insertion
+        // (§8.5) or a vacated place taken at that time. Nothing is rounded to a
+        // slot start and no Δ is added; if the appointment ahead runs past it,
+        // the cascade publishes it later (§12.2a) and the employee confirmed
+        // that beforehand (§8.4a).
+        if ($this->claim->honoursTypedTime($placement, $requestedTime)) {
+            return $requestedTime;
         }
 
-        return match ($placement->route) {
-            // A directed slot claim snaps to the claimed position's own
-            // undelayed grid time — unchanged placement arithmetic
-            // (SessionPlacement::nominalTimeFor()), now also the rank's
-            // nominal_slot_time, with no Δ term added.
-            PlacementRoute::DirectedSlotClaim => $sessionPlacement->nominalTimeFor((int) $placement->position),
-            // A gap insertion has no position and so no grid to snap to
-            // (§12.1a); its baseline is the literal requested time as typed,
-            // shifted later only when Decision B's same-gap spacing rule
-            // (§12.7 rules 1/3, scoped to this gap) requires it.
-            PlacementRoute::GapInsertion => $this->claim->resolveGapInsertionTime(
-                $requestedTime,
-                $this->existingGapSiblingTimes($session, (int) $placement->sortKey),
-                $session->consultationDurationMinutes(),
-            ),
-            default => null,
-        };
+        // Anything else keeps the time it was promised while the session was
+        // running late (§12.2b, v9) — or none, when it was not.
+        return $this->claim->promisedTimeFor($sessionPlacement, $placement);
     }
 
     /**
-     * The `requested_slot_time` of every live visit already inserted into the
-     * same gap as `$sortKey` — Decision B's comparison set, scoped to the gap
-     * only (§8.5's originally-adjacent pair this key falls between).
+     * Spec §8.4 / §8.5 — nothing the employee did not see is ever applied.
      *
-     * @return list<CarbonImmutable>
+     * Collects everything that makes the placement differ from the request
+     * (an extra appointment instead of the typed time, a booking placed after
+     * the appointment that overlaps the typed time, an Advance booking past the
+     * planned end) and,
+     * unless the employee has already confirmed *this* outcome, stops with a
+     * confirmation that says exactly what will happen. Only staff can reach
+     * any of these: a patient never types a time and is refused instead.
      */
-    private function existingGapSiblingTimes(SessionVisit $session, int $sortKey): array
-    {
-        $low = intdiv($sortKey, SessionPlacement::KEY_STEP) * SessionPlacement::KEY_STEP;
-        $high = $low + SessionPlacement::KEY_STEP;
+    private function assertPlacementConfirmed(
+        BookingRequest $request,
+        SessionPlacement $sessionPlacement,
+        PlacementResult $placement,
+        BookingChannel $channel,
+        ?CarbonImmutable $slotBaseline,
+    ): void {
+        if (! $request->isStaffBooking()) {
+            return;
+        }
 
-        // ->get()->pluck() (Collection::pluck), never Builder::pluck(): the
-        // latter can bypass the model's `requested_slot_time` datetime cast
-        // and return a naive value, silently losing the clinic's timezone
-        // offset and comparing against the wrong instant.
-        return Visit::query()
-            ->where('session_visit_id', $session->id)
-            ->where('status', '!=', 'cancelled')
-            ->whereNotNull('requested_slot_time')
-            ->whereBetween('sort_key', [$low + 1, $high - 1])
-            ->get(['requested_slot_time'])
-            ->pluck('requested_slot_time')
-            ->map(static fn ($time): CarbonImmutable => CarbonImmutable::parse($time))
-            ->all();
+        $adjustments = $placement->adjustments;
+
+        $overlap = $this->claim->overlapAdjustment($sessionPlacement, $placement, $request->requestedTime);
+
+        if ($overlap !== null) {
+            $adjustments[] = $overlap;
+        }
+
+        $outsideWindow = $this->claim->windowAdjustment($sessionPlacement, $placement, $channel, $request->requestedTime);
+
+        if ($outsideWindow !== null) {
+            $adjustments[] = $outsideWindow;
+        }
+
+        if ($adjustments === []) {
+            return;
+        }
+
+        $shownTime = $this->claim->shownTimeFor($sessionPlacement, $placement, $slotBaseline);
+
+        if ($this->isConfirmedFor($request, $shownTime)) {
+            return;
+        }
+
+        throw ScheduleDriftConfirmationRequiredException::forPlacement(
+            $adjustments,
+            $shownTime,
+            $placement,
+            $request->requestedTime,
+        );
     }
 
     /**
-     * §7.7 — the channel follows the selected session and the creation time,
-     * never the creator. Staff are held to the same classification but not to
-     * the patient's gate: they may add at any time (§7.4, §9).
+     * A confirmation is honoured only for the outcome the employee was shown.
+     * When the client echoes that outcome's time, it must still be the outcome
+     * recomputed under the session lock; if it moved in the meantime the
+     * employee is asked again rather than confirming something they never saw.
      */
-    private function determineChannel(
+    private function isConfirmedFor(BookingRequest $request, CarbonImmutable $shownTime): bool
+    {
+        if (! $request->confirmScheduleDrift) {
+            return false;
+        }
+
+        return $request->confirmedPlacementTime === null
+            || $request->confirmedPlacementTime->equalTo($shownTime);
+    }
+
+    /**
+     * Spec §7.7, §18.1 — a staff booking classified Advance when the Advance
+     * quota is already used up is warned about and proceeds only on explicit
+     * confirmation. Patients never reach this: they are refused by the channel
+     * decision. Returns whether the booking is past the quota.
+     */
+    private function advanceQuotaExceededByStaff(
         BookingRequest $request,
+        SessionVisit $session,
+        ?StaffPlacementChannels $staffChannels,
+    ): bool {
+        if ($staffChannels === null || ! $staffChannels->pastAdvanceQuota()) {
+            return false;
+        }
+
+        if (! $request->confirmAdvanceQuota) {
+            throw AdvanceQuotaConfirmationRequiredException::forQuota(
+                (int) $staffChannels->advanceQuota,
+                $staffChannels->advanceHeld,
+                (int) $session->max_patients,
+            );
+        }
+
+        return true;
+    }
+
+    /**
+     * Where the booking sits: a place the employee chose from the offered list
+     * (Spec v12, route (c′)), a typed time or none (§8.3, §8.4).
+     *
+     * A chosen place is looked up among the places the session offers *now*,
+     * under the lock, for the same channel the list was cut for — so what was
+     * listed can be booked, and what is no longer there is refused.
+     */
+    private function claimPlace(
+        BookingRequest $request,
+        SessionPlacement $sessionPlacement,
+        CarbonImmutable $now,
+        ?StaffPlacementChannels $staffChannels,
+        BookingChannel $channel,
+        bool $overAdvanceQuota,
+    ): PlacementResult {
+        // §8.3.2: a staff booking with no time may take the place a cancelled
+        // insertion left, and stays unnumbered like any insertion. A patient is
+        // never left without a number.
+        $mayReuseVacatedInsertion = $request->isStaffBooking() && ! $request->mustReceiveQueueNumber;
+
+        if ($request->chosenSlotKey !== null && $staffChannels !== null) {
+            return $this->claim->claimChosenPlace(
+                $sessionPlacement,
+                $now,
+                $request->chosenSlotKey,
+                $staffChannels->offeredChannel(),
+                mayExtendBeyondMap: true,
+                mayReuseVacatedInsertion: $mayReuseVacatedInsertion,
+            );
+        }
+
+        return $this->claim->claim(
+            $sessionPlacement,
+            $now,
+            $request->requestedTime,
+            // §9: "A clinic employee may add a patient manually at any
+            // time, including after the Daily window has closed and after
+            // the session has passed its planned end." Two situations leave
+            // the map with nothing to give — every position claimed (an
+            // over-capacity addition, §18.4) and every position already
+            // elapsed (a late-in-the-day walk-in) — and staff must be able
+            // to add in both. A patient has no such guarantee and is
+            // refused, which is why this turns on the actor.
+            mayExtendBeyondMap: $request->isStaffBooking(),
+            // §8.4 route (c): the forward search may only take a position
+            // this channel is allowed to hold, which is what spreads
+            // Advance across the session instead of clustering it (§6.3.2).
+            // A staff booking past the Advance quota stays Advance but
+            // takes any free position, like a Daily booking would: the
+            // quota's own positions are by definition used up.
+            channel: $overAdvanceQuota ? BookingChannel::Daily : $channel,
+            // §7.7: a patient's Advance booking must start inside the
+            // planned duty. Staff are asked to confirm instead, below.
+            enforceAdvanceWindow: ! $request->isStaffBooking(),
+            mayReuseVacatedInsertion: $mayReuseVacatedInsertion,
+        );
+    }
+
+    /**
+     * §7.7 — the patient's channel follows the selected session and the
+     * creation time. Patients are held to the Daily gate that staff are not
+     * (invariant 16); the staff half of classification is
+     * `StaffPlacementChannelResolver`, shared with the available-slots list.
+     */
+    private function determinePatientChannel(
         SessionVisit $session,
         ?Clinic $clinic,
         CarbonImmutable $now,
         CapacityAssessment $assessment,
     ): BookingChannel {
-        $timezone = $clinic?->timezone ?: config('app.timezone');
-        $sessionDate = CarbonImmutable::parse(substr((string) $session->session_date, 0, 10), $timezone);
-        $today = $now->setTimezone($timezone)->startOfDay();
+        $day = $this->schedule->dayOf((string) $session->session_date, $clinic?->timezone, $now);
 
-        if ($sessionDate->lessThan($today)) {
+        if ($day === SessionDay::Past) {
             throw BookingRefusedException::channel(ChannelRefusal::SessionDateInPast);
         }
 
@@ -272,19 +383,12 @@ class BookingService
             $capacityRemaining,
         );
 
-        $isFuture = $sessionDate->greaterThan($today);
-
-        $decision = $request->isStaffBooking()
-            ? $this->channels->forStaff(
-                $isFuture,
-                $this->window->hasOpened($clinic, (string) $session->session_date, (string) $session->start_time, Carbon::parse($now->toIso8601String())),
-            )
-            : $this->channels->forPatient(
-                $isFuture,
-                $windowState,
-                $this->advanceCapacityRemains($session, $assessment),
-                $capacityRemaining,
-            );
+        $decision = $this->channels->forPatient(
+            $day === SessionDay::Future,
+            $windowState,
+            $this->advanceCapacityRemains($session, $assessment),
+            $capacityRemaining,
+        );
 
         if (! $decision->isAllowed()) {
             throw BookingRefusedException::channel($decision->refusal);
@@ -309,13 +413,7 @@ class BookingService
             return true;
         }
 
-        $advanceHeld = Visit::query()
-            ->where('session_visit_id', $session->id)
-            ->where('booking_channel', BookingChannel::Advance->value)
-            ->where('status', '!=', 'cancelled')
-            ->count();
-
-        return $advanceHeld < (int) $quota;
+        return $this->capacity->advanceHeld($session) < (int) $quota;
     }
 
     /**
@@ -354,6 +452,35 @@ class BookingService
         }
 
         throw BookingRefusedException::placement(PlacementRefusal::RequestedTimeInPast);
+    }
+
+    /**
+     * Spec §8.4, §8.5 — a requested time must fall after the duty effectively
+     * starts. While the duty has not started that is the planned start (a
+     * plan is all there is); once it has started, strictly after
+     * `actual_started_at`. Refused outright, never redirected to forward
+     * search: the employee named a specific clock time.
+     */
+    private function assertRequestedTimeAfterEffectiveStart(
+        BookingRequest $request,
+        SessionVisit $session,
+        SessionPlacement $sessionPlacement,
+    ): void {
+        $requested = $request->requestedTime;
+
+        if ($requested === null) {
+            return;
+        }
+
+        $startedAt = $session->actual_started_at;
+
+        $tooEarly = $startedAt !== null
+            ? $requested->lessThanOrEqualTo(CarbonImmutable::parse($startedAt))
+            : $requested->lessThan($sessionPlacement->plannedStart);
+
+        if ($tooEarly) {
+            throw BookingRefusedException::placement(PlacementRefusal::RequestedTimeBeforeSessionStart);
+        }
     }
 
     /**

@@ -196,8 +196,8 @@ cancelled — by the patient themselves or by clinic staff.
 |---|---|
 | `change_type` | `booked`, `status_changed`, `cancelled`, or `postponed` |
 | `status` | Uses the **same patient-facing status set as `PATIENT_API_DOCS.md` §7.5/§9** — the internal `deferred` status is always shown as `late`, exactly as on the REST contract. Never `deferred`. |
-| `queue_number` | May be absent/`null` if not yet assigned — same unassigned case as the REST contract (`PATIENT_API_DOCS.md` §7.5) |
-| `expected_time` | Same derivation as the REST contract; only ever moves later, never earlier |
+| `queue_number` | May be absent/`null`, in **three different situations — decide from `status`, never from the `null` alone:** (1) *not yet assigned* — the unnumbered-staff-insertion case of the REST contract (`PATIENT_API_DOCS.md` §7.5), which only ever concerns a waiting appointment (`booked` / `late`); (2) a `cancelled` event, because a vacated appointment gives its number back to the place (Spec v8); (3) *(Spec v11, 2026-10-05)* a `status_changed` to `in_progress` for an appointment **examined out of turn**, which gave up its place and number by going in ahead of others — here `null` is **not** "not yet assigned" (see below) |
+| `expected_time` | Same derivation as the REST contract; only ever moves later, never earlier. `null` when nothing is expected of the appointment: it is `cancelled` or finished, or *(Spec v11)* it is `in_progress` after being examined out of turn |
 | `actor` | Who made the change — `patient` (the patient's own action) or `staff` |
 
 **`postponed`** means the clinic moved this appointment later (`STAFF_API_DOCS.md` §7.7). It always
@@ -205,6 +205,45 @@ arrives as a pair: `postponed` for the appointment being replaced, then `booked`
 carries a **new** `queue_number` and a later `expected_time`, whether the move is to a later hour the same
 day or to another day. Show the new appointment; the postponed one is finished.
 **A patient never postpones**; their own action remains cancellation.
+
+**Examined out of turn — `status_changed` to `in_progress` with a `null` number and a `null`
+time.** *(New in Spec v11, 2026-10-05.)* When clinic staff take a waiting appointment into
+the room ahead of others who are still waiting, that appointment's event reads:
+
+```json
+{
+  "event": "visit.changed",
+  "change_type": "status_changed",
+  "visit_id": 4821,
+  "clinic_id": 12,
+  "patient_id": 901,
+  "session_id": 355,
+  "status": "in_progress",
+  "queue_number": null,
+  "expected_time": null,
+  "actor": { "type": "staff", "id": 7 },
+  "occurred_at": "2026-08-26T09:20:03+03:00"
+}
+```
+
+- **`null` here is not "not yet assigned".** The patient gave up their place and number by
+  going in ahead of the others. Do **not** show *"Queue number will be assigned when you are
+  called."* — the patient is with the doctor. Show the existing `in_progress` copy (*"you
+  are now with the doctor"*), no number, and "—" for the time. The rule is by status:
+  `queue_number: null` on a waiting appointment (`booked` / `late`) means "assigned when
+  called"; on `in_progress` it means the patient is in the room; on `completed`, `cancelled`
+  and `no_show` there is no waiting copy at all.
+- **Same appointment.** `visit_id` is unchanged, and there is **no** replacement appointment
+  and no `booked` event for it — unlike a postponement (`postponed`, then `booked` with a
+  new `visit_id`, above). Keep tracking the same `visit_id`. Its later `completed` event
+  also carries `queue_number: null` and `expected_time: null`.
+- **The number can reappear on someone else.** The place the patient left can be taken by
+  the clinic's next booking, and that new appointment (a different `visit_id`) receives the
+  place's number. Match events by `visit_id`, never by number.
+- A patient who is simply next — nobody waiting sits ahead of them — keeps their number and
+  place, so their `in_progress` event carries them as usual. An unnumbered staff insertion
+  that reaches the room in its turn also reads `in_progress` with `queue_number: null`;
+  render it the same way.
 
 ### 7.2 `session.queue_recalculated`
 
@@ -234,6 +273,20 @@ client cannot tell, and does not need to, which trigger caused it.
 On the patient channel, `changes` contains exactly one entry — this patient's own line. The
 array shape is kept identical to the clinic-wide staff version (`STAFF_SSE_DOCS.md` §7.3) so
 client code can share a parser.
+
+**Patients behind an out-of-turn consultation.** *(New in Spec v11, 2026-10-05.)* When
+clinic staff take a patient into the room ahead of others who are still waiting (§7.1), that
+consultation occupies the doctor for its full duration, so every appointment whose slot
+overlaps it is moved **later** — never earlier. Each such patient receives this event with
+an entry for **their own** visit carrying the later `expected_time`; a patient the push does
+not reach (an unclaimed position in the queue absorbs it) receives nothing. The patient
+examined out of turn is **not** in `changes` — their own change arrives as the
+`visit.changed` event of §7.1. Nothing else is sent for the later time: no new event type
+and no push notification. Example (15-minute consultations, clock 09:20): the patient shown
+09:30 receives `09:35`, the patient shown 09:45 receives `09:50`, and the patient shown
+10:30 behind an empty position receives nothing. While the out-of-turn consultation outlasts
+its assumed duration, the times behind it keep moving with the clock, and the periodic sweep
+of §2 delivers those as the same event.
 
 There is no `session.lifecycle_changed` event on the patient channel. Session lifecycle actions
 (start, pause, resume, completion, day cancellation) are staff-only events — see
@@ -328,6 +381,7 @@ the browser's built-in retry.
 
 | Version | Date | Change |
 |---|---|---|
+| **v4 (Spec v11)** | **2026-10-05** | **An appointment examined out of turn.** `visit.changed` for a `status_changed` to `in_progress` may carry `queue_number: null` **and** `expected_time: null` — the patient gave up their place and number by going in ahead of others who were still waiting. `null` there is not "not yet assigned": decide from `status` (§7.1). It is the same `visit_id` — there is no replacement appointment, unlike `postponed` followed by `booked`. `session.queue_recalculated` now also reaches the patients pushed later by such a consultation (an entry for their own visit with a later `expected_time`; §7.2). **No new event type, no new field, no push notification.** The §7.1 field table is updated to match. **Corrections in the same pass:** the v2 entry's account of postponement was stale and is annotated in place — a postponed patient always receives a new `queue_number`, and both same-day and different-day moves arrive as `postponed` then `booked`, never `cancelled`. |
 | **v3** | **2026-09-20** | **`session.queue_recalculated` may now be triggered by a periodic sweep, not only by a database commit.** §2 and §7.2 both note the new trigger: `sessions:broadcast-live-delay-ticks` recomputes Expected Time every minute for a session with a currently-overrunning in-progress consultation (the only case where a patient's own `expected_time` can move with no mutation to hang an event off), and fires this identical event, with the identical payload shape, when it does. No new event type, no new field, no client-visible difference from a mutation-triggered occurrence. |
-| v2 draft | 2026-09-09 | **`postponed` added to `visit.changed`.** Postponement is now contracted in `STAFF_API_DOCS.md` §7.7, so the "No postponement events yet" non-goal is removed. A `postponed` event means the clinic moved the appointment later; `queue_number` is unchanged for a same-day move, while a move to another day arrives as `cancelled` for the old appointment and `booked` for the new one. Patients still cannot postpone — their own action remains cancellation. No other event, field, or connection behaviour changed. |
+| v2 draft | 2026-09-09 | **`postponed` added to `visit.changed`.** Postponement is now contracted in `STAFF_API_DOCS.md` §7.7, so the "No postponement events yet" non-goal is removed. A `postponed` event means the clinic moved the appointment later; `queue_number` is unchanged for a same-day move, while a move to another day arrives as `cancelled` for the old appointment and `booked` for the new one. *(Corrected 2026-10-05: both halves of that sentence are stale. Since Scheduling Spec v6.2 (2026-09-12) a postponed patient **always** receives a new `queue_number`, same day or another day, and the implementation always publishes `postponed` for the old appointment followed by `booked` for the new one — for a move to another day as well — and never `cancelled`. See §7.1.)* Patients still cannot postpone — their own action remains cancellation. No other event, field, or connection behaviour changed. |
 | v1 draft | 2026-08-26 | Initial contract: ticket-based authentication, `visit.changed` and `session.queue_recalculated` events, connection lifecycle, and client notes for Flutter and Blade/JS. |

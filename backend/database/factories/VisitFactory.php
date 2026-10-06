@@ -111,6 +111,19 @@ class VisitFactory extends Factory
         ]);
     }
 
+    /**
+     * A patient examined out of turn (Scheduling Spec v11 §10): in the room, but
+     * the place and the number they held were released. The row keeps its
+     * `sort_key` as the memory of the place, so the next booking may share it.
+     */
+    public function placeReleased(): self
+    {
+        return $this->inProgress()->state(fn () => [
+            'place_released_at' => now(),
+            'queue_number' => null,
+        ]);
+    }
+
     public function completed(): self
     {
         return $this->state(fn () => [
@@ -133,7 +146,9 @@ class VisitFactory extends Factory
 
     /**
      * Cancellation is a status change, never a soft delete: the row keeps its
-     * queue_number so no one else is renumbered (Booking Policy §11).
+     * key so the place stays in the queue and no one else is renumbered
+     * (Booking Policy §11). It gives up its queue_number (Spec §8.3.2); the
+     * Visit model releases it on save.
      */
     public function cancelled(string $reason = 'اعتذر المريض'): self
     {
@@ -168,9 +183,19 @@ class VisitFactory extends Factory
      */
     private function nextQueueNumber(int $sessionVisitId): int
     {
-        return ((int) Visit::query()
+        // Also past the highest position taken, not only the highest number
+        // held: a vacated row keeps its key but holds no number (Spec §8.3.2),
+        // so the numbers alone would hand the next row a number below its own
+        // position.
+        $highestNumber = (int) Visit::query()
             ->where('session_visit_id', $sessionVisitId)
-            ->max('queue_number')) + 1;
+            ->max('queue_number');
+
+        $highestPosition = intdiv((int) Visit::query()
+            ->where('session_visit_id', $sessionVisitId)
+            ->max('sort_key'), SessionPlacement::KEY_STEP);
+
+        return max($highestNumber, $highestPosition) + 1;
     }
 
     /**
