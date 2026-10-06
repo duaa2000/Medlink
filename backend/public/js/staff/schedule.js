@@ -269,7 +269,9 @@
 
   function cancel(visit) {
     return Ui.askCancellationReason(visit).then((reason) => {
-      if (!reason) return null;
+      // `null` is the employee backing out; an empty reason is a confirmed
+      // cancellation without one (STAFF_API_DOCS.md §8.2).
+      if (reason === null) return null;
       return withBusy(
         Api.cancelVisit(visit.id, reason).then((res) => {
           Ui.toast(res.message || 'تم إلغاء الموعد.');

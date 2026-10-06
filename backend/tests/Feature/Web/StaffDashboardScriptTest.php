@@ -97,43 +97,77 @@ class StaffDashboardScriptTest extends TestCase
         $this->assertStringContainsString("'/visits/' + id + '/examine-now'", $api);
     }
 
-    public function test_the_intake_control_drives_the_servers_pause_and_resume(): void
-    {
-        $api = $this->script('staff/api.js');
-        $toggle = $this->functionBody($this->script('staff/dashboard.js'), 'toggleIntake');
-
-        $this->assertStringContainsString("'/sessions/' + id + '/pause'", $api);
-        $this->assertStringContainsString("'/sessions/' + id + '/resume'", $api);
-        $this->assertStringContainsString('Api.pauseSession(', $toggle);
-        $this->assertStringContainsString('Api.resumeSession(', $toggle);
-        $this->assertStringContainsString("session.status === 'paused'", $toggle, 'The label follows the server, never a local toggle.');
-        $this->assertStringContainsString('Ui.dialog(', $toggle, 'Pausing blocks bookings, so it asks first.');
-    }
-
-    public function test_the_intake_control_is_shown_only_while_the_session_is_running(): void
-    {
-        $controls = $this->functionBody($this->script('staff/dashboard.js'), 'renderSessionControls');
-
-        $this->assertStringContainsString('session.is_started', $controls);
-        $this->assertStringContainsString("session.status === 'open'", $controls);
-        $this->assertStringContainsString("session.status === 'paused'", $controls);
-    }
-
-    public function test_the_shell_places_the_intake_control_above_the_current_patient_card_on_the_left(): void
+    public function test_the_home_page_no_longer_offers_to_stop_or_resume_reception(): void
     {
         $staff = ClinicStaff::factory()->create(['status' => 'active']);
 
         $html = $this->actingAs($staff, 'staff_web')
             ->get('/staff/dashboard')
             ->assertOk()
-            ->assertSee('id="mlPauseButton"', false)
+            ->assertDontSee('id="mlPauseButton"', false)
+            ->assertDontSee('id="mlSessionControls"', false)
+            ->assertDontSee('إيقاف الاستقبال مؤقتاً')
+            ->assertDontSee('استئناف الاستقبال')
             ->getContent();
 
-        $this->assertLessThan(strpos($html, 'id="mlNowCard"'), strpos($html, 'id="mlSessionControls"'));
-        $this->assertLessThan(strpos($html, 'id="mlQueueCard"'), strpos($html, 'id="mlSessionControls"'));
+        // What the page is for is untouched.
+        foreach (['mlSummaryRow', 'mlStartButton', 'mlNowCard', 'mlQueueCard'] as $id) {
+            $this->assertStringContainsString('id="'.$id.'"', $html);
+        }
 
-        // RTL page: `ms-auto` is what puts it on the visual left.
-        $this->assertMatchesRegularExpression('/class="ms-auto"\s+id="mlSessionControls"\s+hidden/', $html);
+        $dashboard = $this->script('staff/dashboard.js');
+
+        foreach (['mlPauseButton', 'mlSessionControls', 'toggleIntake', 'renderSessionControls', 'Api.pauseSession', 'Api.resumeSession'] as $removed) {
+            $this->assertStringNotContainsString($removed, $dashboard);
+        }
+
+        $api = $this->script('staff/api.js');
+        $this->assertStringNotContainsString('pauseSession', $api);
+        $this->assertStringNotContainsString('resumeSession', $api);
+    }
+
+    public function test_a_session_paused_elsewhere_is_still_shown_and_can_be_resumed_by_examining_a_patient(): void
+    {
+        $dashboard = $this->script('staff/dashboard.js');
+
+        $this->assertStringContainsString("'الاستقبال متوقف مؤقتاً'", $this->functionBody($dashboard, 'renderTopbar'));
+
+        $confirmation = $this->functionBody($dashboard, 'confirmationFor');
+        $this->assertStringContainsString("'استئناف الجلسة ومعاينة المريض؟'", $confirmation);
+        $this->assertStringContainsString("error.details.required_action === 'resume'", $confirmation);
+    }
+
+    // ------------------------------------------------- cancelling an appointment
+
+    public function test_the_cancellation_dialog_makes_the_reason_optional(): void
+    {
+        $ask = $this->functionBody($this->script('staff/ui.js'), 'askCancellationReason');
+
+        $this->assertStringNotContainsString('input.required', $ask);
+        $this->assertStringNotContainsString('سبب الإلغاء مطلوب', $ask);
+        $this->assertStringContainsString("'سبب الإلغاء (اختياري)'", $ask);
+        $this->assertStringContainsString('confirmed ? input.value.trim() : null', $ask, 'Backing out is null; confirming without a reason is an empty string.');
+    }
+
+    public function test_both_cancel_buttons_treat_only_backing_out_as_no_cancellation(): void
+    {
+        foreach (['staff/dashboard.js', 'staff/schedule.js'] as $file) {
+            $cancel = $this->functionBody($this->script($file), 'cancel');
+
+            $this->assertStringContainsString('if (reason === null) return null;', $cancel, $file);
+            $this->assertStringNotContainsString('if (!reason)', $cancel, $file.': an empty reason must not abort the cancellation.');
+            $this->assertStringContainsString('Api.cancelVisit(visit.id, reason)', $cancel, $file);
+        }
+    }
+
+    public function test_the_cancel_request_omits_the_reason_when_there_is_none(): void
+    {
+        $api = $this->script('staff/api.js');
+
+        $this->assertStringContainsString(
+            "request('POST', '/visits/' + id + '/cancel', reason ? { cancellation_reason: reason } : {})",
+            $api,
+        );
     }
 
     // --------------------------------------------------- numberless appointments

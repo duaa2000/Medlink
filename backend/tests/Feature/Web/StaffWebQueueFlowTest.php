@@ -193,7 +193,7 @@ class StaffWebQueueFlowTest extends TestCase
         $this->assertSame(1, Visit::query()->count());
     }
 
-    public function test_a_staff_cancellation_requires_a_reason(): void
+    public function test_a_staff_cancellation_needs_no_reason(): void
     {
         $staff = $this->staff();
         $session = $this->sessionFor($staff);
@@ -201,9 +201,19 @@ class StaffWebQueueFlowTest extends TestCase
 
         $this->actingAs($staff, 'staff_web')
             ->postJson('/staff/api/visits/'.$visit->id.'/cancel', [])
-            ->assertStatus(422);
+            ->assertOk()
+            ->assertJsonPath('data.cancellation_reason', null);
 
-        $this->assertSame('booked', $visit->fresh()->status);
+        $fresh = $visit->fresh();
+        $this->assertSame('cancelled', $fresh->status);
+        $this->assertNull($fresh->cancellation_reason);
+    }
+
+    public function test_a_staff_cancellation_keeps_a_reason_when_one_is_given(): void
+    {
+        $staff = $this->staff();
+        $session = $this->sessionFor($staff);
+        $visit = Visit::factory()->forSession($session)->create();
 
         $this->actingAs($staff, 'staff_web')
             ->postJson('/staff/api/visits/'.$visit->id.'/cancel', [
@@ -211,7 +221,29 @@ class StaffWebQueueFlowTest extends TestCase
             ])
             ->assertOk();
 
-        $this->assertSame('cancelled', $visit->fresh()->status);
+        $fresh = $visit->fresh();
+        $this->assertSame('cancelled', $fresh->status);
+        $this->assertSame('اتصل المريض واعتذر', $fresh->cancellation_reason);
+    }
+
+    public function test_a_staff_cancellation_without_a_reason_still_refuses_another_clinics_appointment(): void
+    {
+        $foreign = Visit::factory()->forSession($this->sessionFor($this->staff()))->create();
+
+        $this->actingAs($this->staff(), 'staff_web')
+            ->postJson('/staff/api/visits/'.$foreign->id.'/cancel', [])
+            ->assertForbidden();
+
+        $this->assertSame('booked', $foreign->fresh()->status);
+    }
+
+    public function test_a_staff_cancellation_without_a_reason_still_refuses_a_guest(): void
+    {
+        $visit = Visit::factory()->forSession($this->sessionFor($this->staff()))->create();
+
+        $this->postJson('/staff/api/visits/'.$visit->id.'/cancel', [])->assertUnauthorized();
+
+        $this->assertSame('booked', $visit->fresh()->status);
     }
 
     /**

@@ -670,6 +670,8 @@ Passing `completed`, `no_show` or `cancelled` as `status` returns **`422 VALIDAT
 
 `GET /api/v1/patient/visits/{visit}` (§7.6) is unaffected: a patient may still read one of their own appointments by id in any status, which is what makes the cancellation response in §7.7 meaningful.
 
+> **`cancellation_reason` can be `null` on a cancelled appointment.** *(2026-10-06.)* A clinic may now cancel an appointment without writing a reason (`STAFF_API_DOCS.md` §8.2), so a read by id of an appointment cancelled by the clinic may return `cancellation_reason: null` — as a patient cancellation without a reason always could. Hide the "reason" line when it is `null`; do not infer anything else from it. No other field or contract changed.
+
 ```json
 {
   "success": true, "message": null, "errors": null,

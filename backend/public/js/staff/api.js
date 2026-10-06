@@ -355,10 +355,6 @@ window.MedLinkStaffApi = (function () {
     sessionVisits: (id, query) => request('GET', '/sessions/' + id + '/visits' + (query ? '?' + query : '')),
     startSession: (id, idempotencyKey) =>
       request('POST', '/sessions/' + id + '/start', {}, { 'Idempotency-Key': idempotencyKey }),
-    // STAFF_API_DOCS.md §7.4. Not idempotent-keyed: a repeat is refused with
-    // 409 SESSION_NOT_ACTIVE rather than re-applied, and the screen re-fetches.
-    pauseSession: (id) => request('POST', '/sessions/' + id + '/pause', {}),
-    resumeSession: (id) => request('POST', '/sessions/' + id + '/resume', {}),
     addVisit: (sessionId, body, idempotencyKey) =>
       request('POST', '/sessions/' + sessionId + '/visits', body, { 'Idempotency-Key': idempotencyKey }),
     postpone: (sessionId, body, idempotencyKey) =>
@@ -373,7 +369,10 @@ window.MedLinkStaffApi = (function () {
       if (confirmations && confirmations.confirmSessionActivation) body.confirm_session_activation = true;
       return request('POST', '/visits/' + id + '/examine-now', body);
     },
-    cancelVisit: (id, reason) => request('POST', '/visits/' + id + '/cancel', { cancellation_reason: reason }),
+    // STAFF_API_DOCS.md §8.2. The reason is optional: it is left out of the
+    // body when the employee wrote none, never sent as an empty string.
+    cancelVisit: (id, reason) =>
+      request('POST', '/visits/' + id + '/cancel', reason ? { cancellation_reason: reason } : {}),
     // STAFF_API_DOCS.md §8.3. `body` carries `phone`, optional
     // `attendee_name`, and `confirm_relink` once the two-step exchange is
     // confirmed — no idempotency key, this corrects existing state rather

@@ -206,6 +206,21 @@ class NotificationTriggerTest extends TestCase
         $this->assertCount(0, $this->notificationsOf(NotificationPurpose::StaffPatientCancelled));
     }
 
+    /** The reason is optional: a staff cancellation without one still tells the patient. */
+    public function test_a_staff_cancellation_without_a_reason_still_notifies_the_patient(): void
+    {
+        $session = $this->openSessionTomorrow();
+        $staff = $this->secretaryFor($session);
+        $visit = $this->book($session, Patient::factory()->create());
+
+        $cancelled = app(VisitStatusService::class)->cancelByStaff($visit, $staff, null, Carbon::now());
+
+        $this->assertSame('cancelled', $cancelled->status);
+        $this->assertNull($cancelled->cancellation_reason);
+        $this->assertCount(1, $this->notificationsOf(NotificationPurpose::Cancellation));
+        $this->assertCount(0, $this->notificationsOf(NotificationPurpose::StaffPatientCancelled));
+    }
+
     /**
      * S3 — every secretary gets their own copy, so a clinic with two does not
      * have one silently deduplicated away.

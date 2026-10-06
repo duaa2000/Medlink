@@ -723,21 +723,28 @@ window.MedLinkStaffUi = (function () {
     });
   }
 
-  /** Staff cancellations require a reason (STAFF_API_DOCS.md §8.2). */
+  /**
+   * Confirms a staff cancellation and collects its optional reason
+   * (STAFF_API_DOCS.md §8.2).
+   *
+   * Resolves `null` when the employee backs out, and the trimmed reason —
+   * possibly `''` — once they confirm. Callers must compare against `null`
+   * rather than test for truthiness, or a confirmed cancellation without a
+   * reason would be mistaken for backing out.
+   */
   function askCancellationReason(visit) {
     return new Promise((resolve) => {
       const body = el('div');
       body.appendChild(el('p', 'mb-3',
         'سيتم إلغاء موعد ' + (visit.attendee_name || (visit.patient && visit.patient.full_name) || 'المريض')
-        + '. سبب الإلغاء مطلوب.'));
+        + '. يمكنك كتابة سبب الإلغاء إن رغبت.'));
 
       const group = el('label', 'ml-input-group');
       group.appendChild(icon('edit_note'));
       const input = el('input');
       input.type = 'text';
       input.maxLength = 255;
-      input.required = true;
-      input.placeholder = 'سبب الإلغاء';
+      input.placeholder = 'سبب الإلغاء (اختياري)';
       group.appendChild(input);
       body.appendChild(group);
 
@@ -747,8 +754,7 @@ window.MedLinkStaffUi = (function () {
         confirmLabel: 'تأكيد الإلغاء',
         confirmClass: 'ml-btn-warn',
       }).then((confirmed) => {
-        const reason = input.value.trim();
-        resolve(confirmed && reason ? reason : null);
+        resolve(confirmed ? input.value.trim() : null);
       });
 
       setTimeout(() => input.focus(), 350);

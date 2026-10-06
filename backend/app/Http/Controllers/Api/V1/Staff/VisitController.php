@@ -68,7 +68,7 @@ class VisitController extends Controller
     }
 
     /**
-     * Staff cancellation. A reason is required so the action is attributable.
+     * Staff cancellation. The reason is optional.
      */
     public function cancel(CancelVisitRequest $request, Visit $visit): JsonResponse
     {
@@ -78,7 +78,7 @@ class VisitController extends Controller
         $cancelled = $this->visits->cancelByStaff(
             $visit,
             $request->user(),
-            $request->validated()['cancellation_reason'],
+            $request->validated()['cancellation_reason'] ?? null,
             $now,
         );
 

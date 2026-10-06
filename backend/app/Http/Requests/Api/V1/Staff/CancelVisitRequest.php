@@ -14,9 +14,9 @@ class CancelVisitRequest extends FormRequest
     public function rules(): array
     {
         return [
-            // Required here, unlike a patient cancellation, so a clinic-initiated
-            // cancellation is always attributable.
-            'cancellation_reason' => ['required', 'string', 'max:255'],
+            // Optional, exactly as for a patient cancellation. A blank value
+            // reaches the service as null (ConvertEmptyStringsToNull).
+            'cancellation_reason' => ['nullable', 'string', 'max:255'],
         ];
     }
 }

@@ -263,6 +263,8 @@ All rules are server-side, so the Blade dashboard and the Flutter app must behav
 
 ### 12.7 Intake controls on the home page
 
+> **Update 2026-10-06 — removed from the web.** The staff home page no longer shows these controls (product decision). The paragraph below is kept as the record of what v11 shipped. The two endpoints, the `paused` status, the interruption accounting (Spec §14.2) and the Flutter app are untouched; on the web a paused session is still shown by the session chip and resumed through "Examine now" with `confirm_session_activation`.
+
 The staff web home page gained the **intake controls**, at the top-left above the current-patient card. They use the endpoints the mobile app already has — **no scheduling rule changes**: `POST /sessions/{id}/pause` (`open` → `paused`; the page asks for confirmation first, because pausing blocks all new bookings — patient and staff — and the interruption is added to the delay at resume) and `POST /sessions/{id}/resume` (`paused` → `open`; auto-admits the next waiting patient if the room is free; no confirmation). The controls are shown only while the session is running (`is_started` and status `open` or `paused`), and the label comes from the server's `status`. A repeat is refused `409 SESSION_NOT_ACTIVE` — re-fetch, do not retry.
 
 ### 12.8 The appointments-table button was removed — and files changed

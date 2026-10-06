@@ -159,10 +159,10 @@ class VisitStatusService
     }
 
     /**
-     * Staff cancellation. A reason is required by the Form Request so the action
-     * is attributable.
+     * Staff cancellation. The reason is optional; the actor is recorded in the
+     * realtime event either way.
      */
-    public function cancelByStaff(Visit $visit, ClinicStaff $staff, string $reason, Carbon $now): Visit
+    public function cancelByStaff(Visit $visit, ClinicStaff $staff, ?string $reason, Carbon $now): Visit
     {
         return $this->cancel(
             $visit,

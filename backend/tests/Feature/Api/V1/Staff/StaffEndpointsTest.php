@@ -1167,7 +1167,7 @@ class StaffEndpointsTest extends TestCase
         $this->assertSame('in_progress', $next->fresh()->status);
     }
 
-    public function test_staff_cancellation_requires_a_reason_and_renumbers_nobody(): void
+    public function test_staff_cancellation_keeps_the_reason_it_is_given_and_renumbers_nobody(): void
     {
         $staff = $this->actingAsStaff();
         $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
@@ -1175,19 +1175,85 @@ class StaffEndpointsTest extends TestCase
         $neighbour = Visit::factory()->forSession($session)->create();
         $neighbourNumber = $neighbour->queue_number;
 
-        $this->postJson("/api/v1/staff/visits/{$visit->id}/cancel")->assertStatus(422);
-
         $this->postJson("/api/v1/staff/visits/{$visit->id}/cancel", [
             'cancellation_reason' => 'المريض اعتذر عن الحضور',
         ])
             ->assertOk()
             ->assertJsonPath('data.status', 'cancelled')
+            ->assertJsonPath('data.cancellation_reason', 'المريض اعتذر عن الحضور')
             // The internal ordering key, never a number the row no longer holds.
             ->assertJsonPath('data.internal_queue_number', 1000)
             ->assertJsonPath('data.queue_number', null);
 
+        $this->assertSame('المريض اعتذر عن الحضور', $visit->fresh()->cancellation_reason);
         $this->assertNull($visit->fresh()->queue_number);
         $this->assertSame($neighbourNumber, $neighbour->fresh()->queue_number);
+    }
+
+    /**
+     * The reason is optional (STAFF_API_DOCS.md §8.2): omitted, null, empty and
+     * whitespace-only all cancel the appointment and store no reason.
+     */
+    public function test_staff_cancellation_needs_no_reason(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $neighbour = Visit::factory()->forSession($session)->create();
+        $neighbourNumber = $neighbour->queue_number;
+
+        $payloads = [
+            'omitted' => [],
+            'null' => ['cancellation_reason' => null],
+            'empty' => ['cancellation_reason' => ''],
+            'whitespace' => ['cancellation_reason' => '   '],
+        ];
+
+        foreach ($payloads as $case => $payload) {
+            $visit = Visit::factory()->forSession($session)->create();
+
+            $this->postJson("/api/v1/staff/visits/{$visit->id}/cancel", $payload)
+                ->assertOk()
+                ->assertJsonPath('data.status', 'cancelled')
+                ->assertJsonPath('data.cancellation_reason', null)
+                ->assertJsonPath('data.queue_number', null);
+
+            $fresh = $visit->fresh();
+            $this->assertSame('cancelled', $fresh->status, "case: {$case}");
+            $this->assertNull($fresh->cancellation_reason, "case: {$case}");
+            $this->assertNull($fresh->queue_number, "case: {$case}");
+        }
+
+        $this->assertSame($neighbourNumber, $neighbour->fresh()->queue_number, 'Nobody else is renumbered.');
+    }
+
+    public function test_a_given_cancellation_reason_is_still_validated(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $visit = Visit::factory()->forSession($session)->create();
+
+        $this->postJson("/api/v1/staff/visits/{$visit->id}/cancel", [
+            'cancellation_reason' => str_repeat('م', 256),
+        ])->assertStatus(422)->assertJsonPath('errors.code', 'VALIDATION_FAILED');
+
+        $this->postJson("/api/v1/staff/visits/{$visit->id}/cancel", [
+            'cancellation_reason' => ['not', 'a', 'string'],
+        ])->assertStatus(422)->assertJsonPath('errors.code', 'VALIDATION_FAILED');
+
+        $this->assertSame('booked', $visit->fresh()->status, 'A refused request cancels nothing.');
+    }
+
+    public function test_cancelling_an_already_cancelled_appointment_is_still_refused_without_a_reason(): void
+    {
+        $staff = $this->actingAsStaff();
+        $session = SessionVisit::factory()->forClinic($staff->clinic)->create();
+        $visit = Visit::factory()->forSession($session)->create();
+
+        $this->postJson("/api/v1/staff/visits/{$visit->id}/cancel")->assertOk();
+
+        $this->postJson("/api/v1/staff/visits/{$visit->id}/cancel")
+            ->assertStatus(409)
+            ->assertJsonPath('errors.code', 'CANCELLATION_NOT_ALLOWED');
     }
 
     public function test_a_visit_in_another_clinic_cannot_be_touched(): void
@@ -1200,8 +1266,31 @@ class StaffEndpointsTest extends TestCase
         $this->patchJson("/api/v1/staff/visits/{$foreignVisit->id}/status", ['status' => 'deferred'])
             ->assertForbidden();
 
+        // With and without a reason: making the reason optional must not turn
+        // a refused request into one that is checked less strictly.
         $this->postJson("/api/v1/staff/visits/{$foreignVisit->id}/cancel", ['cancellation_reason' => 'x'])
             ->assertForbidden();
+        $this->postJson("/api/v1/staff/visits/{$foreignVisit->id}/cancel")
+            ->assertForbidden();
+
+        $this->assertSame('booked', $foreignVisit->fresh()->status);
+    }
+
+    public function test_cancelling_without_a_reason_still_requires_a_staff_token(): void
+    {
+        $session = SessionVisit::factory()->create();
+        $visit = Visit::factory()->forSession($session)->create();
+
+        $this->postJson("/api/v1/staff/visits/{$visit->id}/cancel")->assertUnauthorized();
+
+        $patient = Patient::factory()->create();
+        $token = app(ApiTokenService::class)->issueFor($patient, 'p', '127.0.0.1', ['*'])->accessToken;
+
+        $this->withHeader('Authorization', 'Bearer '.$token)
+            ->postJson("/api/v1/staff/visits/{$visit->id}/cancel")
+            ->assertUnauthorized();
+
+        $this->assertSame('booked', $visit->fresh()->status);
     }
 
     // ------------------------------------------------------------- patients

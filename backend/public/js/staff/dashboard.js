@@ -29,10 +29,6 @@
   const queueBody = document.getElementById('mlQueueBody');
   const queueNext = document.getElementById('mlQueueNext');
   const summaryRow = document.getElementById('mlSummaryRow');
-  const sessionControls = document.getElementById('mlSessionControls');
-  const pauseButton = document.getElementById('mlPauseButton');
-  const pauseIcon = document.getElementById('mlPauseIcon');
-  const pauseLabel = document.getElementById('mlPauseLabel');
   const searchInput = document.getElementById('mlQueueSearch');
 
   const topbarDate = document.getElementById('mlTopbarDate');
@@ -277,30 +273,8 @@
     show(queueCard, true);
   }
 
-  /**
-   * Pause / resume intake, above the current-patient card.
-   *
-   * Offered only while the session is running (started, and either open or
-   * paused): before Start there is nothing to pause, and a finished or
-   * cancelled day has nothing to resume. The label follows the server's
-   * `status`, never a local toggle, so two devices always agree.
-   */
-  function renderSessionControls() {
-    const running = Boolean(session) && session.is_started
-      && (session.status === 'open' || session.status === 'paused');
-
-    show(sessionControls, running);
-    if (!running) return;
-
-    const paused = session.status === 'paused';
-    pauseIcon.textContent = paused ? 'play_circle' : 'pause_circle';
-    pauseLabel.textContent = paused ? 'استئناف الاستقبال' : 'إيقاف الاستقبال مؤقتاً';
-    pauseButton.disabled = busy;
-  }
-
   function render() {
     renderTopbar();
-    renderSessionControls();
 
     if (!session) {
       renderEmpty('لا توجد جلسة اليوم', 'لا يوجد دوام مجدول لهذا اليوم في الجدول الأسبوعي للعيادة.');
@@ -470,39 +444,11 @@
     return withBusy(attemptExamination(visit, {}));
   }
 
-  /**
-   * Pause or resume intake (STAFF_API_DOCS.md §7.4). Resuming is the recovery
-   * action and goes straight through. Pausing blocks new bookings for everyone
-   * and adds the interruption to the delay at resume, so it asks first.
-   */
-  function toggleIntake() {
-    if (!session || busy) return null;
-
-    if (session.status === 'paused') {
-      return withBusy(
-        Api.resumeSession(session.id).then((res) => {
-          Ui.toast(res.message || 'تم استئناف الجلسة.');
-        })
-      );
-    }
-
-    return Ui.dialog({
-      title: 'إيقاف الاستقبال مؤقتاً؟',
-      body: 'لن يُقبل أي حجز جديد أثناء الإيقاف، وتُضاف مدة الإيقاف إلى تأخير المواعيد عند الاستئناف.',
-      confirmLabel: 'إيقاف',
-    }).then((confirmed) => {
-      if (!confirmed) return null;
-      return withBusy(
-        Api.pauseSession(session.id).then((res) => {
-          Ui.toast(res.message || 'تم إيقاف الجلسة مؤقتاً.');
-        })
-      );
-    });
-  }
-
   function cancel(visit) {
     return Ui.askCancellationReason(visit).then((reason) => {
-      if (!reason) return null;
+      // `null` is the employee backing out; an empty reason is a confirmed
+      // cancellation without one (STAFF_API_DOCS.md §8.2).
+      if (reason === null) return null;
       return withBusy(
         Api.cancelVisit(visit.id, reason).then((res) => {
           Ui.toast(res.message || 'تم إلغاء الموعد.');
@@ -533,7 +479,6 @@
   /* --------------------------------------------------------- wiring */
 
   startButton.addEventListener('click', start);
-  pauseButton.addEventListener('click', toggleIntake);
   document.getElementById('mlFinishButton').addEventListener('click', finishCurrent);
 
   document.getElementById('mlNoShowButton').addEventListener('click', () => {
