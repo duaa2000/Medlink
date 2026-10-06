@@ -87,6 +87,25 @@ class VisitPolicy
         return $this->staffBelongsToClinic($user, $visit->clinic_id);
     }
 
+    /**
+     * Deleting an appointment is a System Admin operation, done only from the
+     * Filament panel (Scheduling Spec §11b). Admins never reach this method —
+     * before() allows them — so what it states is the refusal of everyone else:
+     * a patient or a clinic employee cancels, never deletes.
+     *
+     * It must exist. Laravel does not consult before() for an ability the policy
+     * does not define, so without it an admin would be refused too.
+     */
+    public function delete(Authenticatable $user, Visit $visit): bool
+    {
+        return false;
+    }
+
+    public function deleteAny(Authenticatable $user): bool
+    {
+        return false;
+    }
+
     private function patientOwns(Patient $patient, Visit $visit): bool
     {
         return $visit->clinicPatient?->patient_id === $patient->id;

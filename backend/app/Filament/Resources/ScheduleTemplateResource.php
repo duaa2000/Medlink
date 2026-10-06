@@ -2,9 +2,14 @@
 
 namespace App\Filament\Resources;
 
+use App\Enums\DeletionMode;
+use App\Filament\Actions\ConfirmedDeleteAction;
 use App\Filament\Resources\ScheduleTemplateResource\Pages;
 use App\Models\ScheduleTemplate;
+use App\Models\User;
 use App\Services\Clinics\ScheduleTemplateService;
+use App\Services\Deletion\DeletionImpact;
+use App\Services\Deletion\ScheduleTemplateDeletionService;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\TimePicker;
@@ -260,6 +265,19 @@ class ScheduleTemplateResource extends Resource
     public static function service(): ScheduleTemplateService
     {
         return app(ScheduleTemplateService::class);
+    }
+
+    /**
+     * Shared by the clinic's working-hours tab and the entry's own edit page.
+     * Sessions already generated from the entry keep their own snapshotted
+     * capacity, so a booked or running day is never disturbed.
+     */
+    public static function deleteAction(): ConfirmedDeleteAction
+    {
+        return ConfirmedDeleteAction::make()
+            ->modalDescription('Sessions already generated from this entry keep their own capacity and are not affected.')
+            ->describesImpactUsing(fn (ScheduleTemplate $record): DeletionImpact => app(ScheduleTemplateDeletionService::class)->impactOf($record))
+            ->deletesUsing(fn (ScheduleTemplate $record, DeletionMode $mode, User $actor) => app(ScheduleTemplateDeletionService::class)->delete($record, $mode, $actor));
     }
 
     private static function clinicLabel(mixed $record): string

@@ -2,10 +2,15 @@
 
 namespace App\Filament\Resources;
 
+use App\Enums\DeletionMode;
+use App\Filament\Actions\ConfirmedDeleteAction;
 use App\Filament\Resources\ClinicStaffResource\Pages;
 use App\Models\Clinic;
 use App\Models\ClinicStaff;
+use App\Models\User;
 use App\Rules\SyrianMobileNumber;
+use App\Services\Deletion\ClinicStaffDeletionService;
+use App\Services\Deletion\DeletionImpact;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
@@ -106,6 +111,18 @@ class ClinicStaffResource extends Resource
                     ->success()
                     ->send();
             });
+    }
+
+    /**
+     * Shared by every place a staff account can be deleted from, so the
+     * confirmation and the deletion service are defined once.
+     */
+    public static function deleteAction(): ConfirmedDeleteAction
+    {
+        return ConfirmedDeleteAction::make()
+            ->modalDescription('The account can no longer sign in, and its signed-in devices are signed out. Appointments this member booked are kept.')
+            ->describesImpactUsing(fn (ClinicStaff $record): DeletionImpact => app(ClinicStaffDeletionService::class)->impactOf($record))
+            ->deletesUsing(fn (ClinicStaff $record, DeletionMode $mode, User $actor) => app(ClinicStaffDeletionService::class)->delete($record, $mode, $actor));
     }
 
     /**

@@ -85,6 +85,16 @@ class SessionProvisioner
         }
 
         return DB::transaction(function () use ($clinic, $template, $date) {
+            // The clinic may have been deleted by an admin since this request
+            // read it. Its deletion locks the clinic row and then its sessions,
+            // so taking the same lock first (clinic, then session) either waits
+            // for it and finds the clinic gone, or finishes before it starts and
+            // is removed with it. Without this a poll racing the deletion could
+            // leave a live session behind for a clinic that no longer exists.
+            // Only the rare creation path pays for it; the hot read path above
+            // stays lock-free.
+            Clinic::query()->lockForUpdate()->findOrFail($clinic->id);
+
             // Re-checked under the lock: another request may have created
             // the row between the unlocked read above and this transaction
             // starting. Only a genuine creation ever reaches this lock.

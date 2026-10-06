@@ -1914,10 +1914,13 @@ Every one of these returns `404`, and a test asserts the route does not exist.
 | `GET /api/v1/staff/sessions` | Replaced by `GET /sessions/by-date/{date}` — §7.1 |
 | `POST /api/v1/staff/visits` | Not offered. Add an appointment through its session: `POST /sessions/{sessionVisit}/visits` (§7.9). An appointment always belongs to exactly one session, and the session is never inferred |
 | A dedicated timed-interruption route | Unnecessary rather than deferred — `pause`/`resume` carry it (§7.4, §7.7) |
+| `DELETE /api/v1/staff/visits/{visit}` (and any delete of a clinic, doctor or specialization) | Deleting is a System Admin operation in the admin panel only (Spec §11b). Clinic staff **cancel** an appointment (§8.2), which keeps a vacated place; they never delete one |
 
 > **No longer absent, as of v7:** `POST /sessions/{sessionVisit}/postpone` (§7.7) — contracted and implemented, both same-day and different-day.
 
 > **No longer absent, as of Spec v5:** `POST /sessions/{sessionVisit}/visits` (secretary booking — §7.9), patient creation from the staff API (a staff booking creates an unverified patient for an unknown phone — §7.9), appointment date/time selection (§7.9 `requested_time`), the over-capacity override (§7.9 `confirm_over_capacity`), and queue allocation (assigned at booking creation — §7.3). Every dependency those entries cited has been resolved: the nullable `queue_number` state, the internal ordering key with its fixed 1000 gap, and the full idempotency contract with its persistence are all approved in Spec §5, §8.2, §17, and §20.
+
+> **After an admin deletes things (Spec v14).** When a System Admin deletes a **clinic** (or its doctor), every token of that clinic's staff stops working — requests answer `401` — and the clinic's sessions and appointments are gone. When an admin deletes a single **appointment** of a live session, it disappears from the queue, nobody is renumbered, and the `expected_time` of the appointments behind it may be recomputed **earlier**; the change arrives as a `session.queue_recalculated` event like any other recomputation, so a client should simply apply the new values.
 
 `SessionVisitPolicy::complete()` still denies unconditionally, so manual completion cannot be silently enabled by adding a route. **`SessionVisitPolicy::adjust()` is now an ordinary clinic-scope check** — postponement is contracted (§7.7) and implemented, and whether a *particular* postponement is legal is a domain rule the service enforces rather than an authorization question. **`VisitPolicy::create()` no longer denies unconditionally** — booking creation is a real capability, authorized by clinic scope.
 

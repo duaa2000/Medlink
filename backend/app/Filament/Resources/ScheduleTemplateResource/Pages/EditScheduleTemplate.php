@@ -4,7 +4,6 @@ namespace App\Filament\Resources\ScheduleTemplateResource\Pages;
 
 use App\Filament\Resources\ScheduleTemplateResource;
 use App\Models\ScheduleTemplate;
-use Filament\Actions\DeleteAction;
 use Filament\Actions\ViewAction;
 use Filament\Resources\Pages\EditRecord;
 use Illuminate\Database\Eloquent\Model;
@@ -23,10 +22,7 @@ class EditScheduleTemplate extends EditRecord
     {
         return [
             ViewAction::make(),
-            // Soft delete. Sessions already generated from this template keep
-            // their own snapshotted capacity, so a booked or running day is
-            // never disturbed.
-            DeleteAction::make(),
+            ScheduleTemplateResource::deleteAction(),
         ];
     }
 

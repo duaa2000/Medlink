@@ -19,6 +19,7 @@ class ViewClinic extends ViewRecord
     {
         return [
             EditAction::make(),
+            ClinicResource::deleteAction(),
         ];
     }
 }

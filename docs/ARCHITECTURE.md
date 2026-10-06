@@ -128,6 +128,24 @@ The canonical request/response contracts live in [`PATIENT_API_DOCS.md`](./PATIE
 
 There is **no booking cutoff window** — bookability is governed by the daily-window state and capacity only.
 
+## Admin Deletion
+
+Deleting is a System Admin operation, done only in the Filament panel. It covers doctors, clinics, appointments, specializations, clinic staff accounts and working-hour entries, and it goes through one path:
+
+```
+Filament button  ->  App\Filament\Actions\ConfirmedDeleteAction / ConfirmedBulkDeleteAction
+                 ->  App\Services\Deletion\<Entity>DeletionService  (one DB transaction)
+                 ->  App\Services\Deletion\DeletionPass            (soft or permanent, one shared timestamp)
+```
+
+- **Typed confirmation.** The modal asks for the deletion type and for the exact, case-sensitive word `Delete`. Both are validated form fields, checked on the server before the action runs. The stock Filament delete actions are not used anywhere in `app/Filament` — an architecture test forbids them.
+- **Two deletion types.** *Recoverable* (the default) stamps `deleted_at` on every row of the cascade with one shared timestamp; *permanent* erases the rows, including ones trashed earlier. There is no restore screen; a recoverable deletion is undone by a database operator, and the shared timestamp identifies exactly one deletion.
+- **The cascade is explicit.** A soft delete fires none of the schema's `ON DELETE` rules, so deleting a clinic removes its sessions, appointments, working hours, staff accounts (and their access tokens, refresh tokens and device tokens), patient records and notifications in code, leaf first, one set-based statement per table. Deleting a doctor deletes the doctor's clinics the same way. **Patients are never deleted**; only their link to the clinic is. The `ON DELETE` rules stay as a safety net and the order never relies on them.
+- **Appointments.** One in a finished session is plain data. One in a live session is removed as a data removal — its place disappears and the Expected Time of those behind it may recompute earlier — the one bounded exception to the never-earlier rule (Scheduling Spec §11b). The patient in the room is never deleted. A bulk deletion lets the admin choose *finished sessions only* or *all appointments* and always reports what was kept and why.
+- **Concurrency.** Clinic row first, then the clinic's sessions in ascending id, which is compatible with the session-first order of booking, status, postponement and lifecycle writes. `SessionProvisioner` takes the clinic lock on its creation path so a request racing a deletion cannot leave a session behind.
+- **Logging.** One `admin.deletion` log line with identifiers and counts only — no names, phones or notes. There is no audit table.
+- **Never** call `delete()` or `forceDelete()` on a `Clinic` or `Doctor` directly. See `docs/ADMIN_DELETION_PLAN.md`.
+
 ## Future Considerations (V1 / V2)
 
 The current structure is designed to extend without major rework:

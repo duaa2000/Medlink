@@ -6,7 +6,6 @@ use App\Filament\Resources\ScheduleTemplateResource;
 use App\Models\Clinic;
 use App\Models\ScheduleTemplate;
 use Filament\Actions\CreateAction;
-use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Tables\Table;
@@ -72,10 +71,7 @@ class ScheduleTemplatesRelationManager extends RelationManager
                             ScheduleTemplateResource::haltWithValidationMessages($exception);
                         }
                     }),
-                // Soft delete. Sessions already generated from this template keep
-                // their own snapshotted capacity, so a booked or running day is
-                // never disturbed.
-                DeleteAction::make(),
+                ScheduleTemplateResource::deleteAction(),
             ])
             ->defaultSort(fn (Builder $query): Builder => ScheduleTemplateResource::sortByWeekOrder($query));
     }

@@ -13,4 +13,11 @@ class ViewDoctor extends ViewRecord
     {
         return 'Doctor Details';
     }
+
+    protected function getHeaderActions(): array
+    {
+        return [
+            DoctorResource::deleteAction(),
+        ];
+    }
 }
