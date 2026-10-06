@@ -1026,7 +1026,8 @@ POST /api/v1/staff/sessions/{sessionVisit}/visits
 |---|---|
 | `phone` | **required**. The patient's phone number — the identity key |
 | `attendee_name` | **required**, max 255. Who the appointment is for |
-| `requested_time` | nullable, `H:i`. A specific time, when the patient asked for one |
+| `requested_time` | nullable, `H:i`. A specific time, when the patient asked for one. Excludes `slot_key` |
+| `slot_key` | nullable, integer ≥ 1. *(New in Spec v12.)* The `slot_key` of a place chosen from the list in §7.9a. A lookup into the places the server derives under its lock — never trusted. **Excludes `requested_time`** (`422` if both are sent) |
 | `confirm_over_capacity` | boolean, default `false`. See the capacity flow below |
 | `confirm_schedule_drift` | boolean, default `false`. See **Placement confirmation** below |
 | `confirmed_placement_time` | nullable date. The `placement_time` the confirmation was shown for |
@@ -1054,6 +1055,7 @@ Routed per Spec §8.3:
 | You supplied | Route |
 |---|---|
 | No time | The first free slot at or after now. Uncapped |
+| A `slot_key` from §7.9a *(Spec v12, route (c′))* | That place — its key and, for a numbered place, its number. Uncapped. Refused with `409 SLOT_NO_LONGER_AVAILABLE` if it is no longer one a booking may take. An extra appointment past the last position is confirmed first (`extra_appointment_on_duty`) |
 | A time located where an **unclaimed position** lies (among the published appointments, Spec §8.3 — v10) | That position. Uncapped |
 | A time located **between or inside appointments**, with no unclaimed position there (Spec §8.3 — v10) | A gap insertion. **Capped at 3** between the same two neighbours; a 4th returns `422` |
 
@@ -1152,9 +1154,81 @@ Retry the same request with `confirm_schedule_drift: true` and `confirmed_placem
 | 422 | `REQUESTED_TIME_BEFORE_SESSION_START` | `requested_time` is before the planned start (duty not started) or at or before `actual_started_at` (started) |
 | 409 | `CONFLICT` | Duplicate booking for the same attendee in this session (Spec §4.1) |
 | 409 | `SESSION_NOT_ACTIVE` | Session is completed or cancelled |
-| 409 | `CONFLICT` | Same `Idempotency-Key` replayed with a different payload |
+| 409 | `SLOT_NO_LONGER_AVAILABLE` | The place named by `slot_key` was taken, its time has passed, it is not offered to this booking, or it never was a place of this session. Nothing is created — re-fetch §7.9a and choose again |
+| 409 | `CONFLICT` | Same `Idempotency-Key` replayed with a different payload (a different `slot_key` is a different payload) |
 | 422 | `VALIDATION_FAILED` | Field errors, or a **4th** gap insertion between the same two neighbours |
 | 403 | `FORBIDDEN` | Another clinic's session |
+
+### 7.9a Available slots — the times an appointment can take
+
+```
+GET /api/v1/staff/sessions/{sessionVisit}/available-slots
+GET /staff/api/sessions/{sessionVisit}/available-slots        (web mount, session cookie)
+```
+
+*(New in Scheduling Spec v12, 2026-10-06. Implements the secretary choosing a time instead of the server silently picking the first free place. Companion of §7.9; the mobile delta is `MOBILE_STAFF_AVAILABLE_SLOTS.md`.)*
+
+**Purpose.** Tell the employee which times a new appointment could take right now, so they can choose one instead of leaving it to the server or typing a time blind.
+
+**Access:** `auth:staff` (web: `auth:staff_web`), both roles, own clinic only — the same ability that lets the user add an appointment (§7.9). A patient token is `401`. Read-only; safe to call repeatedly. Web mount is throttled `api-read`.
+
+#### What is offered
+
+Three groups, merged, each place once, in queue order:
+
+| Group | Meaning |
+|---|---|
+| **First empty slot** | The first position nobody has ever booked whose time has not passed |
+| **Vacated places** | Every place still ahead left by a cancelled, no-show, postponed-away or out-of-turn-examined appointment (Spec §8.3.2) |
+| **End of the queue** | The first place after the last one claimed — or the extra appointment staff may always add after it (Spec §8.3.1) |
+
+Free positions in the middle of the day that are neither the first empty slot nor after the end are not listed; they stay reachable by typing their time.
+
+Which places qualify is decided on the server, by the same rule the automatic placement uses: on a **future day** a booking that will be Advance is offered only the places an Advance booking may take; on **the current day every remaining place is offered** (the remaining places of the day are Daily places, Spec §6.1). The booking's own `booking_channel` is never changed by the list (§7.9).
+
+#### Response — `200`
+
+```json
+{
+  "success": true, "message": null, "errors": null,
+  "data": {
+    "session_id": 812,
+    "generated_at": "2026-10-06T09:20:00+03:00",
+    "default_slot_key": 5000,
+    "slots": [
+      { "slot_key": 5000, "time": "2026-10-06T09:40:00+03:00" },
+      { "slot_key": 7000, "time": "2026-10-06T10:00:00+03:00" },
+      { "slot_key": 9000, "time": "2026-10-06T10:20:00+03:00" }
+    ]
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `slot_key` | The place's internal ordering key. Send it back as `slot_key` (§7.9). Opaque: never display it, never derive a time or an order from it |
+| `time` | The Expected Time the appointment **would be published at** — the same cascade the queue is published by. An estimate that can only move later, never earlier |
+| `default_slot_key` | The earliest entry. Preselect it. Always present and always one of `slots` |
+
+There is **no label, reason, queue number or patient data** in an entry: the list is times only and does not explain why a time is on it. The queue number the patient receives is in the booking's `201` (`null` for an unnumbered insertion — the approved "assigned when called" wording).
+
+#### It is a snapshot, not a reservation
+
+Nothing is held for the employee. Another employee or a patient can take a listed place, and the clock can pass its time. The booking rechecks the chosen place **under the session lock** (§7.9): if it is gone the answer is `409 SLOT_NO_LONGER_AVAILABLE` and nothing is created. A listed `time` can also move later (never earlier) before the booking; the `201`'s `expected_time` is the truth.
+
+#### Errors
+
+| Status | `errors.code` | Condition |
+|---|---|---|
+| 401 | `UNAUTHENTICATED` | No or invalid token, or a patient token |
+| 403 | `FORBIDDEN` | Another clinic's session |
+| 404 | `NOT_FOUND` | Unknown session |
+| 409 | `SESSION_NOT_ACTIVE` | The session takes no bookings — paused, completed or cancelled (the answer booking gives) |
+| 422 | `VALIDATION_FAILED` | The session's date is in the past |
+
+#### Client behaviour
+
+Fetch the list when a session is shown, and again after a date change, after every booking, on `SLOT_NO_LONGER_AVAILABLE`, and when the screen regains focus (a stream that already exists may also refresh it on `visit.changed` / `session.queue_recalculated`; no new event was added). Preselect `default_slot_key`. Choosing a listed time and typing one are exclusive. Show times only.
 
 ---
 
@@ -1815,6 +1889,7 @@ Read-only, paginated (`page`, `per_page`). There is **no read state anywhere in 
 | GET | `/api/v1/staff/sessions/by-date/{date}` | doctor, secretary |
 | GET | `/api/v1/staff/sessions/{sessionVisit}` | doctor, secretary |
 | GET | `/api/v1/staff/sessions/{sessionVisit}/visits` | doctor, secretary |
+| **GET** | **`/api/v1/staff/sessions/{sessionVisit}/available-slots`** | **doctor, secretary — §7.9a, new in v12; web mount `GET /staff/api/sessions/{sessionVisit}/available-slots`** |
 | **POST** | **`/api/v1/staff/sessions/{sessionVisit}/start`** | **doctor, secretary — §7.8, new in v5** |
 | **POST** | **`/api/v1/staff/sessions/{sessionVisit}/visits`** | **doctor, secretary — §7.9, new in v5, `Idempotency-Key` required** |
 | **POST** | **`/api/v1/staff/sessions/{sessionVisit}/postpone`** | **doctor, secretary — §7.7, new in v7, `Idempotency-Key` required** |
@@ -1931,6 +2006,7 @@ truth; the SSE stream is a notification channel only.
 | Version | Date | Change |
 |---|---|---|
 | **v12.1** | **2026-10-06** | **Staff cancellation reason is optional (§8.2).** `POST /visits/{visit}/cancel` — `cancellation_reason` changes from `required` to `nullable` (omitted, `null`, empty and whitespace-only all cancel without a reason and return `cancellation_reason: null`); a reason that is sent is still validated (string, ≤ 255). Strictly a relaxation: a client that always sends a reason is unaffected, and no status code, error code, response field, event or authorization rule changed. **Web:** the home page's pause / resume control was removed (§7.4); `POST …/pause` and `…/resume` are unchanged. See [`MOBILE_STAFF_CANCELLATION_REASON.md`](./MOBILE_STAFF_CANCELLATION_REASON.md). |
+| **v12** | **2026-10-06** | **Choosing from available slots (Scheduling Spec v12, §8.4 route (c′)).** New read endpoint `GET /sessions/{sessionVisit}/available-slots` (§7.9a): the first empty slot, every vacated place still ahead and the end of the queue, as times only (`slot_key` + `time`, plus `default_slot_key`) — on a future day judged by the booking's channel, on the current day every remaining place. **Request:** `POST /sessions/{sessionVisit}/visits` gains the optional `slot_key` (§7.9), exclusive with `requested_time`. **Errors:** new `409 SLOT_NO_LONGER_AVAILABLE`. A chosen extra appointment keeps its `extra_appointment_on_duty` confirmation. Additive and non-breaking: omitting both fields, or sending `requested_time`, behaves exactly as before. No migration; no new event. Mobile delta: `MOBILE_STAFF_AVAILABLE_SLOTS.md`. |
 | **v11** | **2026-10-05** | **"Examine now" out of turn, session activation by confirmation, and the room-busy floor (Scheduling Spec v11).** `POST /visits/{visit}/examine-now` is now implemented by `ExamineNowService` and §8.1a is rewritten. **Request:** new optional boolean `confirm_session_activation` beside `confirm_end_current`. **Errors:** new code `SESSION_ACTIVATION_REQUIRED` (409, a confirmation: `details.required_action` `start`\|`resume`, `planned_start_at`, `target_patient`, `current_patient`); `422 VALIDATION_FAILED` (`details.planned_start_at`) before the planned start, never relaxed by the flag; `409 SESSION_NOT_ACTIVE` with `attempted_action: "examine"` for a closed day or a session paused before it ever started; the check order is visit eligibility, then session state, then current patient. Confirming starts or resumes the session **without auto-admitting** anyone (plain Start and Resume still auto-admit); a paused session with a patient in the room is answered with **one** merged confirmation and both flags are sent together. **Out of turn** (another waiting appointment has a smaller internal key): the examined patient **releases their own place and number** — `queue_number`, `internal_queue_number` and `expected_time` are `null` on the row, for life — while the place becomes a vacated place the next booking may take; nobody else is renumbered, re-keyed or pulled forward; capacity is unchanged; `PATCH status=deferred` for that patient is `409 INVALID_STATUS_TRANSITION` with `details.reason: "place_released"`. In turn, nothing changes. **`GET /sessions/{id}/visits`** (§7.3): released rows are listed after everyone who has a position and report `internal_queue_number: null` — clients must sort nulls last and never assume it is present; rules 2, 3, 4, 5 and 8 amended and new rule 9. **Expected Time:** a consultation outside the queue occupies the room but no place and is reflected immediately through a derived, never-stored floor, superseding §12.5's "counted once, through the next completion" for a recorded appointment (an unrecorded emergency is unchanged); reference case in §7.3. §7.4 documents the **web home page's pause/resume control** (pause confirmed because it blocks all bookings; resume auto-admits); §7.8 notes that Start still auto-admits. §2 lists `SESSION_ACTIVATION_REQUIRED` and `CURRENT_PATIENT_EXISTS`; §10 lists the examine-now route, which the summary had omitted; §11 records the approved rules. **Additive:** the request field and the error code. **Behaviour changes old clients may mishandle:** null `queue_number`/`internal_queue_number`/`expected_time` on an in-room or completed patient, a `409` that must open a dialog, and a button that must not be pre-disabled. **Deploy:** migration `2026_10_05_000002_add_place_released_at_to_visits_table` (nullable `visits.place_released_at`, a generated column `holds_place`, and the unique index `v_sv_sk_uq` re-scoped to it); no data migration, existing appointments untouched; its `down()` cannot run once a released place has a new occupant. Golden scenarios S1–S10 are in `MOBILE_STAFF_API_SSE_CHANGES.md`. |
 | **v10** | **2026-10-05** | **Typed times are located among the published appointments (Scheduling Spec v10, §8.3).** A `requested_time` is no longer mapped onto the planned grid; it is located among the appointments **as published** (the `expected_time` values on screen). Inside a vacated place's window the booking takes that place; inside a live appointment's window it goes right after it, after a `SCHEDULE_DRIFT_CONFIRMATION_REQUIRED` confirmation; in free time between two appointments it goes between them as typed, with no confirmation; an unclaimed position between the neighbours is claimed before an insertion is made (3-per-gap cap unchanged). **`adjustments[]`: `gap_collision_shift` is removed and `placed_after_overlap` is added** — the values are now `moved_to_next_available`, `extra_appointment_on_duty`, `placed_after_overlap`, `outside_advance_window`. Same-day postponement uses the same placement. Fixes a case where a time that looked free on screen (typed 03:30) was published at 03:50. No schema change; existing appointments are untouched. |
 | **v9** | **2026-10-05** | **Promised times and the start floor (Scheduling Spec v9, §12.3a).** `expected_time` no longer slides with the live pre-start delay: the start delay is a floor (virtual predecessor) rather than a flat term, only interruptions stay flat, and a no-time booking made while the session is late keeps its promised time (`slot nominal + delay`, stored as `requested_slot_time`). **No endpoint, request, response field or error code changed**; `delay_minutes`, the banner and notifications report the same totals. No data migration: appointments already stored are shown from their slot time under the new rules, so some may read earlier than before in a session already running late at deployment (accepted by the product owner). |

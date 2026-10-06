@@ -427,6 +427,10 @@ there is no alternate, header-based auth path for this endpoint.
 On stream close, re-mint a ticket and reconnect (§9) — Dart's HTTP clients do not auto-reconnect
 the way browser `EventSource` does, so this must be handled explicitly in application code.
 
+### Refreshing the available-slots list (Scheduling Spec v12)
+
+An add-an-appointment screen that already holds this stream may re-read `GET /api/v1/staff/sessions/{id}/available-slots` (`STAFF_API_DOCS.md` §7.9a) on `visit.changed`, `session.queue_recalculated` and `session.lifecycle_changed` for that session. No event was added for it: the list is a derived snapshot, and the booking rechecks the chosen place under a lock (`409 SLOT_NO_LONGER_AVAILABLE`), so the stream only makes a stale list rarer — it is never a guarantee.
+
 ## 11. Client Notes — Blade / plain JS
 
 Native `EventSource` works directly:
@@ -474,6 +478,7 @@ the browser's built-in retry.
 
 | Version | Date | Change |
 |---|---|---|
+| **v3.3** | **2026-10-06** | **Documentation note only (Scheduling Spec v12).** No new event, field or channel. §10 notes that an add-an-appointment screen may refresh the available-slots list on the existing events. |
 | **v3.2** | **2026-10-05** | **"Examine now" out of turn and session activation (Scheduling Spec v11).** No new event, field or channel. `visit.changed` (§7.1): `queue_number` and `expected_time` are `null` for a patient examined out of turn, in the room and after completion; an `examine-now` that ends a current patient emits a pair of `status_changed` events (`in_progress` for the examined visit, `completed` for the ended one). `session.lifecycle_changed` (§7.2): `started` and `resumed` can now also come from `examine-now`, without any patient being auto-admitted; typical order of the events of one request is described there. `session.queue_recalculated` (§7.3): a consultation outside the queue pushes the waiting appointments, so `changes` may list many visits, with the examined visit excluded. |
 | **v3.1** | **2026-10-05** | **Documentation note only (Scheduling Spec v9).** The pre-start delay is a start floor, not a flat input to every appointment's `expected_time` (§7.4 amendment). No event, payload or channel changed. |
 | **v3** | **2026-09-20** | **New periodic trigger source, and a new event.** §2 now documents that a database commit is not the only thing that can fire an event: a per-minute scheduled sweep (`sessions:broadcast-live-delay-ticks`) recomputes two values that are derived on read and never written while they accrue — the pre-start delay (§12.3a) and the cascading model's live in-progress-overrun term — and dispatches an event whenever one has changed since the last sweep. The in-progress-overrun case reuses the existing `session.queue_recalculated` (§7.3) verbatim — same derivation, same payload shape, indistinguishable from a mutation-triggered occurrence. The pre-start case gets a **new event, `session.delay_ticked`** (§7.4), staff-only like `session.lifecycle_changed`, because no existing event's payload shape fits a session-level minutes figure with no per-visit change to report. Fired only on an actual five-minute step change, and stops once the session starts. No existing endpoint, field, or connection behaviour changed. |

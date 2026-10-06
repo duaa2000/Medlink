@@ -2,7 +2,9 @@
 
 namespace App\Services\Booking;
 
+use App\Enums\BookingChannel;
 use App\Models\SessionVisit;
+use App\Models\Visit;
 use App\Services\Sessions\SessionCapacityCalculator;
 
 /**
@@ -41,6 +43,23 @@ class CapacityGuard
             resultingActive: $resulting,
             resultingOverCapacity: max(0, $resulting - $max),
         );
+    }
+
+    /**
+     * Advance bookings the Advance quota is measured against (§7.7, §18.1):
+     * every Advance booking on the session that has not been cancelled.
+     *
+     * Not `SessionCapacityCalculator::advanceCount()`, which also leaves out
+     * no-shows: the quota has always counted them, because a no-show still
+     * consumed an Advance place.
+     */
+    public function advanceHeld(SessionVisit $session): int
+    {
+        return Visit::query()
+            ->where('session_visit_id', $session->id)
+            ->where('booking_channel', BookingChannel::Advance->value)
+            ->where('status', '!=', 'cancelled')
+            ->count();
     }
 
     /**

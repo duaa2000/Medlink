@@ -5,6 +5,7 @@ namespace App\Services\Booking;
 use App\Models\ClinicStaff;
 use App\Models\Patient;
 use Carbon\CarbonImmutable;
+use InvalidArgumentException;
 
 /**
  * One booking to create, as the domain sees it.
@@ -38,7 +39,17 @@ final class BookingRequest
         // so the booking made for a different-day postponement must never be
         // placed on a place that carries none (a vacated insertion, §8.3.2).
         public readonly bool $mustReceiveQueueNumber = false,
-    ) {}
+        // Spec v12 §8.4, route (c′): the internal key of a place the employee
+        // chose from the available-slots list, instead of a typed time.
+        public readonly ?int $chosenSlotKey = null,
+    ) {
+        // A patient never names a place or a time, and a typed time and a chosen
+        // place are two different ways of saying where — both is a mistake in
+        // the caller, never something to resolve silently.
+        if ($chosenSlotKey !== null && ($bookedByStaff === null || $requestedTime !== null)) {
+            throw new InvalidArgumentException('A chosen slot is for a staff booking and excludes a requested time.');
+        }
+    }
 
     /**
      * Booking origin (Booking Policy §2) — who created it, never what channel it

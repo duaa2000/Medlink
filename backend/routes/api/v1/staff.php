@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\V1\Staff\AvailableSlotsController;
 use App\Http\Controllers\Api\V1\Staff\ClinicPatientController;
 use App\Http\Controllers\Api\V1\Staff\ClinicSettingsController;
 use App\Http\Controllers\Api\V1\Staff\DeviceTokenController;
@@ -58,6 +59,14 @@ Route::get('/sessions/{sessionVisit}', [SessionController::class, 'show'])
 Route::get('/sessions/{sessionVisit}/visits', [SessionController::class, 'visits'])
     ->whereNumber('sessionVisit')
     ->name('sessions.visits.index');
+
+// Scheduling Spec v12: the times a staff booking can take, for the employee to
+// choose from. Read-only and derived — nothing is reserved; the booking
+// (`slot_key` on POST /sessions/{id}/visits) rechecks the chosen place under
+// the session lock.
+Route::get('/sessions/{sessionVisit}/available-slots', AvailableSlotsController::class)
+    ->whereNumber('sessionVisit')
+    ->name('sessions.available-slots');
 
 Route::middleware('throttle:api-write')->group(function (): void {
     // Spec §7.6: the explicit confirmation that the doctor has arrived. No

@@ -8,6 +8,7 @@ use App\Enums\PlacementAdjustment;
 use App\Enums\PlacementRefusal;
 use App\Enums\PlacementRoute;
 use Carbon\CarbonImmutable;
+use Generator;
 
 /**
  * Scheduling Spec §8.3–§8.5 — decides where a booking sits and what key and
@@ -261,23 +262,35 @@ class PositionClaimService
      */
     private function appendBeyondMap(SessionPlacement $placement): PlacementResult
     {
-        foreach ($placement->vacatedExtraPositions() as $position) {
-            if (! $placement->isQueueNumberTaken($position)) {
-                return PlacementResult::slotClaim(
-                    PlacementRoute::ForwardSlotClaim,
-                    $position,
-                    $placement->keyFor($position),
-                );
-            }
-        }
-
-        $position = $this->nextAppendPosition($placement);
+        $position = $this->openExtraPositions($placement)[0];
 
         return PlacementResult::slotClaim(
             PlacementRoute::ForwardSlotClaim,
             $position,
             $placement->keyFor($position),
         );
+    }
+
+    /**
+     * The positions past the map a staff booking may take, in the order the
+     * append path prefers them: every vacated extra position whose number is
+     * free (§8.3.2, v8), then the new one after the last (§8.3.1). Never empty.
+     *
+     * @return list<int>
+     */
+    private function openExtraPositions(SessionPlacement $placement): array
+    {
+        $positions = [];
+
+        foreach ($placement->vacatedExtraPositions() as $position) {
+            if (! $placement->isQueueNumberTaken($position)) {
+                $positions[] = $position;
+            }
+        }
+
+        $positions[] = $this->nextAppendPosition($placement);
+
+        return $positions;
     }
 
     /**
@@ -513,25 +526,134 @@ class PositionClaimService
         bool $enforceAdvanceWindow,
         bool $mayReuseVacatedInsertion,
     ): PlacementResult {
+        foreach ($this->walkAvailablePlaces($placement, $now, $channel, $enforceAdvanceWindow, $mayReuseVacatedInsertion) as $place) {
+            return $place;
+        }
+
+        return PlacementResult::refused(PlacementRefusal::NoForwardPositionAvailable);
+    }
+
+    /**
+     * Scheduling Spec v12 §8.4 — every place a booking may take on the forward
+     * search, in queue order: exactly the places `claim()` considers, listed
+     * rather than stopped at the first.
+     *
+     * The one predicate for "may a booking take this place". The automatic
+     * search takes the first entry, the available-slots list is cut from it and
+     * a place the employee chose must be among it — so the three cannot disagree
+     * (`claimChosenPlace()`, `AvailableSlotsService`).
+     *
+     * @return list<PlacementResult>
+     */
+    public function availablePlaces(
+        SessionPlacement $placement,
+        CarbonImmutable $now,
+        BookingChannel $channel,
+        bool $enforceAdvanceWindow,
+        bool $mayReuseVacatedInsertion,
+    ): array {
+        return iterator_to_array(
+            $this->walkAvailablePlaces($placement, $now, $channel, $enforceAdvanceWindow, $mayReuseVacatedInsertion),
+            false,
+        );
+    }
+
+    /**
+     * Scheduling Spec v12 §8.4 — the places offered to a **staff** booking: the
+     * forward search's own (`availablePlaces()`, with no Advance-window
+     * enforcement, which is for patients) and, when the booking may extend the
+     * map, the extra positions past it (§8.3.1).
+     *
+     * @return list<PlacementResult>
+     */
+    public function offeredPlaces(
+        SessionPlacement $placement,
+        CarbonImmutable $now,
+        BookingChannel $channel,
+        bool $mayExtendBeyondMap,
+        bool $mayReuseVacatedInsertion,
+    ): array {
+        $places = $this->availablePlaces($placement, $now, $channel, false, $mayReuseVacatedInsertion);
+
+        if (! $mayExtendBeyondMap) {
+            return $places;
+        }
+
+        foreach ($this->openExtraPositions($placement) as $position) {
+            $places[] = PlacementResult::slotClaim(
+                PlacementRoute::ForwardSlotClaim,
+                $position,
+                $placement->keyFor($position),
+            );
+        }
+
+        return $places;
+    }
+
+    /**
+     * Scheduling Spec v12 §8.4, route (c′) — a place the employee chose from the
+     * offered list.
+     *
+     * Not a new placement mechanism: it is route (c) with the employee choosing
+     * among the candidates rather than taking the first. The key is a lookup
+     * into the set the server derives right now — never trusted, never
+     * authorization — so a place taken meanwhile, one whose time has passed, one
+     * the channel may not take, or a key that was never a place is refused with
+     * `ChosenPlaceUnavailable`, and nothing is created.
+     *
+     * An extra appointment past the map carries the same confirmation a typed
+     * time that lands there does (`ExtraAppointmentOnDuty`): the list shows only
+     * times, so nothing else tells the employee that this one is not a regular
+     * position of the day.
+     */
+    public function claimChosenPlace(
+        SessionPlacement $placement,
+        CarbonImmutable $now,
+        int $slotKey,
+        BookingChannel $channel,
+        bool $mayExtendBeyondMap,
+        bool $mayReuseVacatedInsertion,
+    ): PlacementResult {
+        foreach ($this->offeredPlaces($placement, $now, $channel, $mayExtendBeyondMap, $mayReuseVacatedInsertion) as $place) {
+            if ($place->sortKey !== $slotKey) {
+                continue;
+            }
+
+            return $place->position !== null && $place->position > $placement->positionCount()
+                ? $place->withAdjustments([PlacementAdjustment::ExtraAppointmentOnDuty])
+                : $place;
+        }
+
+        return PlacementResult::refused(PlacementRefusal::ChosenPlaceUnavailable);
+    }
+
+    /**
+     * @return Generator<int, PlacementResult>
+     */
+    private function walkAvailablePlaces(
+        SessionPlacement $placement,
+        CarbonImmutable $now,
+        BookingChannel $channel,
+        bool $enforceAdvanceWindow,
+        bool $mayReuseVacatedInsertion,
+    ): Generator {
         for ($position = 1; $position <= $placement->positionCount(); $position++) {
             if ($this->positionIsTakeable($placement, $now, $channel, $enforceAdvanceWindow, $position)) {
-                return PlacementResult::slotClaim(
+                yield PlacementResult::slotClaim(
                     PlacementRoute::ForwardSlotClaim,
                     $position,
                     $placement->keyFor($position),
                 );
             }
 
-            $insertionKey = $mayReuseVacatedInsertion
-                ? $this->firstTakeableVacatedInsertion($placement, $now, $channel, $position)
-                : null;
+            if (! $mayReuseVacatedInsertion) {
+                continue;
+            }
 
-            if ($insertionKey !== null) {
-                return PlacementResult::vacatedInsertionReuse($insertionKey);
+            foreach ($this->takeableVacatedInsertions($placement, $now, $channel, $position) as $key) {
+                yield PlacementResult::vacatedInsertionReuse($key);
             }
         }
-
-        return PlacementResult::refused(PlacementRefusal::NoForwardPositionAvailable);
     }
 
     private function positionIsTakeable(
@@ -559,28 +681,27 @@ class PositionClaimService
     }
 
     /**
-     * The first vacated insertion place after `$position` that is still ahead
-     * of `$now`. An insertion has no label, so only a channel that may take
-     * any place (Daily) can use it — the same rule an unlabelled position
-     * would follow.
+     * The vacated insertion places after `$position` that are still ahead of
+     * `$now`, in key order. An insertion has no label, so only a channel that
+     * may take any place (Daily) can use them — the same rule an unlabelled
+     * position would follow.
+     *
+     * @return list<int>
      */
-    private function firstTakeableVacatedInsertion(
+    private function takeableVacatedInsertions(
         SessionPlacement $placement,
         CarbonImmutable $now,
         BookingChannel $channel,
         int $position,
-    ): ?int {
+    ): array {
         if (! $this->channelMayTake($channel, null)) {
-            return null;
+            return [];
         }
 
-        foreach ($placement->vacatedInsertionKeysAfter($position) as $key) {
-            if (! $placement->vacatedInsertionStartOf($key, $position)->lessThan($now)) {
-                return $key;
-            }
-        }
-
-        return null;
+        return array_values(array_filter(
+            $placement->vacatedInsertionKeysAfter($position),
+            static fn (int $key): bool => ! $placement->vacatedInsertionStartOf($key, $position)->lessThan($now),
+        ));
     }
 
     /**

@@ -250,6 +250,7 @@ class SessionController extends Controller
             confirmedPlacementTime: $request->filled('confirmed_placement_time')
                 ? CarbonImmutable::parse($request->string('confirmed_placement_time')->toString())
                 : null,
+            chosenSlotKey: $request->filled('slot_key') ? $request->integer('slot_key') : null,
         ));
 
         return ApiResponse::created(

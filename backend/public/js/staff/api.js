@@ -355,6 +355,9 @@ window.MedLinkStaffApi = (function () {
     sessionVisits: (id, query) => request('GET', '/sessions/' + id + '/visits' + (query ? '?' + query : '')),
     startSession: (id, idempotencyKey) =>
       request('POST', '/sessions/' + id + '/start', {}, { 'Idempotency-Key': idempotencyKey }),
+    // STAFF_API_DOCS.md §7.9a. A snapshot of the times a booking can take; the
+    // booking (`slot_key` on addVisit) rechecks the chosen one under a lock.
+    availableSlots: (sessionId) => request('GET', '/sessions/' + sessionId + '/available-slots'),
     addVisit: (sessionId, body, idempotencyKey) =>
       request('POST', '/sessions/' + sessionId + '/visits', body, { 'Idempotency-Key': idempotencyKey }),
     postpone: (sessionId, body, idempotencyKey) =>

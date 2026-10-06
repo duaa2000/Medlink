@@ -5,14 +5,23 @@
  * appointment — a booking always belongs to exactly one session and the
  * session is never inferred (STAFF_API_DOCS.md §10).
  *
- * Two things this screen deliberately does not do:
+ * The employee chooses *where* in one of two ways: a time from the list of
+ * available times (GET /staff/api/sessions/{id}/available-slots, sent back as
+ * `slot_key`), or an exact time typed by hand (`requested_time`). They exclude
+ * each other. The list is times only and the earliest is preselected, so a
+ * walk-in is one click (Scheduling Spec v12, STAFF_API_DOCS.md §7.9a).
+ *
+ * Things this screen deliberately does not do:
  *
  *  - It does not decide the appointment's channel. `booking_channel` is
  *    determined server-side by when the booking is created relative to the
  *    Daily window; a staff booking is never automatically Daily (§7.9).
- *  - It does not decide placement. `requested_time` is a request, and the
- *    server answers with the real position and queue number — which may be
- *    null when the appointment lands between two numbered neighbours.
+ *  - It does not decide placement or availability. The list is a snapshot, not
+ *    a reservation: the server rechecks the chosen place under a lock and
+ *    answers 409 SLOT_NO_LONGER_AVAILABLE when it has gone. It also answers
+ *    with the real position and queue number — which may be null when the
+ *    appointment lands between two numbered neighbours.
+ *  - It does not explain why a time is on the list.
  */
 (function () {
   'use strict';
@@ -25,9 +34,10 @@
   const phoneInput = document.getElementById('mlPhone');
   const dayGrid = document.getElementById('mlDayGrid');
   const exactDate = document.getElementById('mlExactDate');
+  const slotGrid = document.getElementById('mlSlotGrid');
+  const slotsHint = document.getElementById('mlSlotsHint');
   const timeToggle = document.getElementById('mlTimeToggle');
   const timeSection = document.getElementById('mlTimeSection');
-  const noTimeHint = document.getElementById('mlNoTimeHint');
   const exactTime = document.getElementById('mlExactTime');
   const submit = document.getElementById('mlAddSubmit');
   const summaryLine = document.getElementById('mlSummaryLine');
@@ -46,10 +56,19 @@
   let session = null;
   let submitting = false;
 
+  // The offered times, as the server last said (`slot_key` + `time` only).
+  let slots = [];
+  let defaultSlotKey = null;
+  let selectedSlotKey = null;
+  // Only the newest list request may update the screen: an older answer that
+  // arrives late must not overwrite a newer one.
+  let slotsRequest = 0;
+
   /**
    * One key per logical booking attempt, reused across that attempt's retries
-   * *and* across its over-capacity confirmation. It is cleared after a
-   * success so the next patient is a new logical action (§2, §7.9).
+   * *and* across its over-capacity confirmation. It is replaced after a success
+   * and whenever the chosen place or typed time changes, so a different request
+   * is never sent under a key already used for another (§2, §7.9).
    */
   let idempotencyKey = Api.newIdempotencyKey();
 
@@ -79,8 +98,85 @@
     selectedDate = date;
     selectedTime = null;
     exactTime.value = '';
+    selectedSlotKey = null;
+    slots = [];
+    defaultSlotKey = null;
     renderDays();
+    renderSlots();
     loadSession();
+  }
+
+  /* --------------------------------------------------------- the offered times */
+
+  function selectedSlot() {
+    return slots.find((slot) => slot.slot_key === selectedSlotKey) || null;
+  }
+
+  function renderSlots() {
+    Ui.renderOfferedSlots(slotGrid, {
+      slots,
+      // Typing a time and choosing one are exclusive: while the typed time is
+      // in use no listed time is shown as chosen.
+      selected: timeToggle.checked ? null : selectedSlotKey,
+      onSelect: selectSlot,
+    });
+  }
+
+  function showSlotsHint(message) {
+    slotsHint.hidden = !message;
+    slotsHint.textContent = message || '';
+  }
+
+  function selectSlot(slotKey) {
+    selectedSlotKey = slotKey;
+    timeToggle.checked = false;
+    idempotencyKey = Api.newIdempotencyKey();
+    renderTimeSection();
+  }
+
+  /**
+   * Reads the current list. Never throws into the screen: a list that cannot be
+   * read leaves the form able to add the patient automatically, as before.
+   */
+  function loadSlots() {
+    if (!session) return Promise.resolve();
+
+    const request = ++slotsRequest;
+
+    return Api.availableSlots(session.id)
+      .then((res) => {
+        if (request !== slotsRequest) return;
+
+        const data = res.data || {};
+        slots = data.slots || [];
+        defaultSlotKey = typeof data.default_slot_key === 'number' ? data.default_slot_key : null;
+
+        // Keep the employee's choice while it is still offered; otherwise fall
+        // back to the earliest time (unless a time is being typed by hand).
+        if (!slots.some((slot) => slot.slot_key === selectedSlotKey)) {
+          selectedSlotKey = timeToggle.checked ? null : defaultSlotKey;
+        }
+
+        showSlotsHint(null);
+        renderSlots();
+        renderSummary();
+      })
+      .catch((error) => {
+        if (request !== slotsRequest) return;
+
+        slots = [];
+        defaultSlotKey = null;
+        selectedSlotKey = null;
+        renderSlots();
+
+        if (error.status === 409 && error.code === 'SESSION_NOT_ACTIVE') {
+          showSlotsHint('لا يمكن إضافة مواعيد على هذه الجلسة الآن.');
+        } else {
+          Ui.toastError(error);
+        }
+
+        renderSummary();
+      });
   }
 
   /* --------------------------------------------------------- time picker */
@@ -88,11 +184,16 @@
   function renderTimeSection() {
     const on = timeToggle.checked;
     timeSection.hidden = !on;
-    noTimeHint.hidden = on;
-    if (!on) {
+
+    if (on) {
+      selectedSlotKey = null;
+    } else {
       selectedTime = null;
       exactTime.value = '';
+      if (selectedSlotKey === null) selectedSlotKey = defaultSlotKey;
     }
+
+    renderSlots();
     renderSummary();
   }
 
@@ -115,9 +216,15 @@
     sessionInfo.textContent = Api.formatClockTime(session.start_time) + ' — ' + Api.formatClockTime(session.end_time);
     topbarCount.textContent = (capacity.booked_count || 0) + ' موعد محجوز';
 
-    const when = selectedTime
-      ? ' الساعة ' + Api.formatClockTime(selectedTime)
-      : ' في أول موعد متاح';
+    const slot = selectedSlot();
+    let when = ' في أول موعد متاح';
+
+    if (selectedTime) {
+      when = ' الساعة ' + Api.formatClockTime(selectedTime);
+    } else if (slot) {
+      when = ' الساعة ' + Api.formatTime(slot.time);
+    }
+
     summaryLine.textContent = 'سيُضاف إلى ' + (Api.formatSessionDate(selectedDate) || selectedDate) + when;
 
     // remaining_capacity may be negative when over-capacity bookings exist —
@@ -135,6 +242,8 @@
 
   function loadSession() {
     session = null;
+    // Whatever list was still on its way belonged to the session just dropped.
+    slotsRequest += 1;
     renderSummary();
 
     if (!templateFor(selectedDate)) {
@@ -145,6 +254,7 @@
       .then((res) => {
         session = res.data;
         renderSummary();
+        return loadSlots();
       })
       .catch((error) => {
         if (error.status === 404) {
@@ -190,14 +300,24 @@
    * employee agreed; none is ever sent on a first attempt.
    * `placementTime` is the time the placement confirmation was shown for, so
    * the server honours the confirmation only for that outcome.
+   *
+   * Where the appointment goes: a typed time (`requested_time`) or a listed one
+   * (`slot_key`) — never both. Neither leaves it to the server (automatic).
    */
   function payload(flags) {
     const body = {
       phone: phoneInput.value.trim(),
       attendee_name: nameInput.value.trim(),
-      requested_time: timeToggle.checked && selectedTime ? selectedTime : null,
       confirm_over_capacity: Boolean(flags.overCapacity),
     };
+
+    if (timeToggle.checked) {
+      body.requested_time = selectedTime || null;
+    } else if (selectedSlotKey !== null) {
+      body.slot_key = selectedSlotKey;
+    } else {
+      body.requested_time = null;
+    }
 
     if (flags.scheduleDrift) {
       body.confirm_schedule_drift = true;
@@ -226,7 +346,7 @@
    * `requestedTime` is the "HH:MM" staff typed for this exact submission
    * (captured in `send()` before the form resets it), never re-read from
    * current form state — by the time a slow request resolves, the form may
-   * already be cleared for the next patient.
+   * already be cleared for the next patient. It is absent for a listed time.
    *
    * A directed booking is placed at the time typed. Its Expected Time can
    * still come out later when the patient ahead of it is running over
@@ -266,6 +386,7 @@
         idempotencyKey = Api.newIdempotencyKey();
         form.reset();
         selectedTime = null;
+        selectedSlotKey = null;
         timeToggle.checked = false;
         renderTimeSection();
         clearFieldErrors();
@@ -273,6 +394,16 @@
         return loadSession();
       })
       .catch((error) => {
+        if (error.status === 409 && error.code === 'SLOT_NO_LONGER_AVAILABLE') {
+          // The list was a snapshot and the place has gone: someone else took
+          // it, or its time passed. Nothing was created. Say so, show the
+          // current list and let the employee choose again — never a retry
+          // with the same place.
+          Ui.toastError(error);
+          selectedSlotKey = null;
+          return loadSlots();
+        }
+
         if (error.status === 409 && error.code === 'OVER_CAPACITY_CONFIRMATION_REQUIRED') {
           // Warn, then confirm. Never an automatic retry with the flag set:
           // the employee decides, against the server's own figures (§7.9).
@@ -335,15 +466,26 @@
 
   nameInput.addEventListener('input', renderSummary);
   phoneInput.addEventListener('input', renderSummary);
-  timeToggle.addEventListener('change', renderTimeSection);
+
+  timeToggle.addEventListener('change', () => {
+    idempotencyKey = Api.newIdempotencyKey();
+    renderTimeSection();
+  });
 
   exactTime.addEventListener('change', () => {
     selectedTime = exactTime.value || null;
+    idempotencyKey = Api.newIdempotencyKey();
     renderSummary();
   });
 
   exactDate.addEventListener('change', () => {
     if (exactDate.value) selectDate(exactDate.value);
+  });
+
+  // The list is a snapshot: coming back to the tab is a good moment to read it
+  // again, since the queue may have moved while the employee was away.
+  window.addEventListener('focus', () => {
+    if (session && !submitting) loadSlots();
   });
 
   if (window.MedLinkStaffShortcuts) {

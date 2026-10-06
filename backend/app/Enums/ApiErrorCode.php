@@ -126,6 +126,15 @@ enum ApiErrorCode: string
     case REQUESTED_TIME_BEFORE_SESSION_START = 'REQUESTED_TIME_BEFORE_SESSION_START';
 
     /**
+     * Scheduling Spec v12 §8.4 — a staff booking named a place (`slot_key`)
+     * from the available-slots list that a booking can no longer take: it was
+     * taken meanwhile, its time has passed, or it does not belong to the
+     * session. Nothing was created. A normal outcome of a snapshot list, not a
+     * dead end: the client re-fetches the list and the employee chooses again.
+     */
+    case SLOT_NO_LONGER_AVAILABLE = 'SLOT_NO_LONGER_AVAILABLE';
+
+    /**
      * A staff-submitted phone correction resolved to a different, existing
      * active patient with prior history. Not a refusal: the response carries
      * that patient's identity so staff can decide, and the same request with
@@ -189,7 +198,8 @@ enum ApiErrorCode: string
             self::POSTPONE_TIME_IN_PAST,
             self::IDENTITY_RELINK_CONFIRMATION_REQUIRED,
             self::IDENTITY_RELINK_TARGET_ALREADY_BOOKED,
-            self::IDENTITY_CORRECTION_NOT_ALLOWED => 409,
+            self::IDENTITY_CORRECTION_NOT_ALLOWED,
+            self::SLOT_NO_LONGER_AVAILABLE => 409,
             self::REQUESTED_TIME_IN_PAST,
             self::REQUESTED_TIME_BEFORE_SESSION_START => 422,
             self::RATE_LIMITED => 429,

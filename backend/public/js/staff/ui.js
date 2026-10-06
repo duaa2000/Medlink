@@ -283,6 +283,26 @@ window.MedLinkStaffUi = (function () {
     }
   }
 
+  /**
+   * The times a booking can take (Scheduling Spec v12, STAFF_API_DOCS.md
+   * §7.9a), one button each. **Times only**: the screen never says why a time
+   * is offered, so a row is the clinic-local time and nothing else.
+   *
+   * `options`: `slots` (the endpoint's `[{ slot_key, time }]`), `selected` (the
+   * chosen `slot_key`, or null), `onSelect(slotKey)`.
+   */
+  function renderOfferedSlots(container, options) {
+    container.textContent = '';
+
+    options.slots.forEach((slot) => {
+      const button = el('button', 'ml-slot', Api.formatTime(slot.time) || '—');
+      button.type = 'button';
+      button.setAttribute('aria-pressed', String(slot.slot_key === options.selected));
+      button.addEventListener('click', () => options.onSelect(slot.slot_key));
+      container.appendChild(button);
+    });
+  }
+
   function skeletonRows(count) {
     const frag = document.createDocumentFragment();
     for (let i = 0; i < count; i += 1) {
@@ -772,6 +792,7 @@ window.MedLinkStaffUi = (function () {
     templateForDate,
     renderDayGrid,
     renderSlotGrid,
+    renderOfferedSlots,
     skeletonRows,
     replaceChildren,
     el,

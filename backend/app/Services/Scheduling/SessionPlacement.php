@@ -134,7 +134,25 @@ final class SessionPlacement
 
     public function isPositionClaimed(int $position): bool
     {
-        return in_array($this->keyFor($position), $this->claimedKeys, true);
+        return $this->isKeyClaimed($this->keyFor($position));
+    }
+
+    /**
+     * Whether any visit — live or vacated — has ever been issued this key.
+     * A place a booking may take that is also claimed is therefore a vacated one.
+     */
+    public function isKeyClaimed(int $key): bool
+    {
+        return in_array($key, $this->claimedKeys, true);
+    }
+
+    /**
+     * The last key issued in the session, live or vacated; 0 when none was.
+     * Everything after it is "the end of the queue".
+     */
+    public function highestClaimedKey(): int
+    {
+        return $this->claimedKeys === [] ? 0 : max($this->claimedKeys);
     }
 
     /**

@@ -5,6 +5,7 @@ namespace App\Services\Booking;
 use App\Enums\BookingChannel;
 use App\Enums\ChannelRefusal;
 use App\Enums\PlacementRefusal;
+use App\Enums\SessionDay;
 use App\Events\CapacityThresholdReached;
 use App\Exceptions\Booking\AdvanceQuotaConfirmationRequiredException;
 use App\Exceptions\Booking\BookingRefusedException;
@@ -21,6 +22,7 @@ use App\Services\Scheduling\PlacementResult;
 use App\Services\Scheduling\PositionClaimService;
 use App\Services\Scheduling\SessionPlacement;
 use App\Services\Scheduling\SessionPlacementBuilder;
+use App\Services\Sessions\SessionSchedule;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -54,6 +56,8 @@ class BookingService
         private readonly PatientIdentityResolver $identity,
         private readonly AttendeeNameNormalizer $names,
         private readonly RealtimeNotifier $realtime,
+        private readonly StaffPlacementChannelResolver $staffChannels,
+        private readonly SessionSchedule $schedule,
     ) {}
 
     public function create(BookingRequest $request, ?CarbonImmutable $now = null): Visit
@@ -77,7 +81,15 @@ class BookingService
             $clinic = $session->clinic;
             $assessment = $this->capacity->assess($session);
 
-            $channel = $this->determineChannel($request, $session, $clinic, $now, $assessment);
+            // Staff and patients differ in their gate, not in their
+            // classification (§7.7), so they are decided by separate paths.
+            $staffChannels = $request->isStaffBooking()
+                ? $this->staffChannels->resolve($session, $clinic, $now)
+                : null;
+
+            $channel = $staffChannels !== null
+                ? $staffChannels->channel
+                : $this->determinePatientChannel($session, $clinic, $now, $assessment);
 
             $attendeeName = $request->attendeeName ?? $request->patient->full_name;
             $clinicPatient = $this->identity->clinicRecordFor($clinic, $request->patient);
@@ -85,41 +97,14 @@ class BookingService
 
             $this->assertAttendeeNotAlreadyBooked($session, (int) $clinicPatient->id, $normalized, $attendeeName);
             $this->assertCapacityPermits($request, $assessment);
-            $overAdvanceQuota = $this->advanceQuotaExceededByStaff($request, $session, $channel);
+            $overAdvanceQuota = $this->advanceQuotaExceededByStaff($request, $session, $staffChannels);
             $this->assertRequestedTimeNotInPast($request, $now);
 
             $sessionPlacement = $this->placements->forSession($session, $now);
 
             $this->assertRequestedTimeAfterEffectiveStart($request, $session, $sessionPlacement);
 
-            $placement = $this->claim->claim(
-                $sessionPlacement,
-                $now,
-                $request->requestedTime,
-                // §9: "A clinic employee may add a patient manually at any
-                // time, including after the Daily window has closed and after
-                // the session has passed its planned end." Two situations leave
-                // the map with nothing to give — every position claimed (an
-                // over-capacity addition, §18.4) and every position already
-                // elapsed (a late-in-the-day walk-in) — and staff must be able
-                // to add in both. A patient has no such guarantee and is
-                // refused, which is why this turns on the actor.
-                mayExtendBeyondMap: $request->isStaffBooking(),
-                // §8.4 route (c): the forward search may only take a position
-                // this channel is allowed to hold, which is what spreads
-                // Advance across the session instead of clustering it (§6.3.2).
-                // A staff booking past the Advance quota stays Advance but
-                // takes any free position, like a Daily booking would: the
-                // quota's own positions are by definition used up.
-                channel: $overAdvanceQuota ? BookingChannel::Daily : $channel,
-                // §7.7: a patient's Advance booking must start inside the
-                // planned duty. Staff are asked to confirm instead, below.
-                enforceAdvanceWindow: ! $request->isStaffBooking(),
-                // §8.3.2: a staff booking with no time may take the place a
-                // cancelled insertion left, and stays unnumbered like any
-                // insertion. A patient is never left without a number.
-                mayReuseVacatedInsertion: $request->isStaffBooking() && ! $request->mustReceiveQueueNumber,
-            );
+            $placement = $this->claimPlace($request, $sessionPlacement, $now, $staffChannels, $channel, $overAdvanceQuota);
 
             if (! $placement->isPlaced()) {
                 throw BookingRefusedException::placement($placement->refusal);
@@ -292,53 +277,100 @@ class BookingService
      * confirmation. Patients never reach this: they are refused by the channel
      * decision. Returns whether the booking is past the quota.
      */
-    private function advanceQuotaExceededByStaff(BookingRequest $request, SessionVisit $session, BookingChannel $channel): bool
-    {
-        $quota = $session->advance_booking_quota;
-
-        if (! $request->isStaffBooking() || $channel !== BookingChannel::Advance || $quota === null) {
-            return false;
-        }
-
-        $advanceHeld = $this->advanceBookedCount($session);
-
-        if ($advanceHeld < (int) $quota) {
+    private function advanceQuotaExceededByStaff(
+        BookingRequest $request,
+        SessionVisit $session,
+        ?StaffPlacementChannels $staffChannels,
+    ): bool {
+        if ($staffChannels === null || ! $staffChannels->pastAdvanceQuota()) {
             return false;
         }
 
         if (! $request->confirmAdvanceQuota) {
-            throw AdvanceQuotaConfirmationRequiredException::forQuota((int) $quota, $advanceHeld, (int) $session->max_patients);
+            throw AdvanceQuotaConfirmationRequiredException::forQuota(
+                (int) $staffChannels->advanceQuota,
+                $staffChannels->advanceHeld,
+                (int) $session->max_patients,
+            );
         }
 
         return true;
     }
 
-    private function advanceBookedCount(SessionVisit $session): int
-    {
-        return Visit::query()
-            ->where('session_visit_id', $session->id)
-            ->where('booking_channel', BookingChannel::Advance->value)
-            ->where('status', '!=', 'cancelled')
-            ->count();
+    /**
+     * Where the booking sits: a place the employee chose from the offered list
+     * (Spec v12, route (c′)), a typed time or none (§8.3, §8.4).
+     *
+     * A chosen place is looked up among the places the session offers *now*,
+     * under the lock, for the same channel the list was cut for — so what was
+     * listed can be booked, and what is no longer there is refused.
+     */
+    private function claimPlace(
+        BookingRequest $request,
+        SessionPlacement $sessionPlacement,
+        CarbonImmutable $now,
+        ?StaffPlacementChannels $staffChannels,
+        BookingChannel $channel,
+        bool $overAdvanceQuota,
+    ): PlacementResult {
+        // §8.3.2: a staff booking with no time may take the place a cancelled
+        // insertion left, and stays unnumbered like any insertion. A patient is
+        // never left without a number.
+        $mayReuseVacatedInsertion = $request->isStaffBooking() && ! $request->mustReceiveQueueNumber;
+
+        if ($request->chosenSlotKey !== null && $staffChannels !== null) {
+            return $this->claim->claimChosenPlace(
+                $sessionPlacement,
+                $now,
+                $request->chosenSlotKey,
+                $staffChannels->offeredChannel(),
+                mayExtendBeyondMap: true,
+                mayReuseVacatedInsertion: $mayReuseVacatedInsertion,
+            );
+        }
+
+        return $this->claim->claim(
+            $sessionPlacement,
+            $now,
+            $request->requestedTime,
+            // §9: "A clinic employee may add a patient manually at any
+            // time, including after the Daily window has closed and after
+            // the session has passed its planned end." Two situations leave
+            // the map with nothing to give — every position claimed (an
+            // over-capacity addition, §18.4) and every position already
+            // elapsed (a late-in-the-day walk-in) — and staff must be able
+            // to add in both. A patient has no such guarantee and is
+            // refused, which is why this turns on the actor.
+            mayExtendBeyondMap: $request->isStaffBooking(),
+            // §8.4 route (c): the forward search may only take a position
+            // this channel is allowed to hold, which is what spreads
+            // Advance across the session instead of clustering it (§6.3.2).
+            // A staff booking past the Advance quota stays Advance but
+            // takes any free position, like a Daily booking would: the
+            // quota's own positions are by definition used up.
+            channel: $overAdvanceQuota ? BookingChannel::Daily : $channel,
+            // §7.7: a patient's Advance booking must start inside the
+            // planned duty. Staff are asked to confirm instead, below.
+            enforceAdvanceWindow: ! $request->isStaffBooking(),
+            mayReuseVacatedInsertion: $mayReuseVacatedInsertion,
+        );
     }
 
     /**
-     * §7.7 — the channel follows the selected session and the creation time,
-     * never the creator. Staff are held to the same classification but not to
-     * the patient's gate: they may add at any time (§7.4, §9).
+     * §7.7 — the patient's channel follows the selected session and the
+     * creation time. Patients are held to the Daily gate that staff are not
+     * (invariant 16); the staff half of classification is
+     * `StaffPlacementChannelResolver`, shared with the available-slots list.
      */
-    private function determineChannel(
-        BookingRequest $request,
+    private function determinePatientChannel(
         SessionVisit $session,
         ?Clinic $clinic,
         CarbonImmutable $now,
         CapacityAssessment $assessment,
     ): BookingChannel {
-        $timezone = $clinic?->timezone ?: config('app.timezone');
-        $sessionDate = CarbonImmutable::parse(substr((string) $session->session_date, 0, 10), $timezone);
-        $today = $now->setTimezone($timezone)->startOfDay();
+        $day = $this->schedule->dayOf((string) $session->session_date, $clinic?->timezone, $now);
 
-        if ($sessionDate->lessThan($today)) {
+        if ($day === SessionDay::Past) {
             throw BookingRefusedException::channel(ChannelRefusal::SessionDateInPast);
         }
 
@@ -351,19 +383,12 @@ class BookingService
             $capacityRemaining,
         );
 
-        $isFuture = $sessionDate->greaterThan($today);
-
-        $decision = $request->isStaffBooking()
-            ? $this->channels->forStaff(
-                $isFuture,
-                $this->window->hasOpened($clinic, (string) $session->session_date, (string) $session->start_time, Carbon::parse($now->toIso8601String())),
-            )
-            : $this->channels->forPatient(
-                $isFuture,
-                $windowState,
-                $this->advanceCapacityRemains($session, $assessment),
-                $capacityRemaining,
-            );
+        $decision = $this->channels->forPatient(
+            $day === SessionDay::Future,
+            $windowState,
+            $this->advanceCapacityRemains($session, $assessment),
+            $capacityRemaining,
+        );
 
         if (! $decision->isAllowed()) {
             throw BookingRefusedException::channel($decision->refusal);
@@ -388,7 +413,7 @@ class BookingService
             return true;
         }
 
-        return $this->advanceBookedCount($session) < (int) $quota;
+        return $this->capacity->advanceHeld($session) < (int) $quota;
     }
 
     /**

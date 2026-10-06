@@ -2,6 +2,7 @@
 
 namespace App\Services\Sessions;
 
+use App\Enums\SessionDay;
 use Carbon\CarbonImmutable;
 
 /**
@@ -26,6 +27,24 @@ class SessionSchedule
     public function plannedEndAt(string $sessionDate, string $endTime, ?string $timezone): CarbonImmutable
     {
         return $this->composedAt($sessionDate, $endTime, $timezone);
+    }
+
+    /**
+     * Whether a session date is in the past, today or ahead, judged on the
+     * clinic's calendar day rather than the server's.
+     */
+    public function dayOf(string $sessionDate, ?string $timezone, CarbonImmutable $now): SessionDay
+    {
+        $zone = $timezone ?: config('app.timezone');
+
+        $date = CarbonImmutable::parse(substr($sessionDate, 0, 10), $zone);
+        $today = $now->setTimezone($zone)->startOfDay();
+
+        return match (true) {
+            $date->lessThan($today) => SessionDay::Past,
+            $date->greaterThan($today) => SessionDay::Future,
+            default => SessionDay::Today,
+        };
     }
 
     private function composedAt(string $date, string $time, ?string $timezone): CarbonImmutable

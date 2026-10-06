@@ -97,7 +97,6 @@ class ExpectedTimeResolver
             return null;
         }
 
-        $maxPatients = (int) $session->max_patients;
         $sortKey = (int) $visit->sort_key;
 
         $rank = $this->calculator->rankOf($this->orderedKeysFor($session), $sortKey);
@@ -129,16 +128,22 @@ class ExpectedTimeResolver
         // The client no longer needs to separately combine this value with
         // the session's `delay_minutes`/`SessionDelayTicked` broadcast for
         // this pre-Start case; `expected_time` already reflects it.
-        //
-        // A key with **no slot at all** — appended past the end of the
-        // placement map (§8.3.1) — has no such promise to keep: its published
-        // time is pure queue rank, which says nothing about elapsed real
-        // time. For a nearly empty session that rank is deliberately early
-        // (§12's own rationale), but it must never be earlier than the
-        // moment a patient could actually be seen. Flooring only this case
-        // at "now" is safe under §12.6: "now" only ever advances, so
-        // max(rank_time, now) can only stay the same or grow.
-        if ($this->calculator->slotPositionOf($sortKey, $maxPatients) !== null) {
+        return $this->publishedStart($expectedTime, $sortKey, $session);
+    }
+
+    /**
+     * A key with **no slot at all** — appended past the end of the
+     * placement map (§8.3.1) — has no such promise to keep: its published
+     * time is pure queue rank, which says nothing about elapsed real
+     * time. For a nearly empty session that rank is deliberately early
+     * (§12's own rationale), but it must never be earlier than the
+     * moment a patient could actually be seen. Flooring only this case
+     * at "now" is safe under §12.6: "now" only ever advances, so
+     * max(rank_time, now) can only stay the same or grow.
+     */
+    private function publishedStart(CarbonImmutable $expectedTime, int $sortKey, SessionVisit $session): CarbonImmutable
+    {
+        if ($this->calculator->slotPositionOf($sortKey, (int) $session->max_patients) !== null) {
             return $expectedTime;
         }
 
@@ -298,20 +303,87 @@ class ExpectedTimeResolver
             return;
         }
 
-        $maxPatients = (int) $session->max_patients;
-        $timezone = $session->clinic?->timezone ?: config('app.timezone');
+        $timeline = $this->timelineOf($session, $this->keyedVisitsOf($session));
 
-        $visits = $session->visits()
+        $this->orderedKeys[$id] = $timeline['keys'];
+        $this->cascadingStarts[$id] = $timeline['starts'];
+        $this->cascadingFinishes[$id] = $timeline['finishes'];
+    }
+
+    /**
+     * The session's appointments that hold a place in the queue order, as the
+     * cascade reads them.
+     *
+     * @return Collection<int, Visit>
+     */
+    private function keyedVisitsOf(SessionVisit $session): Collection
+    {
+        return $session->visits()
             ->whereNotNull('sort_key')
             ->orderBy('sort_key')
             ->get(['sort_key', 'status', 'started_at', 'ended_at', 'requested_slot_time', 'place_released_at']);
+    }
+
+    /**
+     * Scheduling Spec v12 §8.4 — the Expected Time each place would publish if a
+     * booking took it now, for the available-slots list.
+     *
+     * The same cascade the queue is published by, run once per place with one
+     * more appointment in it: an occupant of that place, booked and waiting,
+     * carrying the time it would be promised (`$promisedByKey`). So the time the
+     * employee is shown is the time the booking is then published at — not
+     * `nominal + Δ`, which ignores a predecessor pushing the place later.
+     *
+     * Never memoised: it reads the session as it is at this moment.
+     *
+     * @param  array<int, CarbonImmutable|null>  $promisedByKey  place key => the literal time
+     *                                                           the booking would store (§12.2b), or null
+     * @return array<int, CarbonImmutable> place key => start
+     */
+    public function startsIfBooked(SessionVisit $session, array $promisedByKey): array
+    {
+        $visits = $this->keyedVisitsOf($session);
+        $starts = [];
+
+        foreach ($promisedByKey as $key => $promised) {
+            // `->utc()` exactly as BookingService writes it: the datetime cast keeps
+            // the digits it is given, so the instant must already be in UTC.
+            $occupant = (new Visit)->forceFill([
+                'sort_key' => $key,
+                'status' => VisitStatus::Booked->value,
+                'requested_slot_time' => $promised?->utc(),
+            ]);
+
+            $timeline = $this->timelineOf($session, $visits->concat([$occupant])->sortBy('sort_key')->values());
+
+            $starts[$key] = $this->publishedStart(
+                $timeline['starts'][array_search($key, $timeline['keys'], true)],
+                $key,
+                $session,
+            );
+        }
+
+        return $starts;
+    }
+
+    /**
+     * The cascade over a set of appointments: one rank per place, in queue
+     * order, with each rank's start and effective finish.
+     *
+     * @param  Collection<int, Visit>  $visits  Ordered by `sort_key`.
+     * @return array{keys: list<int>, starts: list<CarbonImmutable>, finishes: list<CarbonImmutable>}
+     */
+    private function timelineOf(SessionVisit $session, Collection $visits): array
+    {
+        $maxPatients = (int) $session->max_patients;
+        $timezone = $session->clinic?->timezone ?: config('app.timezone');
 
         // Spec §12.2a (v8) — one rank per *place*. Rows sharing a key (a
         // vacated visit and whoever took its place) are one rank, never two:
         // counting each row consumed a full duration per ghost row.
         $places = $visits->groupBy(static fn (Visit $visit): int => (int) $visit->sort_key);
 
-        $this->orderedKeys[$id] = $places->keys()->map(static fn ($key): int => (int) $key)->values()->all();
+        $keys = $places->keys()->map(static fn ($key): int => (int) $key)->values()->all();
 
         $ranks = $places
             ->map(fn (Collection $rows, int $key): RankState => $this->rankStateFor($rows, $key, $maxPatients, $timezone))
@@ -365,7 +437,6 @@ class ExpectedTimeResolver
             $roomBusyUntil,
         );
 
-        $this->cascadingStarts[$id] = $timeline['starts'];
-        $this->cascadingFinishes[$id] = $timeline['finishes'];
+        return ['keys' => $keys, 'starts' => $timeline['starts'], 'finishes' => $timeline['finishes']];
     }
 }

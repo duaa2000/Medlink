@@ -42,6 +42,12 @@ class StoreSessionVisitRequest extends FormRequest
             // becomes a gap insertion when it falls between two claimed ones.
             'requested_time' => ['nullable', 'date_format:H:i'],
 
+            // Spec v12 §8.4, route (c′): the key of a place chosen from the
+            // available-slots list. It is a lookup into the places the server
+            // derives under the session lock — never trusted — and it excludes
+            // a typed time: the two are different ways of saying where.
+            'slot_key' => ['nullable', 'integer', 'min:1', 'max:100000000', 'prohibits:requested_time'],
+
             // §18.4: capacity is a warning for staff, not a refusal, and the
             // booking proceeds only once this is explicitly true.
             'confirm_over_capacity' => ['sometimes', 'boolean'],
