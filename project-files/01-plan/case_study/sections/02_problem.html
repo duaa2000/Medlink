@@ -1,0 +1,74 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+@font-face { font-family: Taj; font-weight: 300; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-Light.ttf"); }
+@font-face { font-family: Taj; font-weight: 200; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-ExtraLight.ttf"); }
+@font-face { font-family: Taj; font-weight: 700; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-Bold.ttf"); }
+@font-face { font-family: Taj; font-weight: 800; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-ExtraBold.ttf"); }
+@font-face { font-family: Taj; font-weight: 900; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-Black.ttf"); }
+:root {
+  --navy:#0F2E4A; --blue:#184771; --teal-d:#1E6261; --teal:#399391; --teal-l:#46BAAF; --mist:#E5F5F4;
+  --ink:#0F2E4A; --body:#3E5A6E; --soft:#7D96A6; --line:#D5E8E7; --paper:#F6FBFB; --white:#fff;
+  --red:#C8553D; --amber:#E0A43B;
+}
+* { box-sizing:border-box; margin:0; padding:0; }
+html,body { width:1400px; background:var(--paper); }
+body { font-family:Taj, sans-serif; color:var(--ink); -webkit-font-smoothing:antialiased; }
+.sec { position:relative; width:1400px; overflow:hidden; padding:110px 110px; }
+.label { font-weight:700; font-size:18px; letter-spacing:.22em; text-transform:uppercase; color:var(--teal); display:flex; align-items:center; gap:14px; }
+.label::before { content:""; width:38px; height:3px; border-radius:3px; background:var(--teal-l); }
+h1 { font-weight:900; font-size:96px; line-height:1.0; letter-spacing:-.02em; }
+h2 { font-weight:800; font-size:62px; line-height:1.08; letter-spacing:-.015em; margin-top:22px; }
+h3 { font-weight:800; font-size:30px; line-height:1.2; }
+p, li { font-weight:300; font-size:24px; line-height:1.55; color:var(--body); }
+b, strong { font-weight:700; color:var(--ink); }
+.lead { font-size:30px; line-height:1.5; max-width:980px; margin-top:26px; }
+.card { background:#fff; border-radius:30px; box-shadow:0 18px 50px rgba(15,46,74,.08); padding:44px; }
+.chip { display:inline-flex; align-items:center; gap:10px; padding:12px 22px; border-radius:999px; font-weight:700; font-size:19px; }
+.phone { position:absolute; filter: drop-shadow(0 30px 40px rgba(15,46,74,.22)); }
+.dot { width:12px; height:12px; border-radius:50%; display:inline-block; }
+.num { font-weight:900; color:var(--teal-l); }
+ul.clean { list-style:none; }
+ul.clean li { position:relative; padding-left:34px; margin:10px 0; }
+ul.clean li::before { content:""; position:absolute; left:2px; top:15px; width:14px; height:14px; border-radius:50%; background:var(--teal-l); box-shadow:0 0 0 5px rgba(70,186,175,.18); }
+.dark { background:radial-gradient(1200px 700px at 85% 10%, #1E6261 0%, transparent 60%), linear-gradient(160deg,#0F2E4A 0%,#123A5C 55%,#0F2E4A 100%); color:#fff; }
+.dark p, .dark li { color:#C9DCE3; }
+.dark b { color:#fff; }
+.dark .label { color:var(--teal-l); }
+.blob { position:absolute; border-radius:50%; filter:blur(10px); opacity:.55; }
+.bignum { position:absolute; font-weight:900; font-size:420px; line-height:1; color:rgba(57,147,145,.07); letter-spacing:-.04em; }
+.photo { border-radius:30px; overflow:hidden; position:relative; }
+.photo img { width:100%; height:100%; object-fit:cover; display:block; }
+.cap { position:absolute; left:0; right:0; bottom:0; padding:34px 36px; color:#fff; background:linear-gradient(transparent, rgba(10,30,48,.88)); }
+.cap h3 { color:#fff; }
+.cap p { color:#D7E6EA; font-size:20px; }
+ html,body{height:1800px}</style></head><body><div class="sec " style="height:1800px">
+<div class="bignum" style="right:-30px;top:-60px">01</div>
+<div class="label">How it started</div>
+<h2 style="max-width:1000px">It started with a problem<br>we all live with.</h2>
+<p class="lead">Long waiting in doctors' clinics. When we visited clinics and talked to doctors and secretaries, we found the problem is <b>not only on the patient's side</b> — the staff who organize appointments suffer too. That is where MedLink started.</p>
+
+<div style="display:flex;gap:40px;margin-top:80px;align-items:stretch">
+  <div class="photo" style="width:560px;height:760px;flex:none">
+    <img src="../assets/photos/waiting_room.png" style="object-position:28% 50%">
+    <div class="cap"><div style="font-weight:900;font-size:76px;line-height:1;color:var(--teal-l)">6h+</div><p style="margin-top:8px">Waiting time patients told us about — with no idea when they would go in.</p></div>
+  </div>
+  <div style="flex:1;display:flex;flex-direction:column;gap:32px">
+    <div class="card" style="flex:1">
+      <div class="label" style="color:var(--red)">For patients</div>
+      <div style="display:flex;gap:22px;align-items:flex-start;margin-top:26px"><div style="width:64px;height:64px;border-radius:20.48px;background:var(--mist);color:var(--teal-d);display:flex;align-items:center;justify-content:center;flex:none"><svg width="34" height="34" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="24" r="17"/><path d="M24 14v11l7 5"/></svg></div><div><h3 style="font-size:25px">Hours of waiting</h3><p style="font-size:21px;margin-top:4px">Waiting can last 6 hours or more inside the clinic.</p></div></div>
+      <div style="display:flex;gap:22px;align-items:flex-start;margin-top:26px"><div style="width:64px;height:64px;border-radius:20.48px;background:var(--mist);color:var(--teal-d);display:flex;align-items:center;justify-content:center;flex:none"><svg width="34" height="34" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="32" height="32" rx="8"/><path d="M18 30V18l-3 3M27 18h6l-6 12h6"/></svg></div><div><h3 style="font-size:25px">No exact time</h3><p style="font-size:21px;margin-top:4px">Nobody knows when they will go in, so the whole day is lost.</p></div></div>
+      <div style="display:flex;gap:22px;align-items:flex-start;margin-top:26px"><div style="width:64px;height:64px;border-radius:20.48px;background:var(--mist);color:var(--teal-d);display:flex;align-items:center;justify-content:center;flex:none"><svg width="34" height="34" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="15" cy="17" r="5"/><circle cx="33" cy="17" r="5"/><circle cx="24" cy="13" r="6"/><path d="M5 38c1-7 5-10 10-10M43 38c-1-7-5-10-10-10M13 40c1-8 5-12 11-12s10 4 11 12"/></svg></div><div><h3 style="font-size:25px">Arguments over turns</h3><p style="font-size:21px;margin-top:4px">Hardest for the elderly, children and employees.</p></div></div>
+    </div>
+    <div class="card" style="flex:1">
+      <div class="label" style="color:var(--amber)">For clinic staff</div>
+      <div style="display:flex;gap:22px;align-items:flex-start;margin-top:26px"><div style="width:64px;height:64px;border-radius:20.48px;background:var(--mist);color:var(--teal-d);display:flex;align-items:center;justify-content:center;flex:none"><svg width="34" height="34" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><rect x="14" y="5" width="20" height="38" rx="5"/><path d="M21 37h6"/></svg></div><div><h3 style="font-size:25px">Endless calls</h3><p style="font-size:21px;margin-top:4px">"When is my turn?" — again and again.</p></div></div>
+      <div style="display:flex;gap:22px;align-items:flex-start;margin-top:26px"><div style="width:64px;height:64px;border-radius:20.48px;background:var(--mist);color:var(--teal-d);display:flex;align-items:center;justify-content:center;flex:none"><svg width="34" height="34" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="15" cy="17" r="5"/><circle cx="33" cy="17" r="5"/><circle cx="24" cy="13" r="6"/><path d="M5 38c1-7 5-10 10-10M43 38c-1-7-5-10-10-10M13 40c1-8 5-12 11-12s10 4 11 12"/></svg></div><div><h3 style="font-size:25px">A crowded clinic</h3><p style="font-size:21px;margin-top:4px">The waiting room fills up early in the day.</p></div></div>
+      <div style="display:flex;gap:22px;align-items:flex-start;margin-top:26px"><div style="width:64px;height:64px;border-radius:20.48px;background:var(--mist);color:var(--teal-d);display:flex;align-items:center;justify-content:center;flex:none"><svg width="34" height="34" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M13 6h15l8 8v28H13z"/><path d="M28 6v8h8M18 22h13M18 29h13M18 36h8"/></svg></div><div><h3 style="font-size:25px">Paper scheduling</h3><p style="font-size:21px;margin-top:4px">The whole day is managed in a notebook.</p></div></div>
+    </div>
+  </div>
+</div>
+
+<div style="margin-top:44px;border-radius:30px;padding:46px 54px;background:var(--navy);color:#fff;display:flex;gap:40px;align-items:center">
+  <div style="font-weight:700;font-size:18px;letter-spacing:.2em;color:var(--teal-l);flex:none;width:220px">PROBLEM<br>STATEMENT</div>
+  <p style="color:#E3EEF2;font-size:27px;line-height:1.45">Patients don't know when they will actually go in, so they wait for hours. Clinics manage the day's queue on paper, so staff are under constant pressure.</p>
+</div>
+<div style="position:absolute;left:110px;right:110px;bottom:46px;display:flex;justify-content:space-between;font-weight:700;font-size:16px;letter-spacing:.18em;color:var(--soft);text-transform:uppercase"><span>MedLink · Case Study</span><span>02 — The Problem</span></div></div></body></html>

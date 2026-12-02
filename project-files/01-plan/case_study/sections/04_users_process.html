@@ -1,0 +1,74 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+@font-face { font-family: Taj; font-weight: 300; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-Light.ttf"); }
+@font-face { font-family: Taj; font-weight: 200; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-ExtraLight.ttf"); }
+@font-face { font-family: Taj; font-weight: 700; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-Bold.ttf"); }
+@font-face { font-family: Taj; font-weight: 800; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-ExtraBold.ttf"); }
+@font-face { font-family: Taj; font-weight: 900; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-Black.ttf"); }
+:root {
+  --navy:#0F2E4A; --blue:#184771; --teal-d:#1E6261; --teal:#399391; --teal-l:#46BAAF; --mist:#E5F5F4;
+  --ink:#0F2E4A; --body:#3E5A6E; --soft:#7D96A6; --line:#D5E8E7; --paper:#F6FBFB; --white:#fff;
+  --red:#C8553D; --amber:#E0A43B;
+}
+* { box-sizing:border-box; margin:0; padding:0; }
+html,body { width:1400px; background:var(--paper); }
+body { font-family:Taj, sans-serif; color:var(--ink); -webkit-font-smoothing:antialiased; }
+.sec { position:relative; width:1400px; overflow:hidden; padding:110px 110px; }
+.label { font-weight:700; font-size:18px; letter-spacing:.22em; text-transform:uppercase; color:var(--teal); display:flex; align-items:center; gap:14px; }
+.label::before { content:""; width:38px; height:3px; border-radius:3px; background:var(--teal-l); }
+h1 { font-weight:900; font-size:96px; line-height:1.0; letter-spacing:-.02em; }
+h2 { font-weight:800; font-size:62px; line-height:1.08; letter-spacing:-.015em; margin-top:22px; }
+h3 { font-weight:800; font-size:30px; line-height:1.2; }
+p, li { font-weight:300; font-size:24px; line-height:1.55; color:var(--body); }
+b, strong { font-weight:700; color:var(--ink); }
+.lead { font-size:30px; line-height:1.5; max-width:980px; margin-top:26px; }
+.card { background:#fff; border-radius:30px; box-shadow:0 18px 50px rgba(15,46,74,.08); padding:44px; }
+.chip { display:inline-flex; align-items:center; gap:10px; padding:12px 22px; border-radius:999px; font-weight:700; font-size:19px; }
+.phone { position:absolute; filter: drop-shadow(0 30px 40px rgba(15,46,74,.22)); }
+.dot { width:12px; height:12px; border-radius:50%; display:inline-block; }
+.num { font-weight:900; color:var(--teal-l); }
+ul.clean { list-style:none; }
+ul.clean li { position:relative; padding-left:34px; margin:10px 0; }
+ul.clean li::before { content:""; position:absolute; left:2px; top:15px; width:14px; height:14px; border-radius:50%; background:var(--teal-l); box-shadow:0 0 0 5px rgba(70,186,175,.18); }
+.dark { background:radial-gradient(1200px 700px at 85% 10%, #1E6261 0%, transparent 60%), linear-gradient(160deg,#0F2E4A 0%,#123A5C 55%,#0F2E4A 100%); color:#fff; }
+.dark p, .dark li { color:#C9DCE3; }
+.dark b { color:#fff; }
+.dark .label { color:var(--teal-l); }
+.blob { position:absolute; border-radius:50%; filter:blur(10px); opacity:.55; }
+.bignum { position:absolute; font-weight:900; font-size:420px; line-height:1; color:rgba(57,147,145,.07); letter-spacing:-.04em; }
+.photo { border-radius:30px; overflow:hidden; position:relative; }
+.photo img { width:100%; height:100%; object-fit:cover; display:block; }
+.cap { position:absolute; left:0; right:0; bottom:0; padding:34px 36px; color:#fff; background:linear-gradient(transparent, rgba(10,30,48,.88)); }
+.cap h3 { color:#fff; }
+.cap p { color:#D7E6EA; font-size:20px; }
+ html,body{height:1930px}</style></head><body><div class="sec " style="height:1930px">
+<div class="label">Who are our users?</div>
+<h2>Three people, one queue</h2>
+<div style="display:flex;gap:30px;margin-top:70px">
+  <div style="flex:1;text-align:center">
+      <div style="width:190px;height:190px;border-radius:50%;margin:0 auto;background:#399391;display:flex;align-items:center;justify-content:center;color:#fff;box-shadow:0 22px 40px rgba(15,46,74,.18)"><svg width="96" height="96" viewBox="0 0 48 48" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="17" r="8"/><path d="M8 41c1-9 8-14 16-14s15 5 16 14"/></svg></div>
+      <div class="chip" style="background:var(--mist);color:var(--teal-d);margin-top:26px;font-size:15px;letter-spacing:.14em">USER</div>
+      <h3 style="margin-top:14px;font-size:32px">Patient</h3><p style="font-size:21px;margin:10px auto 0;max-width:300px">Searches for a doctor, books, and follows their turn and expected time.</p></div>
+  <div style="flex:1;text-align:center">
+      <div style="width:190px;height:190px;border-radius:50%;margin:0 auto;background:#184771;display:flex;align-items:center;justify-content:center;color:#fff;box-shadow:0 22px 40px rgba(15,46,74,.18)"><svg width="96" height="96" viewBox="0 0 48 48" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="14" r="7"/><path d="M10 34c1-7 7-11 14-11s13 4 14 11"/><rect x="6" y="34" width="36" height="8" rx="2"/></svg></div>
+      <div class="chip" style="background:var(--mist);color:var(--teal-d);margin-top:26px;font-size:15px;letter-spacing:.14em">USER</div>
+      <h3 style="margin-top:14px;font-size:32px">Secretary</h3><p style="font-size:21px;margin:10px auto 0;max-width:300px">Manages the patients&#8217; order, queue updates and notifications.</p></div>
+  <div style="flex:1;text-align:center">
+      <div style="width:190px;height:190px;border-radius:50%;margin:0 auto;background:#1E6261;display:flex;align-items:center;justify-content:center;color:#fff;box-shadow:0 22px 40px rgba(15,46,74,.18)"><svg width="96" height="96" viewBox="0 0 48 48" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="15" r="7.5"/><path d="M9 41c1-9 7-14 15-14s14 5 15 14"/><path d="M19 29v6a5 5 0 0 0 10 0v-6"/><circle cx="29" cy="37" r="2.5"/></svg></div>
+      <div class="chip" style="background:var(--mist);color:var(--teal-d);margin-top:26px;font-size:15px;letter-spacing:.14em">CUSTOMER</div>
+      <h3 style="margin-top:14px;font-size:32px">Doctor</h3><p style="font-size:21px;margin:10px auto 0;max-width:300px">Decides to adopt the system in the clinic.</p></div>
+</div>
+<p style="text-align:center;margin-top:44px;font-size:20px;color:var(--soft)">Health authorities — a possible future role in helping MedLink grow (not a current partnership).</p>
+
+<div style="margin-top:110px" class="label">Design process</div>
+<h2>How the solution grew from research</h2>
+<div style="position:relative;height:560px;margin-top:40px">
+  <svg width="1180" height="560" style="position:absolute;left:0;top:0" fill="none">
+    <path d="M120 300 C 220 300, 245 140, 345 140 S 490 300, 590 300 S 735 140, 835 140 S 960 300, 1060 300" stroke="#46BAAF" stroke-width="4" stroke-dasharray="4 14" stroke-linecap="round"/>
+  </svg>
+  <div style="position:absolute;left:60px;top:240px;width:120px;height:120px;border-radius:50%;background:#399391;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:44px;box-shadow:0 0 0 12px #fff,0 20px 40px rgba(15,46,74,.2)">1</div><div style="position:absolute;left:-5px;top:380px;width:250px;text-align:center"><h3 style="font-size:25px">First idea</h3><p style="font-size:19px;line-height:1.4;margin-top:4px">A different picture of the solution</p></div><div style="position:absolute;left:285px;top:80px;width:120px;height:120px;border-radius:50%;background:#46BAAF;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:44px;box-shadow:0 0 0 12px #fff,0 20px 40px rgba(15,46,74,.2)">2</div><div style="position:absolute;left:220px;top:-10px;width:250px;text-align:center"><h3 style="font-size:25px">Field visits</h3><p style="font-size:19px;line-height:1.4;margin-top:4px">Understanding how clinics really work</p></div><div style="position:absolute;left:530px;top:240px;width:120px;height:120px;border-radius:50%;background:#184771;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:44px;box-shadow:0 0 0 12px #fff,0 20px 40px rgba(15,46,74,.2)">3</div><div style="position:absolute;left:465px;top:380px;width:250px;text-align:center"><h3 style="font-size:25px">Real needs</h3><p style="font-size:19px;line-height:1.4;margin-top:4px">Feedback from patients, doctors & secretaries</p></div><div style="position:absolute;left:775px;top:80px;width:120px;height:120px;border-radius:50%;background:#1E6261;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:44px;box-shadow:0 0 0 12px #fff,0 20px 40px rgba(15,46,74,.2)">4</div><div style="position:absolute;left:710px;top:-10px;width:250px;text-align:center"><h3 style="font-size:25px">Flexible solution</h3><p style="font-size:19px;line-height:1.4;margin-top:4px">Building the system around reality</p></div><div style="position:absolute;left:1000px;top:240px;width:120px;height:120px;border-radius:50%;background:#0F2E4A;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:44px;box-shadow:0 0 0 12px #fff,0 20px 40px rgba(15,46,74,.2)">5</div><div style="position:absolute;left:935px;top:380px;width:250px;text-align:center"><h3 style="font-size:25px">Pilot stage</h3><p style="font-size:19px;line-height:1.4;margin-top:4px">Two doctors agreed to try MedLink</p></div>
+</div>
+<div style="display:flex;gap:28px">
+  <div class="card" style="flex:1.3;display:flex;gap:26px;align-items:flex-start"><div style="width:72px;height:72px;border-radius:23.04px;background:var(--mist);color:var(--teal-d);display:flex;align-items:center;justify-content:center;flex:none"><svg width="38" height="38" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M24 5v10M24 33v10M5 24h10M33 24h10M11 11l7 7M30 30l7 7M37 11l-7 7M18 30l-7 7"/></svg></div><div><div class="label" style="font-size:15px">One need that changed the solution</div><p style="margin-top:12px;font-size:23px">A doctor suggested <b>booking through the app with an optional payment</b>, to help confirm the appointment.</p></div></div>
+  <div style="flex:1;border-radius:30px;background:var(--navy);padding:44px"><div class="label" style="font-size:15px;color:var(--teal-l)">Result</div><p style="margin-top:12px;font-size:23px;color:#DCE9EE">We didn't build a ready-made system and then look for a problem. We designed a <b style="color:#fff">flexible system that fits the clinic's reality.</b></p></div>
+</div>
+<div style="position:absolute;left:110px;right:110px;bottom:46px;display:flex;justify-content:space-between;font-weight:700;font-size:16px;letter-spacing:.18em;color:var(--soft);text-transform:uppercase"><span>MedLink · Case Study</span><span>04 — Users & Process</span></div></div></body></html>

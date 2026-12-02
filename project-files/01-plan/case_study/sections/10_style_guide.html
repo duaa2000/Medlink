@@ -1,0 +1,107 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+@font-face { font-family: Taj; font-weight: 300; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-Light.ttf"); }
+@font-face { font-family: Taj; font-weight: 200; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-ExtraLight.ttf"); }
+@font-face { font-family: Taj; font-weight: 700; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-Bold.ttf"); }
+@font-face { font-family: Taj; font-weight: 800; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-ExtraBold.ttf"); }
+@font-face { font-family: Taj; font-weight: 900; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-Black.ttf"); }
+:root {
+  --navy:#0F2E4A; --blue:#184771; --teal-d:#1E6261; --teal:#399391; --teal-l:#46BAAF; --mist:#E5F5F4;
+  --ink:#0F2E4A; --body:#3E5A6E; --soft:#7D96A6; --line:#D5E8E7; --paper:#F6FBFB; --white:#fff;
+  --red:#C8553D; --amber:#E0A43B;
+}
+* { box-sizing:border-box; margin:0; padding:0; }
+html,body { width:1400px; background:var(--paper); }
+body { font-family:Taj, sans-serif; color:var(--ink); -webkit-font-smoothing:antialiased; }
+.sec { position:relative; width:1400px; overflow:hidden; padding:110px 110px; }
+.label { font-weight:700; font-size:18px; letter-spacing:.22em; text-transform:uppercase; color:var(--teal); display:flex; align-items:center; gap:14px; }
+.label::before { content:""; width:38px; height:3px; border-radius:3px; background:var(--teal-l); }
+h1 { font-weight:900; font-size:96px; line-height:1.0; letter-spacing:-.02em; }
+h2 { font-weight:800; font-size:62px; line-height:1.08; letter-spacing:-.015em; margin-top:22px; }
+h3 { font-weight:800; font-size:30px; line-height:1.2; }
+p, li { font-weight:300; font-size:24px; line-height:1.55; color:var(--body); }
+b, strong { font-weight:700; color:var(--ink); }
+.lead { font-size:30px; line-height:1.5; max-width:980px; margin-top:26px; }
+.card { background:#fff; border-radius:30px; box-shadow:0 18px 50px rgba(15,46,74,.08); padding:44px; }
+.chip { display:inline-flex; align-items:center; gap:10px; padding:12px 22px; border-radius:999px; font-weight:700; font-size:19px; }
+.phone { position:absolute; filter: drop-shadow(0 30px 40px rgba(15,46,74,.22)); }
+.dot { width:12px; height:12px; border-radius:50%; display:inline-block; }
+.num { font-weight:900; color:var(--teal-l); }
+ul.clean { list-style:none; }
+ul.clean li { position:relative; padding-left:34px; margin:10px 0; }
+ul.clean li::before { content:""; position:absolute; left:2px; top:15px; width:14px; height:14px; border-radius:50%; background:var(--teal-l); box-shadow:0 0 0 5px rgba(70,186,175,.18); }
+.dark { background:radial-gradient(1200px 700px at 85% 10%, #1E6261 0%, transparent 60%), linear-gradient(160deg,#0F2E4A 0%,#123A5C 55%,#0F2E4A 100%); color:#fff; }
+.dark p, .dark li { color:#C9DCE3; }
+.dark b { color:#fff; }
+.dark .label { color:var(--teal-l); }
+.blob { position:absolute; border-radius:50%; filter:blur(10px); opacity:.55; }
+.bignum { position:absolute; font-weight:900; font-size:420px; line-height:1; color:rgba(57,147,145,.07); letter-spacing:-.04em; }
+.photo { border-radius:30px; overflow:hidden; position:relative; }
+.photo img { width:100%; height:100%; object-fit:cover; display:block; }
+.cap { position:absolute; left:0; right:0; bottom:0; padding:34px 36px; color:#fff; background:linear-gradient(transparent, rgba(10,30,48,.88)); }
+.cap h3 { color:#fff; }
+.cap p { color:#D7E6EA; font-size:20px; }
+ html,body{height:1720px}</style></head><body><div class="sec " style="height:1720px">
+<div class="bignum" style="right:-10px;top:30px;font-size:360px">Aa</div>
+<div class="label">Style guide</div>
+<h2>Built for Arabic, right to left</h2>
+<div style="display:flex;gap:60px;margin-top:60px;align-items:flex-end">
+  <div style="width:520px">
+    <div style="font-weight:700;font-size:16px;letter-spacing:.2em;color:var(--soft)">TYPEFACE</div>
+    <div style="font-weight:900;font-size:120px;line-height:1;margin-top:10px">Tajawal</div>
+    <p style="font-size:22px;margin-top:14px">One family for Arabic and Latin — friendly, clear and highly readable on small screens.</p>
+    <div style="display:flex;gap:26px;margin-top:26px;font-size:24px"><span style="font-weight:300">Light</span><span style="font-weight:700">Bold</span><span style="font-weight:800">ExtraBold</span><span style="font-weight:900">Black</span></div>
+  </div>
+  <div class="card" style="flex:1;direction:rtl;text-align:right;padding:40px 46px">
+    <div style="font-weight:800;font-size:56px;line-height:1.2">مدير العيادة الذكي</div>
+    <div style="font-weight:700;font-size:30px;margin-top:10px;color:var(--teal-d)">تابع دورك لحظة بلحظة</div>
+    <div style="font-weight:300;font-size:24px;margin-top:10px;color:var(--body)">احجز موعدك واعرف الوقت المتوقع لدخولك دون انتظار طويل.</div>
+  </div>
+</div>
+
+<div style="margin-top:90px;font-weight:700;font-size:16px;letter-spacing:.2em;color:var(--soft)">COLOURS</div>
+<div style="display:flex;gap:22px;margin-top:22px">
+  <div style="flex:1"><div style="height:170px;border-radius:26px;background:#0F2E4A;box-shadow:0 12px 30px rgba(15,46,74,.08)"></div>
+        <div style="font-weight:800;font-size:22px;margin-top:16px">#0F2E4A</div><p style="font-size:17px;line-height:1.35">Deep navy<br><span style="color:var(--soft)">Headers · primary buttons</span></p></div>
+  <div style="flex:1"><div style="height:170px;border-radius:26px;background:#184771;box-shadow:0 12px 30px rgba(15,46,74,.08)"></div>
+        <div style="font-weight:800;font-size:22px;margin-top:16px">#184771</div><p style="font-size:17px;line-height:1.35">Blue<br><span style="color:var(--soft)">Accents · highlights</span></p></div>
+  <div style="flex:1"><div style="height:170px;border-radius:26px;background:#1E6261;box-shadow:0 12px 30px rgba(15,46,74,.08)"></div>
+        <div style="font-weight:800;font-size:22px;margin-top:16px">#1E6261</div><p style="font-size:17px;line-height:1.35">Dark teal<br><span style="color:var(--soft)">Secondary buttons</span></p></div>
+  <div style="flex:1"><div style="height:170px;border-radius:26px;background:#399391;box-shadow:0 12px 30px rgba(15,46,74,.08)"></div>
+        <div style="font-weight:800;font-size:22px;margin-top:16px">#399391</div><p style="font-size:17px;line-height:1.35">Teal<br><span style="color:var(--soft)">Icons · links</span></p></div>
+  <div style="flex:1"><div style="height:170px;border-radius:26px;background:#46BAAF;box-shadow:0 12px 30px rgba(15,46,74,.08)"></div>
+        <div style="font-weight:800;font-size:22px;margin-top:16px">#46BAAF</div><p style="font-size:17px;line-height:1.35">Light teal<br><span style="color:var(--soft)">Live states · charts</span></p></div>
+  <div style="flex:1"><div style="height:170px;border-radius:26px;background:#E5F5F4;border:1px solid var(--line);box-shadow:0 12px 30px rgba(15,46,74,.08)"></div>
+        <div style="font-weight:800;font-size:22px;margin-top:16px">#E5F5F4</div><p style="font-size:17px;line-height:1.35">Mist<br><span style="color:var(--soft)">Backgrounds · chips</span></p></div>
+</div>
+
+<div style="margin-top:90px;font-weight:700;font-size:16px;letter-spacing:.2em;color:var(--soft)">UI KIT</div>
+<div style="display:grid;grid-template-columns:1.1fr 1fr;gap:28px;margin-top:22px;direction:rtl">
+  <div class="card" style="display:flex;flex-direction:column;gap:22px">
+    <div style="height:72px;border-radius:20px;background:linear-gradient(90deg,#0F3B57,#0F2E4A);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:26px">دخول</div>
+    <div style="height:72px;border-radius:999px;background:#3E6F6C;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:24px">تتبع الدور</div>
+    <div style="height:72px;border-radius:18px;background:#fff;border:1px solid var(--line);box-shadow:0 6px 16px rgba(15,46,74,.06);display:flex;align-items:center;justify-content:space-between;padding:0 26px;font-size:22px;color:var(--soft)"><span>ابحث باسم الطبيب...</span><svg width="28" height="28" viewBox="0 0 48 48" fill="none" stroke="#7D96A6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="21" cy="21" r="12"/><path d="M30 30l11 11"/></svg></div>
+    <div style="display:flex;gap:14px;align-items:center">
+      <span class="chip" style="background:#E3F1F0;color:var(--teal-d);font-size:18px">محجوز</span>
+      <span class="chip" style="background:#E3F1F0;color:var(--teal-d);font-size:18px">مؤجل</span>
+      <span style="flex:1"></span>
+      <span style="width:84px;height:44px;border-radius:999px;background:var(--teal-d);position:relative"><span style="position:absolute;left:6px;top:6px;width:32px;height:32px;border-radius:50%;background:#fff"></span></span>
+    </div>
+  </div>
+  <div class="card" style="display:flex;flex-direction:column;gap:22px">
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+      <div style="border-radius:20px;background:#E3F1F0;border:1px solid #CFE5E3;padding:18px;text-align:center;font-weight:700;font-size:21px;line-height:1.4">السبت<br>12 سبتمبر</div>
+      <div style="border-radius:20px;background:#E3F1F0;border:1px solid #CFE5E3;padding:18px;text-align:center;font-weight:700;font-size:21px;line-height:1.4">الأحد<br>13 سبتمبر</div>
+    </div>
+    <div style="display:flex;gap:16px">
+      <span class="chip" style="background:var(--navy);color:#fff;font-size:20px;padding:14px 30px">10:00</span>
+      <span class="chip" style="background:#E3F1F0;color:var(--navy);font-size:20px;padding:14px 30px">09:30</span>
+      <span class="chip" style="background:#E3F1F0;color:var(--navy);font-size:20px;padding:14px 30px">11:30</span>
+    </div>
+    <div style="border-radius:22px;border:1px solid var(--line);padding:18px 22px;display:flex;align-items:center;gap:18px">
+      <div style="width:52px;height:52px;border-radius:50%;background:var(--navy);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:22px">2</div>
+      <div style="flex:1"><div style="font-weight:700;font-size:22px">محمود خالد</div><div style="font-size:17px;color:var(--soft)">055 987 6543</div></div>
+      <div style="text-align:center"><div style="font-weight:700;font-size:20px">09:30</div><span class="chip" style="background:#E3F1F0;color:var(--teal-d);font-size:14px;padding:4px 14px">محجوز</span></div>
+    </div>
+  </div>
+</div>
+<div style="position:absolute;left:110px;right:110px;bottom:46px;display:flex;justify-content:space-between;font-weight:700;font-size:16px;letter-spacing:.18em;color:var(--soft);text-transform:uppercase"><span>MedLink · Case Study</span><span>10 — Style Guide</span></div></div></body></html>
