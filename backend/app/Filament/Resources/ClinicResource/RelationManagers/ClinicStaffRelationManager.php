@@ -6,7 +6,6 @@ use App\Filament\Resources\ClinicStaffResource;
 use App\Models\Clinic;
 use App\Models\ClinicStaff;
 use Filament\Actions\CreateAction;
-use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Tables;
@@ -67,7 +66,7 @@ class ClinicStaffRelationManager extends RelationManager
                         return $data;
                     })
                     ->form(ClinicStaffResource::staffFieldComponents(passwordRequired: false)),
-                DeleteAction::make(),
+                ClinicStaffResource::deleteAction(),
             ])
             ->defaultSort('id', 'desc');
     }

@@ -2,10 +2,19 @@
 
 namespace App\Filament\Resources;
 
+use App\Enums\DeletionMode;
+use App\Enums\VisitDeletionScope;
+use App\Filament\Actions\ConfirmedBulkDeleteAction;
+use App\Filament\Actions\ConfirmedDeleteAction;
 use App\Filament\Resources\VisitResource\Pages;
 use App\Filament\Support\StatusBadgeColor;
+use App\Models\User;
 use App\Models\Visit;
+use App\Services\Deletion\DeletionImpact;
+use App\Services\Deletion\VisitDeletionService;
+use Filament\Actions\BulkActionGroup;
 use Filament\Forms\Components\DateTimePicker;
+use Filament\Forms\Components\Radio;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Textarea;
@@ -16,9 +25,12 @@ use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Table;
+use Illuminate\Validation\Rule;
 
 class VisitResource extends Resource
 {
+    private const SCOPE_FIELD = 'scope';
+
     protected static ?string $model = Visit::class;
 
     protected static string | \BackedEnum | null $navigationIcon = Heroicon::OutlinedCalendarDays;
@@ -77,7 +89,61 @@ class VisitResource extends Resource
                     ->falseColor('gray')
                     ->sortable(),
             ])
+            ->actions([
+                static::deleteAction(),
+            ])
+            ->toolbarActions([
+                BulkActionGroup::make([
+                    static::deleteBulkAction(),
+                ]),
+            ])
             ->defaultSort('id', 'desc');
+    }
+
+    /**
+     * One appointment. The admin's confirmation is the choice, so an appointment
+     * of a live queue may be deleted too (Scheduling Spec §11b) — except the one
+     * whose patient is in the room, which the service refuses.
+     */
+    public static function deleteAction(): ConfirmedDeleteAction
+    {
+        return ConfirmedDeleteAction::make()
+            ->modalDescription('The appointment is removed from the queue and from the patient\'s list. Nobody else is renumbered.')
+            ->describesImpactUsing(fn (Visit $record): DeletionImpact => app(VisitDeletionService::class)->impactOf($record))
+            ->deletesUsing(function (Visit $record, DeletionMode $mode, User $actor): void {
+                app(VisitDeletionService::class)->delete($record, $mode, $actor);
+            });
+    }
+
+    /**
+     * A selection, with the scope chosen explicitly: finished sessions only, or
+     * every selected appointment including those of a live queue. Whatever is
+     * kept is reported with its reason.
+     */
+    public static function deleteBulkAction(): ConfirmedBulkDeleteAction
+    {
+        return ConfirmedBulkDeleteAction::make()
+            ->modalDescription('Choose which of the selected appointments to delete.')
+            ->withFields([
+                Radio::make(self::SCOPE_FIELD)
+                    ->label('Appointments to delete')
+                    ->options([
+                        VisitDeletionScope::FinishedSessionsOnly->value => VisitDeletionScope::FinishedSessionsOnly->label(),
+                        VisitDeletionScope::All->value => VisitDeletionScope::All->label(),
+                    ])
+                    ->descriptions([
+                        VisitDeletionScope::FinishedSessionsOnly->value => 'Only appointments of completed or cancelled sessions. The rest are kept.',
+                        VisitDeletionScope::All->value => 'Also appointments of sessions that are still open. Patients behind them may be shown earlier times.',
+                    ])
+                    ->default(VisitDeletionScope::FinishedSessionsOnly->value)
+                    ->required()
+                    ->rule(Rule::enum(VisitDeletionScope::class)),
+            ])
+            ->selectionLimit(VisitDeletionService::MAX_BULK)
+            ->describesImpactUsing(fn (array $keys): DeletionImpact => app(VisitDeletionService::class)->impactOfMany($keys))
+            ->deletesUsing(fn (array $keys, DeletionMode $mode, User $actor, array $data): string => app(VisitDeletionService::class)
+                ->deleteMany($keys, VisitDeletionScope::from($data[self::SCOPE_FIELD]), $mode, $actor)
+                ->summary());
     }
 
     public static function getNavigationGroup(): ?string

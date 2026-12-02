@@ -2,8 +2,13 @@
 
 namespace App\Filament\Resources;
 
+use App\Enums\DeletionMode;
+use App\Filament\Actions\ConfirmedDeleteAction;
 use App\Filament\Resources\SpecializationResource\Pages;
 use App\Models\Specialization;
+use App\Models\User;
+use App\Services\Deletion\DeletionImpact;
+use App\Services\Deletion\SpecializationDeletionService;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Resources\Resource;
@@ -48,7 +53,18 @@ class SpecializationResource extends Resource
                         0 => 'Inactive',
                     ]),
             ])
+            ->actions([
+                static::deleteAction(),
+            ])
             ->defaultSort('name');
+    }
+
+    public static function deleteAction(): ConfirmedDeleteAction
+    {
+        return ConfirmedDeleteAction::make()
+            ->modalDescription('Its doctors are kept and simply have no specialization afterwards.')
+            ->describesImpactUsing(fn (Specialization $record): DeletionImpact => app(SpecializationDeletionService::class)->impactOf($record))
+            ->deletesUsing(fn (Specialization $record, DeletionMode $mode, User $actor) => app(SpecializationDeletionService::class)->delete($record, $mode, $actor));
     }
 
     public static function getNavigationGroup(): ?string

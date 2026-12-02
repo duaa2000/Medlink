@@ -2,10 +2,15 @@
 
 namespace App\Filament\Resources;
 
+use App\Enums\DeletionMode;
+use App\Filament\Actions\ConfirmedDeleteAction;
 use App\Filament\Resources\DoctorResource\Pages;
 use App\Models\Doctor;
 use App\Models\Specialization;
+use App\Models\User;
 use App\Rules\SyrianMobileNumber;
+use App\Services\Deletion\DeletionImpact;
+use App\Services\Deletion\DoctorDeletionService;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\Select;
@@ -109,8 +114,22 @@ class DoctorResource extends Resource
             ->actions([
                 ViewAction::make()->label('More Details'),
                 EditAction::make(),
+                static::deleteAction(),
             ])
             ->defaultSort('id', 'desc');
+    }
+
+    /**
+     * Shared by the list row and the doctor's own pages. A doctor's clinics are
+     * deleted with the doctor (DoctorDeletionService), so the modal lists what
+     * will go before the admin types the confirmation.
+     */
+    public static function deleteAction(): ConfirmedDeleteAction
+    {
+        return ConfirmedDeleteAction::make()
+            ->modalDescription('The doctor\'s clinics are deleted with the doctor, and everything that belongs to them. Patient accounts are kept; only their link to those clinics is removed.')
+            ->describesImpactUsing(fn (Doctor $record): DeletionImpact => app(DoctorDeletionService::class)->impactOf($record))
+            ->deletesUsing(fn (Doctor $record, DeletionMode $mode, User $actor) => app(DoctorDeletionService::class)->delete($record, $mode, $actor));
     }
 
     /**

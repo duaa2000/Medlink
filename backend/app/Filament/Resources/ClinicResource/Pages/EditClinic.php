@@ -8,4 +8,11 @@ use Filament\Resources\Pages\EditRecord;
 class EditClinic extends EditRecord
 {
     protected static string $resource = ClinicResource::class;
+
+    protected function getHeaderActions(): array
+    {
+        return [
+            ClinicResource::deleteAction(),
+        ];
+    }
 }

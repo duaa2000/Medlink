@@ -58,7 +58,11 @@ class VisitController extends Controller
         $query = Visit::query()
             ->whereHas('clinicPatient', fn ($q) => $q->where('patient_id', $patient->id))
             ->with(['clinic.doctor', 'clinic.governorate', 'clinic.scheduleTemplates', 'sessionVisit'])
-            ->join('session_visits', 'visits.session_visit_id', '=', 'session_visits.id')
+            // A raw join does not apply the session's soft-delete scope, so a
+            // deleted session is excluded here explicitly (admin deletion).
+            ->join('session_visits', fn ($join) => $join
+                ->on('visits.session_visit_id', '=', 'session_visits.id')
+                ->whereNull('session_visits.deleted_at'))
             ->select('visits.*')
             ->orderByDesc('session_visits.session_date')
             ->orderByDesc('session_visits.start_time');

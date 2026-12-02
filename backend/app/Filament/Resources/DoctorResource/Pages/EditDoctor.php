@@ -13,4 +13,11 @@ class EditDoctor extends EditRecord
     {
         return 'Edit Doctor';
     }
+
+    protected function getHeaderActions(): array
+    {
+        return [
+            DoctorResource::deleteAction(),
+        ];
+    }
 }

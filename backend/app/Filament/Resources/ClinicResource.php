@@ -2,11 +2,16 @@
 
 namespace App\Filament\Resources;
 
+use App\Enums\DeletionMode;
+use App\Filament\Actions\ConfirmedDeleteAction;
 use App\Filament\Resources\ClinicResource\Pages;
 use App\Filament\Resources\ClinicResource\RelationManagers;
 use App\Models\Clinic;
 use App\Models\Doctor;
 use App\Models\Governorate;
+use App\Models\User;
+use App\Services\Deletion\ClinicDeletionService;
+use App\Services\Deletion\DeletionImpact;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\Select;
@@ -117,8 +122,22 @@ class ClinicResource extends Resource
             ->actions([
                 ViewAction::make()->label('More Details'),
                 EditAction::make(),
+                static::deleteAction(),
             ])
             ->defaultSort('id', 'desc');
+    }
+
+    /**
+     * Shared by the list row and the clinic's own pages. Deleting a clinic deletes
+     * everything that belongs to it (ClinicDeletionService), so the modal lists
+     * what will go before the admin types the confirmation.
+     */
+    public static function deleteAction(): ConfirmedDeleteAction
+    {
+        return ConfirmedDeleteAction::make()
+            ->modalDescription('Everything that belongs to this clinic is deleted with it. Patient accounts are kept; only their link to this clinic is removed.')
+            ->describesImpactUsing(fn (Clinic $record): DeletionImpact => app(ClinicDeletionService::class)->impactOf($record))
+            ->deletesUsing(fn (Clinic $record, DeletionMode $mode, User $actor) => app(ClinicDeletionService::class)->delete($record, $mode, $actor));
     }
 
     public static function getNavigationGroup(): ?string

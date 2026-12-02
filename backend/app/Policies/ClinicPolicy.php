@@ -30,4 +30,23 @@ class ClinicPolicy
     {
         return $this->staffBelongsToClinic($user, $clinic->id);
     }
+
+    /**
+     * Deleting a clinic — with everything that belongs to it — is a System Admin
+     * operation, done only from the Filament panel. Admins never reach this
+     * method (before() allows them), so what it states is the refusal of everyone
+     * else, clinic staff included: a clinic cannot delete itself.
+     *
+     * It must exist. Laravel does not consult before() for an ability the policy
+     * does not define, so without it an admin would be refused too.
+     */
+    public function delete(Authenticatable $user, Clinic $clinic): bool
+    {
+        return false;
+    }
+
+    public function deleteAny(Authenticatable $user): bool
+    {
+        return false;
+    }
 }
