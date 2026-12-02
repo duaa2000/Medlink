@@ -1,0 +1,65 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+@font-face { font-family: Taj; font-weight: 300; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-Light.ttf"); }
+@font-face { font-family: Taj; font-weight: 200; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-ExtraLight.ttf"); }
+@font-face { font-family: Taj; font-weight: 700; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-Bold.ttf"); }
+@font-face { font-family: Taj; font-weight: 800; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-ExtraBold.ttf"); }
+@font-face { font-family: Taj; font-weight: 900; src: url("file:///E:/%D9%85%D9%84%D9%81%D8%A7%D8%AA%20Medlink/case_study/assets/fonts/Tajawal-Black.ttf"); }
+:root {
+  --navy:#0F2E4A; --blue:#184771; --teal-d:#1E6261; --teal:#399391; --teal-l:#46BAAF; --mist:#E5F5F4;
+  --ink:#0F2E4A; --body:#3E5A6E; --soft:#7D96A6; --line:#D5E8E7; --paper:#F6FBFB; --white:#fff;
+  --red:#C8553D; --amber:#E0A43B;
+}
+* { box-sizing:border-box; margin:0; padding:0; }
+html,body { width:1400px; background:var(--paper); }
+body { font-family:Taj, sans-serif; color:var(--ink); -webkit-font-smoothing:antialiased; }
+.sec { position:relative; width:1400px; overflow:hidden; padding:110px 110px; }
+.label { font-weight:700; font-size:18px; letter-spacing:.22em; text-transform:uppercase; color:var(--teal); display:flex; align-items:center; gap:14px; }
+.label::before { content:""; width:38px; height:3px; border-radius:3px; background:var(--teal-l); }
+h1 { font-weight:900; font-size:96px; line-height:1.0; letter-spacing:-.02em; }
+h2 { font-weight:800; font-size:62px; line-height:1.08; letter-spacing:-.015em; margin-top:22px; }
+h3 { font-weight:800; font-size:30px; line-height:1.2; }
+p, li { font-weight:300; font-size:24px; line-height:1.55; color:var(--body); }
+b, strong { font-weight:700; color:var(--ink); }
+.lead { font-size:30px; line-height:1.5; max-width:980px; margin-top:26px; }
+.card { background:#fff; border-radius:30px; box-shadow:0 18px 50px rgba(15,46,74,.08); padding:44px; }
+.chip { display:inline-flex; align-items:center; gap:10px; padding:12px 22px; border-radius:999px; font-weight:700; font-size:19px; }
+.phone { position:absolute; filter: drop-shadow(0 30px 40px rgba(15,46,74,.22)); }
+.dot { width:12px; height:12px; border-radius:50%; display:inline-block; }
+.num { font-weight:900; color:var(--teal-l); }
+ul.clean { list-style:none; }
+ul.clean li { position:relative; padding-left:34px; margin:10px 0; }
+ul.clean li::before { content:""; position:absolute; left:2px; top:15px; width:14px; height:14px; border-radius:50%; background:var(--teal-l); box-shadow:0 0 0 5px rgba(70,186,175,.18); }
+.dark { background:radial-gradient(1200px 700px at 85% 10%, #1E6261 0%, transparent 60%), linear-gradient(160deg,#0F2E4A 0%,#123A5C 55%,#0F2E4A 100%); color:#fff; }
+.dark p, .dark li { color:#C9DCE3; }
+.dark b { color:#fff; }
+.dark .label { color:var(--teal-l); }
+.blob { position:absolute; border-radius:50%; filter:blur(10px); opacity:.55; }
+.bignum { position:absolute; font-weight:900; font-size:420px; line-height:1; color:rgba(57,147,145,.07); letter-spacing:-.04em; }
+.photo { border-radius:30px; overflow:hidden; position:relative; }
+.photo img { width:100%; height:100%; object-fit:cover; display:block; }
+.cap { position:absolute; left:0; right:0; bottom:0; padding:34px 36px; color:#fff; background:linear-gradient(transparent, rgba(10,30,48,.88)); }
+.cap h3 { color:#fff; }
+.cap p { color:#D7E6EA; font-size:20px; }
+ html,body{height:1180px}</style></head><body><div class="sec " style="height:1180px">
+<div class="blob" style="width:900px;height:900px;right:-260px;top:-180px;background:radial-gradient(circle,#BFE9E4,transparent 65%)"></div>
+<div class="blob" style="width:700px;height:700px;left:-300px;bottom:-320px;background:radial-gradient(circle,#D6EAF5,transparent 65%)"></div>
+<div style="position:absolute;right:-120px;top:140px;width:820px;height:820px;border-radius:50%;border:2px dashed rgba(57,147,145,.25)"></div>
+<div style="position:absolute;right:20px;top:280px;width:540px;height:540px;border-radius:50%;background:linear-gradient(150deg,#1E6261,#0F2E4A)"></div>
+<img class="phone" src="../assets/phones/p4.png" style="width:310px;right:330px;top:220px;transform:rotate(-8deg)">
+<img class="phone" src="../assets/phones/s_home_current.png" style="width:310px;right:70px;top:330px;transform:rotate(7deg)">
+<div style="position:relative;z-index:2;width:560px">
+  <img src="../assets/logo.png" style="width:300px;display:block;margin:20px 0 70px -10px">
+  <div class="label">UI/UX Case Study · 2026</div>
+  <h1 style="margin-top:28px">Clinic queue,<br><span style="color:var(--teal)">made clear.</span></h1>
+  <p class="lead" style="font-size:29px;max-width:520px">From unpredictable waiting to a clear appointment and a clear turn.</p>
+  <div style="display:flex;gap:14px;margin-top:46px;flex-wrap:wrap">
+    <span class="chip" style="background:var(--navy);color:#fff"><svg width="22" height="22" viewBox="0 0 48 48" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><rect x="14" y="5" width="20" height="38" rx="5"/><path d="M21 37h6"/></svg> Patient App</span>
+    <span class="chip" style="background:#fff;color:var(--navy);box-shadow:0 8px 24px rgba(15,46,74,.08)"><svg width="22" height="22" viewBox="0 0 48 48" fill="none" stroke="#1E6261" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="14" r="7"/><path d="M10 34c1-7 7-11 14-11s13 4 14 11"/><rect x="6" y="34" width="36" height="8" rx="2"/></svg> Secretary App</span>
+    <span class="chip" style="background:var(--mist);color:var(--teal-d)"><svg width="22" height="22" viewBox="0 0 48 48" fill="none" stroke="#1E6261" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="32" height="32" rx="8"/><path d="M18 30V18l-3 3M27 18h6l-6 12h6"/></svg> Live Queue</span>
+  </div>
+</div>
+<div style="position:absolute;left:110px;bottom:70px;display:flex;gap:70px">
+  <div><div style="font-weight:700;font-size:15px;letter-spacing:.2em;color:var(--soft)">PLATFORM</div><div style="font-weight:700;font-size:22px;margin-top:6px">iOS · Android · Web</div></div>
+  <div><div style="font-weight:700;font-size:15px;letter-spacing:.2em;color:var(--soft)">LANGUAGE</div><div style="font-weight:700;font-size:22px;margin-top:6px">Arabic · RTL</div></div>
+  <div><div style="font-weight:700;font-size:15px;letter-spacing:.2em;color:var(--soft)">LOCATION</div><div style="font-weight:700;font-size:22px;margin-top:6px">Syria</div></div>
+</div></div></body></html>
