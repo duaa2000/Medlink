@@ -9,4 +9,16 @@ class AppColors {
   static const Color darkGray = Color(0xFFC4CBCC);
   static const Color dark1Green = Color(0xFF256868);
   static const Color dark2Green = Color(0xFF004655);
+
+  /// كحلي أخفّ لتلميحات الحقول والعناصر المعطَّلة — بديل الرمادي الباهت في
+  /// النصوص (طلب صريح)، ويبقى التلميح مميَّزًا عن القيمة المكتوبة فعلًا.
+  static const Color navyHint = Color(0x8C0F2E4A);
+
+  /// نفس تدرّج زر "تسجيل الدخول" — مُوحَّد الآن لكل الأزرار الرئيسية، وهو ما
+  /// يُبقي حضور الأخضر متناسقًا عبر التطبيق رغم أن الترويسات كحلي مسطَّح.
+  static const Gradient buttonGradient = LinearGradient(
+    begin: Alignment.centerRight,
+    end: Alignment.centerLeft,
+    colors: [dark2Green, navyBlue],
+  );
 }

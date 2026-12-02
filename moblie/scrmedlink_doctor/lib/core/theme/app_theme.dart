@@ -34,20 +34,11 @@ class AppTheme {
         color: AppColors.navyBlue,
       ),
 
-      bodyLarge: TextStyle(
-        fontSize: 16,
-        color: AppColors.navyBlue,
-      ),
+      bodyLarge: TextStyle(fontSize: 16, color: AppColors.navyBlue),
 
-      bodyMedium: TextStyle(
-        fontSize: 14,
-        color: AppColors.darkGray,
-      ),
+      bodyMedium: TextStyle(fontSize: 14, color: AppColors.navyBlue),
 
-      bodySmall: TextStyle(
-        fontSize: 12,
-        color: AppColors.darkGray,
-      ),
+      bodySmall: TextStyle(fontSize: 12, color: AppColors.navyBlue),
     ),
   );
 }

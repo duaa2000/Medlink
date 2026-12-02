@@ -72,7 +72,7 @@ void showNotificationsSheet(BuildContext context) {
                         style: TextStyle(
                           fontFamily: 'Tajawal',
                           fontSize: 14,
-                          color: AppColors.darkGray,
+                          color: AppColors.navyBlue,
                         ),
                       ),
                     );

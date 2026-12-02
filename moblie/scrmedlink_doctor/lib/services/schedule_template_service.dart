@@ -42,7 +42,12 @@ class ScheduleTemplateService {
     return ScheduleTemplate.fromJson(data);
   }
 
-  Future<ScheduleTemplate> update(
+  /// `PATCH` يُعيد شكلاً مختلفًا عن `POST`/`GET`: القالب متداخل تحت
+  /// `data.template`، بجانب `data.schedule_template_cascade` — لأن التعديل
+  /// قد ينسحب تلقائيًا على جلسات مستقبلية مولَّدة سلفًا من نفس القالب
+  /// (STAFF_API_DOCS §6.2). قراءة `data` مباشرة كقالب (كما في `create`)
+  /// تفشل هنا بصمت.
+  Future<ScheduleTemplateUpdateResult> update(
     int templateId, {
     required String dayOfWeek,
     required String startTime,
@@ -60,7 +65,16 @@ class ScheduleTemplateService {
         advanceBookingQuota: advanceBookingQuota,
       ),
     );
-    return ScheduleTemplate.fromJson(data);
+    final cascadeJson =
+        data['schedule_template_cascade'] as Map<String, dynamic>?;
+    return ScheduleTemplateUpdateResult(
+      template: ScheduleTemplate.fromJson(
+        data['template'] as Map<String, dynamic>,
+      ),
+      cascade: cascadeJson == null
+          ? null
+          : ScheduleTemplateCascadeSummary.fromJson(cascadeJson),
+    );
   }
 
   /// حذف ناعم — الجلسات المولَّدة سابقًا من هذا القالب تحتفظ بسعتها

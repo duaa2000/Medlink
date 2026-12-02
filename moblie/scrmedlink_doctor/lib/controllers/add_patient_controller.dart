@@ -6,21 +6,26 @@ import 'package:get/get.dart';
 import '../core/network/api_exception.dart';
 import '../core/utils/arabic_date.dart';
 import '../core/utils/validators.dart';
+import '../core/utils/wall_clock.dart';
+import '../models/available_slots.dart';
+import '../models/booking_confirmations.dart';
+import '../models/booking_prompt.dart';
 import '../models/clinic_session.dart';
-import '../services/auth_service.dart';
-import '../services/clinic_settings_service.dart';
+import '../models/queue_visit.dart';
 import '../services/session_service.dart';
 import 'notifications_controller.dart';
 import 'weekly_schedule_controller.dart';
 
-/// نتيجة استدعاء [AddPatientController.submit]/[AddPatientController.confirmOverCapacityAndSubmit].
+/// نتيجة [AddPatientController.submit]/[AddPatientController.confirmAndSubmit].
 /// `sealed` حتى تفرض شاشة العرض معالجة كل الحالات (لا حالة منسيّة).
 sealed class AddPatientSubmitResult {
   const AddPatientSubmitResult();
 }
 
+/// [message] يذكر الرقم الحقيقي من ردّ الخادم، أو أنه سيُعطى عند المناداة.
 class AddPatientSubmitSuccess extends AddPatientSubmitResult {
-  const AddPatientSubmitSuccess();
+  const AddPatientSubmitSuccess(this.message);
+  final String message;
 }
 
 /// فشل تحقق محلي — رسائل الحقول (nameError/phoneError/…) مملوءة أصلاً،
@@ -29,12 +34,11 @@ class AddPatientSubmitValidationFailed extends AddPatientSubmitResult {
   const AddPatientSubmitValidationFailed();
 }
 
-/// السعة ستُتجاوَز — يحمل أرقام `errors.capacity` الخام كما وصلت من الخادم
-/// (STAFF_API_DOCS §7.9): `{max_patients, current:{...}, resulting:{...}}`.
-/// يجب عرضها للموظف وأخذ تأكيد صريح؛ لا إعادة إرسال تلقائيًا مطلقًا.
-class AddPatientSubmitNeedsOverCapacityConfirm extends AddPatientSubmitResult {
-  const AddPatientSubmitNeedsOverCapacityConfirm(this.capacityDetails);
-  final Map<String, dynamic> capacityDetails;
+/// الخادم يطلب تأكيدًا صريحًا (سعة، وقت مختلف عن المطلوب، حصة المسبق).
+/// لا إعادة إرسال تلقائيًا مطلقًا (§7.9).
+class AddPatientSubmitNeedsConfirmation extends AddPatientSubmitResult {
+  const AddPatientSubmitNeedsConfirmation(this.prompt);
+  final BookingPrompt prompt;
 }
 
 class AddPatientSubmitFailure extends AddPatientSubmitResult {
@@ -44,29 +48,15 @@ class AddPatientSubmitFailure extends AddPatientSubmitResult {
 
 /// يدير حالة شاشة "إضافة مريض": اسم/رقم هاتف المريض، وتاريخ/وقت الموعد.
 ///
-/// التاريخ والوقت لم يعودا محليَّين بحتَين: [dateOptions] تُبنى من الجدول
-/// الأسبوعي الحقيقي (`WeeklyScheduleController`، مصدره `GET
-/// schedule-templates`)، و[timeOptions]/سعة الاستيعاب المعروضة تُشتق من
-/// جلسة اليوم المختار فعليًا (`GET sessions/by-date/{date}`،
-/// STAFF_API_DOCS §7.1). الحجز نفسه يُرسَل فعليًا عبر
-/// `POST sessions/{id}/visits` (§7.9).
-///
-/// **خارج نطاق هذه الشاشة عمدًا:** لا تستدعي بعد الآن أي شيء من
-/// `HomeController` (كانت تضيف للقائمة المحلية سابقًا) — قائمة الرئيسية/جدول
-/// المواعيد لا تزالان محليَّتين تمامًا ولن تعكسا هذا الحجز فورًا، إلى أن
-/// تُربطا في مرحلة منفصلة لاحقة.
+/// [dateOptions] تُبنى من الجدول الأسبوعي الحقيقي، والأوقات المعروضة هي
+/// **قائمة الخادم** (`GET sessions/{id}/available-slots`، §7.9a) لا تقطيعًا
+/// محليًا لساعات الدوام: كل وقت فيها يمكن حجزه فعلًا، وهو نفس الوقت الذي
+/// سيُنشر به الحجز. "تحديد وقت آخر" يبقى متاحًا لإدخال وقت يدويًا.
 class AddPatientController extends GetxController {
-  AddPatientController({
-    SessionService? sessionService,
-    ClinicSettingsService? clinicSettingsService,
-    AuthService? authService,
-  }) : _sessions = sessionService ?? SessionService(),
-       _clinicSettings = clinicSettingsService ?? ClinicSettingsService(),
-       _auth = authService ?? AuthService();
+  AddPatientController({SessionService? sessionService})
+    : _sessions = sessionService ?? SessionService();
 
   final SessionService _sessions;
-  final ClinicSettingsService _clinicSettings;
-  final AuthService _auth;
 
   WeeklyScheduleController get _weeklySchedule =>
       Get.find<WeeklyScheduleController>();
@@ -82,9 +72,12 @@ class AddPatientController extends GetxController {
   final RxBool hasSubmittedOnce = false.obs;
 
   final RxBool isDateSectionEnabled = true.obs;
-  final RxBool isTimeSectionEnabled = true.obs;
 
-  /// تحميل الجدول الأسبوعي/مدة الفحص القياسية عند فتح الشاشة (راجع [load]).
+  /// معطَّل افتراضيًا: الخادم يضع الموعد في أول مكان شاغر حين لا يُطلَب
+  /// وقت — وهو نفسه الوقت الافتراضي في قائمة الأوقات المتاحة (§7.9a).
+  final RxBool isTimeSectionEnabled = false.obs;
+
+  /// تحميل الجدول الأسبوعي عند فتح الشاشة (راجع [load]).
   final RxBool isLoading = false.obs;
   final RxnString loadError = RxnString();
 
@@ -92,42 +85,43 @@ class AddPatientController extends GetxController {
   final RxBool isSaving = false.obs;
   final RxnString saveError = RxnString();
 
-  /// أيام قادمة **مفعّلة فعليًا بالجدول الأسبوعي الحقيقي فقط** — لا "6 أيام"
-  /// ثابتة كما كانت سابقًا. تُبنى في [load] من
-  /// `WeeklyScheduleController.isDayEnabled`.
+  /// أيام قادمة **مفعّلة فعليًا بالجدول الأسبوعي الحقيقي فقط**.
   final RxList<DateTime> dateOptions = <DateTime>[].obs;
 
-  /// أوقات مشتقة من ساعات جلسة اليوم المختار فعليًا (تُملأ عند اختيار تاريخ،
-  /// راجع [_loadSessionForSelectedDate]) — قائمة مرشَّحة تُعرَض على الموظف
-  /// لإرسالها كـ`requested_time`؛ **ليست** الترتيب الفعلي في الطابور (ذلك
-  /// قرار الخادم وحده عبر مسارات التوزيع الثلاثة، STAFF_API_DOCS §7.9).
-  final RxList<String> timeOptions = <String>[].obs;
-
   final RxnInt selectedDateIndex = RxnInt();
-  final RxnInt selectedTimeIndex = RxnInt();
 
-  /// تاريخ يختاره الطاقم خارج الشبكة المعروضة ("أو تاريخ آخر" في الويب) —
-  /// يسمح بالحجز ليوم عمل غير ظاهر ضمن الأيام القليلة الأولى.
+  /// تاريخ يختاره الطاقم خارج الشبكة المعروضة ("أو تاريخ آخر" في الويب).
   final Rxn<DateTime> customDate = Rxn<DateTime>();
 
-  /// الوقت المطلوب كما تكتبه الموظفة بحرّية — الويب تحوّل من قائمة فترات
-  /// ثابتة إلى إدخال وقت يدوي عمدًا، لأن `requested_time` طلبٌ يوجّه
-  /// الإدراج لا اختيارٌ من فترات محجوزة مسبقًا.
-  final Rxn<TimeOfDay> customTime = Rxn<TimeOfDay>();
-
-  /// جلسة التاريخ المختار حاليًا (أو جلسة اليوم إن كان قسم التاريخ معطَّلاً)
-  /// — مصدر معرّف الجلسة الذي يُرسَل إليه الموعد، وسعتها للعرض فقط.
+  /// جلسة التاريخ المختار حاليًا (أو جلسة اليوم إن كان قسم التاريخ معطَّلاً).
   final Rxn<ClinicSession> selectedSession = Rxn<ClinicSession>();
   final RxBool isSessionLoading = false.obs;
   final RxnString sessionLoadError = RxnString();
 
-  int? _standardDurationMinutes;
+  /// آخر قائمة أوقات من الخادم — لقطة لا احتجاز، في الذاكرة فقط (§7.9a).
+  final Rxn<AvailableSlots> availableSlots = Rxn<AvailableSlots>();
 
-  /// مفتاح واحد لعمر هذا الـController (فتحة شاشة واحدة = محاولة حجز
-  /// منطقية واحدة)، يُعاد استخدامه لأي إعادة محاولة لنفس الطلب — بما فيها
-  /// تأكيد تجاوز السعة، فهو امتداد لنفس المحاولة لا محاولة جديدة
-  /// (STAFF_API_DOCS §2, §7.9).
-  late final String _idempotencyKey = _generateIdempotencyKey();
+  /// `false` حين لا يعرف الخادم الميزة بعد (404/405): تُخفى القائمة ويبقى
+  /// الإدخال اليدوي وحده.
+  final RxBool slotsSupported = true.obs;
+
+  /// الجلسة لا تقبل حجوزات الآن (متوقفة/منتهية) — تُعرض رسالة لا قائمة فارغة.
+  final RxnString bookingClosedMessage = RxnString();
+
+  /// الموضع المختار من القائمة، والوقت المكتوب يدويًا — **متنافيان**:
+  /// اختيار أحدهما يمسح الآخر، ولا يُرسَل الاثنان معًا أبدًا (§7.9a).
+  final RxnInt selectedSlotKey = RxnInt();
+  final Rxn<TimeOfDay> customTime = Rxn<TimeOfDay>();
+
+  /// أعلام التأكيد المتراكمة لمحاولة الحجز الجارية — تُصفَّر مع كل ضغطة
+  /// "إضافة" جديدة.
+  BookingConfirmations _confirmations = const BookingConfirmations();
+
+  /// مفتاح لكل محاولة منطقية: يُعاد استخدامه لإعادة المحاولة أو التأكيد على
+  /// **نفس** البيانات، ويُولَّد جديدًا متى تغيّر المريض أو الاسم أو الموضع
+  /// أو الوقت، وبعد كل نجاح — مفتاح قديم مع `slot_key` مختلف يُردّ بـ409.
+  String? _idempotencyKey;
+  String? _idempotencySignature;
 
   static String _generateIdempotencyKey() {
     final timestamp = DateTime.now().microsecondsSinceEpoch;
@@ -135,12 +129,19 @@ class AddPatientController extends GetxController {
     return 'add-patient-$timestamp-$suffix';
   }
 
+  String _idempotencyKeyFor(String signature) {
+    if (_idempotencyKey == null || signature != _idempotencySignature) {
+      _idempotencyKey = _generateIdempotencyKey();
+      _idempotencySignature = signature;
+    }
+    return _idempotencyKey!;
+  }
+
   static DateTime _dateOnly(DateTime date) =>
       DateTime(date.year, date.month, date.day);
 
   // ===========================================================================
-  // تحميل الجدول الأسبوعي + مدة الفحص القياسية (يُستدعى من الشاشة عند
-  // initState، بنفس نمط GeneralSettingsController.load).
+  // التحميل
   // ===========================================================================
 
   Future<void> load() async {
@@ -154,26 +155,18 @@ class AddPatientController extends GetxController {
         loadError.value = weeklyError;
         return;
       }
-
-      final clinicId =
-          await _auth.readClinicId() ?? await _auth.fetchAndCacheClinicId();
-      final settings = await _clinicSettings.fetch(clinicId);
-      _standardDurationMinutes = settings.standardAppointmentDurationMinutes;
-
       _buildDateOptions();
     } on ApiException catch (e) {
-      loadError.value = e.message;
-    } on AuthException catch (e) {
       loadError.value = e.message;
     } finally {
       isLoading.value = false;
     }
+
+    // سحب للتحديث يُعيد قراءة جلسة اليوم المختار وأوقاته أيضًا.
+    if (selectedSession.value != null) await _loadSessionForSelectedDate();
   }
 
-  /// يفحص الأيام القادمة (نافذة 30 يومًا) ويُبقي فقط ما كان
-  /// `isDayEnabled` — بنفس منطق `TableAppointmentsController.selectableDates`
-  /// الحالي (إعادة استخدام، لا اختراع منطق جديد)، بحد أقصى معقول لعدد
-  /// الخيارات المعروضة في الشبكة.
+  /// يفحص الأيام القادمة (نافذة 30 يومًا) ويُبقي فقط ما كان `isDayEnabled`.
   void _buildDateOptions() {
     const scanWindowDays = 30;
     const maxOptions = 12;
@@ -188,6 +181,70 @@ class AddPatientController extends GetxController {
       scanned++;
     }
     dateOptions.assignAll(result);
+  }
+
+  DateTime get _targetDate {
+    if (!isDateSectionEnabled.value) return _dateOnly(DateTime.now());
+    final index = selectedDateIndex.value;
+    return customDate.value ??
+        (index != null ? dateOptions[index] : _dateOnly(DateTime.now()));
+  }
+
+  Future<void> _loadSessionForSelectedDate() async {
+    selectedSession.value = null;
+    _clearSlots();
+    isSessionLoading.value = true;
+    sessionLoadError.value = null;
+
+    try {
+      final session = await _sessions.forDate(_targetDate);
+      selectedSession.value = session;
+      await reloadSlots();
+    } on ApiException catch (e) {
+      sessionLoadError.value = e.message;
+    } finally {
+      isSessionLoading.value = false;
+    }
+  }
+
+  void _clearSlots() {
+    availableSlots.value = null;
+    bookingClosedMessage.value = null;
+    selectedSlotKey.value = null;
+  }
+
+  /// يجلب قائمة الأوقات من جديد ويحدّد الافتراضي مسبقًا ليبقى الحجز
+  /// الاعتيادي ضغطة واحدة — إلا إن كانت الموظفة كتبت وقتًا بنفسها.
+  Future<void> reloadSlots() async {
+    final session = selectedSession.value;
+    if (session == null || !slotsSupported.value) return;
+
+    try {
+      final slots = await _sessions.availableSlots(session.id);
+      if (slots == null) {
+        slotsSupported.value = false;
+        _clearSlots();
+        return;
+      }
+      bookingClosedMessage.value = null;
+      availableSlots.value = slots;
+      final keepSelection = slots.slots.any(
+        (s) => s.slotKey == selectedSlotKey.value,
+      );
+      if (!keepSelection && customTime.value == null) {
+        selectedSlotKey.value = slots.defaultSlotKey;
+      } else if (!keepSelection) {
+        selectedSlotKey.value = null;
+      }
+    } on ApiException catch (e) {
+      availableSlots.value = null;
+      selectedSlotKey.value = null;
+      if (e.code == 'SESSION_NOT_ACTIVE') {
+        bookingClosedMessage.value = e.message;
+      } else {
+        sessionLoadError.value = e.message;
+      }
+    }
   }
 
   // ===========================================================================
@@ -213,7 +270,6 @@ class AddPatientController extends GetxController {
     selectedDateIndex.value = index;
     customDate.value = null;
     dateError.value = null;
-    selectedTimeIndex.value = null;
     customTime.value = null;
     await _loadSessionForSelectedDate();
   }
@@ -223,82 +279,46 @@ class AddPatientController extends GetxController {
     customDate.value = _dateOnly(date);
     selectedDateIndex.value = null;
     dateError.value = null;
-    selectedTimeIndex.value = null;
     customTime.value = null;
     await _loadSessionForSelectedDate();
   }
 
+  /// نصوص الأوقات بترتيب الخادم — أوقات فقط، بلا مفتاح ولا سبب (§7.9a).
+  List<String> get slotLabels => [
+    for (final slot in availableSlots.value?.slots ?? const <AvailableSlot>[])
+      WallClock.format(slot.time),
+  ];
+
+  int? get selectedSlotIndex {
+    final key = selectedSlotKey.value;
+    final slots = availableSlots.value?.slots;
+    if (key == null || slots == null) return null;
+    final index = slots.indexWhere((s) => s.slotKey == key);
+    return index == -1 ? null : index;
+  }
+
+  void selectSlot(int index) {
+    selectedSlotKey.value = availableSlots.value!.slots[index].slotKey;
+    customTime.value = null;
+    timeError.value = null;
+  }
+
   void setCustomTime(TimeOfDay time) {
     customTime.value = time;
-    selectedTimeIndex.value = null;
+    selectedSlotKey.value = null;
     timeError.value = null;
   }
 
-  /// نص الوقت المختار بصيغة `H:i` التي يقبلها الخادم، أو `null` إن لم
-  /// يُحدَّد وقت (فيضع الخادم الموعد في أول مكان شاغر).
-  String? get selectedRequestedTime {
+  int? get _requestedSlotKey =>
+      isTimeSectionEnabled.value ? selectedSlotKey.value : null;
+
+  /// الوقت المكتوب بصيغة `H:i` التي يقبلها الخادم، أو `null`.
+  String? get _requestedTime {
     if (!isTimeSectionEnabled.value) return null;
     final manual = customTime.value;
-    if (manual != null) {
-      return '${manual.hour.toString().padLeft(2, '0')}:'
-          '${manual.minute.toString().padLeft(2, '0')}';
-    }
-    final index = selectedTimeIndex.value;
-    return index == null ? null : timeOptions[index];
-  }
-
-  Future<void> _loadSessionForSelectedDate() async {
-    final date = !isDateSectionEnabled.value
-        ? _dateOnly(DateTime.now())
-        : customDate.value ??
-              (selectedDateIndex.value != null
-                  ? dateOptions[selectedDateIndex.value!]
-                  : _dateOnly(DateTime.now()));
-
-    selectedSession.value = null;
-    timeOptions.clear();
-    isSessionLoading.value = true;
-    sessionLoadError.value = null;
-
-    try {
-      final session = await _sessions.forDate(date);
-      selectedSession.value = session;
-      timeOptions.assignAll(_generateTimeSlots(session));
-    } on ApiException catch (e) {
-      sessionLoadError.value = e.message;
-    } finally {
-      isSessionLoading.value = false;
-    }
-  }
-
-  /// تقطيع [ClinicSession.startTime]–[ClinicSession.endTime] بخطوة مدة
-  /// الفحص القياسية — قائمة أوقات مرشَّحة للعرض فقط (راجع تعليق [timeOptions]).
-  List<String> _generateTimeSlots(ClinicSession session) {
-    final duration = _standardDurationMinutes ?? 15;
-    final start = _parseMinutes(session.startTime);
-    final end = _parseMinutes(session.endTime);
-
-    final slots = <String>[];
-    for (var minutes = start; minutes < end; minutes += duration) {
-      slots.add(_formatMinutes(minutes));
-    }
-    return slots;
-  }
-
-  static int _parseMinutes(String hhmm) {
-    final parts = hhmm.split(':');
-    return int.parse(parts[0]) * 60 + int.parse(parts[1]);
-  }
-
-  static String _formatMinutes(int minutes) {
-    final hour = (minutes ~/ 60) % 24;
-    final minute = minutes % 60;
-    return '${hour.toString().padLeft(2, '0')}:${minute.toString().padLeft(2, '0')}';
-  }
-
-  void selectTime(int index) {
-    selectedTimeIndex.value = index;
-    timeError.value = null;
+    if (manual == null) return null;
+    return '${manual.hour.toString().padLeft(2, '0')}:'
+        '${manual.minute.toString().padLeft(2, '0')}';
   }
 
   void onNameChanged(String value) {
@@ -306,11 +326,12 @@ class AddPatientController extends GetxController {
   }
 
   void onPhoneChanged(String value) {
-    if (hasSubmittedOnce.value) phoneError.value = Validators.syrianPhone(value);
+    if (hasSubmittedOnce.value) {
+      phoneError.value = Validators.syrianPhone(value);
+    }
   }
 
-  /// نص "المتبقي: X من Y" للعرض فقط — لا استخدام له في أي قرار قبول/رفض
-  /// محلي؛ السعة قرار الخادم وحده (§7.9).
+  /// نص "المتبقي: X من Y" للعرض فقط — السعة قرار الخادم وحده (§7.9).
   String? get remainingCapacityLabel {
     final capacity = selectedSession.value?.capacity;
     if (capacity == null) return null;
@@ -335,7 +356,9 @@ class AddPatientController extends GetxController {
         : null;
 
     timeError.value =
-        (isTimeSectionEnabled.value && selectedRequestedTime == null)
+        (isTimeSectionEnabled.value &&
+            _requestedSlotKey == null &&
+            _requestedTime == null)
         ? 'يرجى اختيار وقت الموعد'
         : null;
 
@@ -345,25 +368,21 @@ class AddPatientController extends GetxController {
         timeError.value == null;
   }
 
-  Future<AddPatientSubmitResult> submit() =>
-      _submit(confirmOverCapacity: false);
-
-  /// يُستدعى بعد موافقة صريحة من الموظف على حوار تجاوز السعة — أبدًا
-  /// تلقائيًا (STAFF_API_DOCS §7.9: "never auto-retry with
-  /// confirm_over_capacity: true").
-  Future<AddPatientSubmitResult> confirmOverCapacityAndSubmit() =>
-      _submit(confirmOverCapacity: true);
-
-  Future<AddPatientSubmitResult> _submit({
-    required bool confirmOverCapacity,
-  }) async {
+  Future<AddPatientSubmitResult> submit() async {
     saveError.value = null;
+    if (!_validate()) return const AddPatientSubmitValidationFailed();
+    _confirmations = const BookingConfirmations();
+    return _send();
+  }
 
-    // إعادة محاولة تأكيد تجاوز السعة تتخطّى التحقق المحلي (جرى بالفعل في
-    // المحاولة الأولى لنفس البيانات نفسها).
-    if (!confirmOverCapacity && !_validate()) {
-      return const AddPatientSubmitValidationFailed();
-    }
+  /// يُستدعى فقط بعد موافقة صريحة على حوار [prompt] — أبدًا تلقائيًا.
+  Future<AddPatientSubmitResult> confirmAndSubmit(BookingPrompt prompt) {
+    _confirmations = prompt.next;
+    return _send();
+  }
+
+  Future<AddPatientSubmitResult> _send() async {
+    saveError.value = null;
 
     final session = selectedSession.value;
     if (session == null) {
@@ -372,36 +391,43 @@ class AddPatientController extends GetxController {
       return const AddPatientSubmitFailure(message);
     }
 
-    final requestedTime = selectedRequestedTime;
+    final phone = phoneController.text.trim();
+    final name = nameController.text.trim();
+    final slotKey = _requestedSlotKey;
+    final requestedTime = _requestedTime;
+    final key = _idempotencyKeyFor(
+      '${session.id}|$phone|$name|$slotKey|$requestedTime',
+    );
 
     isSaving.value = true;
     try {
-      await _sessions.addVisit(
+      final data = await _sessions.addVisit(
         session.id,
-        phone: phoneController.text.trim(),
-        attendeeName: nameController.text.trim(),
+        phone: phone,
+        attendeeName: name,
+        idempotencyKey: key,
+        slotKey: slotKey,
         requestedTime: requestedTime,
-        confirmOverCapacity: confirmOverCapacity,
-        idempotencyKey: _idempotencyKey,
+        confirmations: _confirmations,
       );
+      _idempotencyKey = null;
 
-      final targetDate =
-          customDate.value ??
-          (isDateSectionEnabled.value && selectedDateIndex.value != null
-              ? dateOptions[selectedDateIndex.value!]
-              : _dateOnly(DateTime.now()));
-
+      final targetDate = _targetDate;
       Get.find<NotificationsController>().addPatientAddedNotification(
-        patientName: nameController.text.trim(),
+        patientName: name,
         dateLabel: ArabicDate.shortDate(targetDate),
         dayLabel: ArabicDate.dayName(targetDate),
       );
 
-      return const AddPatientSubmitSuccess();
+      return AddPatientSubmitSuccess(_successMessage(name, data));
     } on ApiException catch (e) {
-      if (e.code == 'OVER_CAPACITY_CONFIRMATION_REQUIRED' &&
-          e.capacityDetails != null) {
-        return AddPatientSubmitNeedsOverCapacityConfirm(e.capacityDetails!);
+      final prompt = BookingPrompt.fromException(e, _confirmations);
+      if (prompt != null) return AddPatientSubmitNeedsConfirmation(prompt);
+
+      if (e.code == 'SLOT_NO_LONGER_AVAILABLE') {
+        // ليس طريقًا مسدودًا: قائمة جديدة، ويبقى ما كُتب في الحقول.
+        selectedSlotKey.value = null;
+        await reloadSlots();
       }
 
       final phoneFieldError = e.fieldErrors?['phone'];
@@ -414,6 +440,19 @@ class AddPatientController extends GetxController {
     } finally {
       isSaving.value = false;
     }
+  }
+
+  /// الرقم الحقيقي من ردّ الخادم — لا رقم مؤقت ولا فهرس قائمة (§7.9a).
+  static String _successMessage(String name, Map<String, dynamic> data) {
+    final visit = QueueVisit.fromJson(data);
+    final number = visit.queueNumber;
+    final time = visit.expectedTime;
+    final timePart = time == null
+        ? ''
+        : '، الوقت المتوقع ${WallClock.format(time)}';
+    return number == null
+        ? 'تمت إضافة $name$timePart، وسيحصل على رقمه عند المناداة.'
+        : 'تمت إضافة $name — الرقم $number$timePart.';
   }
 
   @override

@@ -3,6 +3,8 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../../controllers/weekly_schedule_controller.dart';
+import '../../core/constants/app_colors.dart';
+import '../../widgets/gradient_button.dart';
 import 'home_screen.dart';
 
 class WeeklyScheduleScreen extends StatefulWidget {
@@ -22,13 +24,16 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
     controller.load();
   }
 
-  static const Color primary = Color(0xFF003E50);
+  // الكحلي نفسه المستخدَم في ترويسات بقية شاشات التطبيق (الرئيسية/جدول
+  // المواعيد/إضافة مريض) — كان لونًا مختلفًا هنا فقط قبل هذا التعديل.
+  static const Color primary = AppColors.navyBlue;
   static const Color background = Color(0xFFEFFFFF);
   static const Color fieldBackground = Color(0xFFE4F4F5);
   static const Color borderColor = Color(0xFFE4E4E4);
   static const Color errorColor = Color(0xFFD32F2F);
 
-  WeeklyScheduleController get controller => Get.find<WeeklyScheduleController>();
+  WeeklyScheduleController get controller =>
+      Get.find<WeeklyScheduleController>();
 
   String _formatTime(TimeOfDay time) {
     final period = time.period == DayPeriod.am ? 'ص' : 'م';
@@ -58,6 +63,79 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
     controller.setTime(dayIndex: dayIndex, isFrom: from, time: selected);
   }
 
+  /// تُصفَّح كل نتيجة فتح/إغلاق/حفظ يوم كتنبيهات عابرة — نجاح، ثم أثر
+  /// الجلسات القادمة إن وُجد (مطابقةً لتسلسل التنبيهين في لوحة الويب).
+  void _showResult(DayActionResult? result) {
+    if (result == null || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+
+    if (!result.isSuccess) {
+      messenger.showSnackBar(SnackBar(content: Text(result.errorMessage!)));
+      return;
+    }
+    if (result.successMessage != null) {
+      messenger.showSnackBar(SnackBar(content: Text(result.successMessage!)));
+    }
+    final cascade = result.cascade;
+    if (cascade != null && cascade.appointmentsAffected > 0) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            '${cascade.appointmentsAffected} موعد تأثر في '
+            '${cascade.sessionsAffected} جلسة قادمة.',
+          ),
+        ),
+      );
+    }
+  }
+
+  /// إغلاق يوم يتطلب تأكيدًا صريحًا (حذف قالبه)، مطابقةً لحوار لوحة الويب
+  /// حرفيًا. المفتاح يرتد لموضعه تلقائيًا عند الرفض لأن حالته مُشتقة من
+  /// `day.isEnabled` ولم تتغيّر بعد.
+  Future<bool> _confirmCloseDay(BuildContext context, String dayName) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: Text('إغلاق يوم $dayName'),
+          content: const Text(
+            'لن تُقبل حجوزات جديدة في هذا اليوم. الأيام المولّدة سابقًا '
+            'وحجوزاتها لا تتأثر.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('تراجع'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text(
+                'إغلاق اليوم',
+                style: TextStyle(color: Color(0xFFD32F2F)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    return confirmed ?? false;
+  }
+
+  Future<void> _handleToggle(int dayIndex, bool value) async {
+    final day = controller.days[dayIndex];
+    if (value) {
+      _showResult(await controller.openDay(dayIndex));
+      return;
+    }
+    if (!await _confirmCloseDay(context, day.name)) return;
+    _showResult(await controller.closeDay(dayIndex));
+  }
+
+  Future<void> _handleSaveDay(int dayIndex) async {
+    _showResult(await controller.saveDay(dayIndex));
+  }
+
   @override
   Widget build(BuildContext context) {
     return Directionality(
@@ -78,22 +156,27 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
                   if (loadError != null && loadError.isNotEmpty) {
                     return _buildLoadErrorState(loadError);
                   }
-                  return SingleChildScrollView(
-                    physics: const BouncingScrollPhysics(),
-                    padding: const EdgeInsets.fromLTRB(20, 24, 20, 30),
-                    child: Column(
-                      children: [
-                        _buildSteps(),
-                        const SizedBox(height: 22),
-                        ...List.generate(controller.days.length, (index) {
-                          return Padding(
-                            padding: const EdgeInsets.only(bottom: 16),
-                            child: _buildDayCard(context, index),
-                          );
-                        }),
-                        const SizedBox(height: 8),
-                        _buildSaveButton(context),
-                      ],
+                  return RefreshIndicator(
+                    onRefresh: controller.load,
+                    child: SingleChildScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(
+                        parent: BouncingScrollPhysics(),
+                      ),
+                      padding: const EdgeInsets.fromLTRB(20, 24, 20, 30),
+                      child: Column(
+                        children: [
+                          _buildSteps(),
+                          const SizedBox(height: 22),
+                          ...List.generate(controller.days.length, (index) {
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 16),
+                              child: _buildDayCard(context, index),
+                            );
+                          }),
+                          const SizedBox(height: 8),
+                          _buildFinishButton(context),
+                        ],
+                      ),
                     ),
                   );
                 }),
@@ -122,6 +205,16 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
         padding: const EdgeInsets.symmetric(horizontal: 8),
         child: Row(
           children: [
+            // بجانب العنوان مباشرة، كبقية شاشات التطبيق.
+            IconButton(
+              onPressed: () => Navigator.pop(context),
+              icon: const Icon(
+                Icons.arrow_back_rounded,
+                color: Colors.white,
+                size: 28,
+              ),
+            ),
+            const SizedBox(width: 6),
             const Text(
               'الإعدادات العامة',
               textDirection: TextDirection.rtl,
@@ -134,10 +227,6 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
               ),
             ),
             const Spacer(),
-            IconButton(
-              onPressed: () => Navigator.pop(context),
-              icon: const Icon(Icons.arrow_back_rounded, color: Colors.white, size: 28),
-            ),
           ],
         ),
       ),
@@ -149,28 +238,44 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 26),
       child: Row(
         children: [
-          Expanded(child: _buildStep(number: '1', title: 'الإعدادات')),
+          Expanded(
+            child: _buildStep(number: '1', title: 'الإعدادات'),
+          ),
           Container(
             width: 62,
             height: 3,
-            decoration: BoxDecoration(color: primary, borderRadius: BorderRadius.circular(30)),
+            decoration: BoxDecoration(
+              color: primary,
+              borderRadius: BorderRadius.circular(30),
+            ),
           ),
           Expanded(
-            child: _buildStep(number: '2', title: 'الجدول الأسبوعي', isCurrent: true),
+            child: _buildStep(
+              number: '2',
+              title: 'الجدول الأسبوعي',
+              isCurrent: true,
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildStep({required String number, required String title, bool isCurrent = false}) {
+  Widget _buildStep({
+    required String number,
+    required String title,
+    bool isCurrent = false,
+  }) {
     return Column(
       children: [
         Container(
           width: 42,
           height: 42,
           alignment: Alignment.center,
-          decoration: const BoxDecoration(color: primary, shape: BoxShape.circle),
+          decoration: const BoxDecoration(
+            color: primary,
+            shape: BoxShape.circle,
+          ),
           child: Text(
             number,
             textDirection: TextDirection.rtl,
@@ -223,13 +328,26 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
                     fontFamily: 'Tajawal',
                     fontSize: 17,
                     fontWeight: FontWeight.w600,
-                    color: day.isEnabled ? const Color(0xFF111111) : const Color(0xFF8A8A8A),
+                    color: day.isEnabled
+                        ? const Color(0xFF111111)
+                        : AppColors.navyHint,
                   ),
                 ),
                 const Spacer(),
+                if (day.isSaving)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 8),
+                    child: SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2.2),
+                    ),
+                  ),
                 Switch(
                   value: day.isEnabled,
-                  onChanged: (value) => controller.setDayEnabled(dayIndex, value),
+                  onChanged: day.isSaving
+                      ? null
+                      : (value) => _handleToggle(dayIndex, value),
                   thumbColor: const WidgetStatePropertyAll(Colors.white),
                   activeTrackColor: const Color(0xFF14788B),
                   inactiveThumbColor: const Color(0xFFE6EAEA),
@@ -254,7 +372,7 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
                           style: TextStyle(
                             fontFamily: 'Tajawal',
                             fontSize: 16,
-                            color: Color(0xFF7B7B7B),
+                            color: AppColors.navyBlue,
                           ),
                         ),
                       ),
@@ -267,7 +385,7 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
                           style: TextStyle(
                             fontFamily: 'Tajawal',
                             fontSize: 16,
-                            color: Color(0xFF7B7B7B),
+                            color: AppColors.navyBlue,
                           ),
                         ),
                       ),
@@ -311,7 +429,8 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
                           // معطّل ومُشتق تلقائيًا من "عدد المرضى المسبق" ما
                           // دامت "الإعدادات اليومية" (setting1) معطّلة.
                           readOnly: !controller.isDailySettingsEnabled.value,
-                          onChanged: (_) => controller.clearPatientsErrors(dayIndex),
+                          onChanged: (_) =>
+                              controller.clearPatientsErrors(dayIndex),
                         ),
                       ),
                       const SizedBox(width: 14),
@@ -322,6 +441,55 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
                           errorText: day.advancePatientsError,
                           onChanged: (_) =>
                               controller.onAdvancePatientsChanged(dayIndex),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          day.isDirty ? 'تغييرات غير محفوظة' : '',
+                          textDirection: TextDirection.rtl,
+                          style: const TextStyle(
+                            fontFamily: 'Tajawal',
+                            fontSize: 12,
+                            color: AppColors.navyBlue,
+                          ),
+                        ),
+                      ),
+                      SizedBox(
+                        height: 40,
+                        child: GradientButton(
+                          borderRadius: 12,
+                          dimWhenDisabled: true,
+                          onPressed: (day.isDirty && !day.isSaving)
+                              ? () => _handleSaveDay(dayIndex)
+                              : null,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 18),
+                            child: day.isSaving
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.2,
+                                      valueColor: AlwaysStoppedAnimation<Color>(
+                                        Colors.white,
+                                      ),
+                                    ),
+                                  )
+                                : const Text(
+                                    'حفظ اليوم',
+                                    style: TextStyle(
+                                      fontFamily: 'Tajawal',
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                          ),
                         ),
                       ),
                     ],
@@ -361,17 +529,21 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
               ),
             ),
             const Spacer(),
-            const Icon(Icons.access_time_rounded, color: Color(0xFF14788B), size: 18),
+            const Icon(
+              Icons.access_time_rounded,
+              color: Color(0xFF14788B),
+              size: 18,
+            ),
           ],
         ),
       ),
     );
   }
 
-  /// "عدد المرضى الكلي/المسبق" — رقم يُدخله المستخدم يدويًا لكل يوم مفعّل
-  /// (راجع WeeklyScheduleController.validate). ارتفاع ثابت وسطر واحد
-  /// للعنوان (بلا التفاف) حتى يتساوى الإطاران دائمًا بغضّ النظر عن طول
-  /// النص ("عدد المرضى الكلي" أقصر من "عدد المرضى المسبق").
+  /// "عدد المرضى الكلي/المسبق" — رقم يُدخله المستخدم يدويًا لكل يوم مفعّل،
+  /// يُتحقَّق منه عند حفظ ذلك اليوم (راجع WeeklyScheduleController.saveDay).
+  /// ارتفاع ثابت وسطر واحد للعنوان (بلا التفاف) حتى يتساوى الإطاران دائمًا
+  /// بغضّ النظر عن طول النص ("عدد المرضى الكلي" أقصر من "عدد المرضى المسبق").
   Widget _buildPatientsField({
     required String label,
     required TextEditingController controller,
@@ -404,7 +576,7 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
                     Icon(
                       Icons.people_alt_rounded,
                       size: 15,
-                      color: readOnly ? const Color(0xFF9A9A9A) : primary,
+                      color: readOnly ? AppColors.navyHint : primary,
                     ),
                     const SizedBox(width: 4),
                     Flexible(
@@ -419,7 +591,7 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
                           fontSize: 11,
                           fontWeight: FontWeight.w500,
                           color: readOnly
-                              ? const Color(0xFF9A9A9A)
+                              ? AppColors.navyHint
                               : const Color(0xFF073B4C),
                         ),
                       ),
@@ -441,7 +613,7 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
                   fontSize: 15,
                   fontWeight: FontWeight.w700,
                   color: readOnly
-                      ? const Color(0xFF9A9A9A)
+                      ? AppColors.navyHint
                       : const Color(0xFF073B4C),
                 ),
                 decoration: const InputDecoration(
@@ -490,9 +662,8 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
               ),
             ),
             const SizedBox(height: 16),
-            ElevatedButton(
+            GradientButton(
               onPressed: controller.load,
-              style: ElevatedButton.styleFrom(backgroundColor: primary),
               child: const Text(
                 'إعادة المحاولة',
                 style: TextStyle(color: Colors.white),
@@ -504,81 +675,31 @@ class _WeeklyScheduleScreenState extends State<WeeklyScheduleScreen> {
     );
   }
 
-  Widget _buildSaveButton(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Obx(() {
-          final message = controller.saveError.value;
-          if (message == null || message.isEmpty) return const SizedBox.shrink();
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Text(
-              message,
-              textDirection: TextDirection.rtl,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontFamily: 'Tajawal',
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: errorColor,
-              ),
-            ),
+  /// كل يوم يحفظ نفسه بزرّه الخاص الآن (§6.2) — هذا الزر تنقّل بحت لإنهاء
+  /// معالج الإعداد الأولي والوصول للرئيسية، بلا أي نداء شبكة مرتبط به
+  /// (مطابقةً لزر "إنهاء" في لوحة الويب: `edit.blade.php`).
+  Widget _buildFinishButton(BuildContext context) {
+    return SizedBox(
+      width: double.infinity,
+      height: 57,
+      child: GradientButton(
+        onPressed: () {
+          Navigator.of(context).pushAndRemoveUntil(
+            MaterialPageRoute(builder: (context) => const HomeScreen()),
+            (route) => false,
           );
-        }),
-        SizedBox(
-          width: double.infinity,
-          height: 57,
-          child: Obx(() {
-            final saving = controller.isSaving.value;
-            return ElevatedButton(
-              // الانتقال للرئيسية بعد نجاح الحفظ على الخادم فقط — لا يكفي
-              // نجاح التحقق المحلي كما كان سابقًا.
-              onPressed: saving
-                  ? null
-                  : () async {
-                      final navigator = Navigator.of(context);
-                      final saved = await controller.save();
-                      if (!saved) return;
-                      navigator.pushAndRemoveUntil(
-                        MaterialPageRoute(
-                          builder: (context) => const HomeScreen(),
-                        ),
-                        (route) => false,
-                      );
-                    },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: primary,
-                foregroundColor: Colors.white,
-                disabledBackgroundColor: primary,
-                elevation: 2,
-                shadowColor: Colors.black26,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(18),
-                ),
-              ),
-              child: saving
-                  ? const SizedBox(
-                      width: 22,
-                      height: 22,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.4,
-                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                      ),
-                    )
-                  : const Text(
-                      'حفظ البيانات',
-                      textDirection: TextDirection.rtl,
-                      style: TextStyle(
-                        fontFamily: 'Tajawal',
-                        fontSize: 29 / 2,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-            );
-          }),
+        },
+        child: const Text(
+          'إنهاء',
+          textDirection: TextDirection.rtl,
+          style: TextStyle(
+            fontFamily: 'Tajawal',
+            fontSize: 29 / 2,
+            fontWeight: FontWeight.w700,
+            color: Colors.white,
+          ),
         ),
-      ],
+      ),
     );
   }
 }

@@ -1,6 +1,8 @@
 import '../core/constants/api_constants.dart';
 import '../core/network/api_exception.dart';
 import '../core/network/staff_api_client.dart';
+import '../models/available_slots.dart';
+import '../models/booking_confirmations.dart';
 import '../models/clinic_session.dart';
 import '../models/queue_visit.dart';
 
@@ -37,17 +39,20 @@ class SessionService {
     }
   }
 
-  /// تسجيل موعد داخل جلسة `sessionId` (§7.9). `confirmOverCapacity` يبقى
-  /// `false` في المحاولة الأولى دومًا — لا يُعاد الإرسال بـ`true` إلا بتأكيد
-  /// صريح من الموظف بعد رؤية الأرقام في `ApiException.capacityDetails`
-  /// (الرمز `OVER_CAPACITY_CONFIRMATION_REQUIRED`، §7.9).
+  /// تسجيل موعد داخل جلسة `sessionId` (§7.9). الوقت إمّا موضع مختار من
+  /// [availableSlots] (`slotKey`) أو وقت مكتوب (`requestedTime`) أو لا شيء
+  /// (أول موضع فارغ) — `slotKey` و`requestedTime` متنافيان (422 لو اجتمعا).
+  ///
+  /// كل أعلام التأكيد تبقى `false` في المحاولة الأولى، ولا يُرفع أيّها إلا
+  /// بتأكيد صريح من الموظفة على حوار بُني من ردّ الخادم نفسه (§7.9).
   Future<Map<String, dynamic>> addVisit(
     int sessionId, {
     required String phone,
     required String attendeeName,
-    String? requestedTime,
-    bool confirmOverCapacity = false,
     required String idempotencyKey,
+    String? requestedTime,
+    int? slotKey,
+    BookingConfirmations confirmations = const BookingConfirmations(),
   }) {
     return _client.post(
       ApiConstants.sessionVisitsEndpoint(sessionId),
@@ -56,9 +61,24 @@ class SessionService {
         'phone': phone,
         'attendee_name': attendeeName,
         if (requestedTime != null) 'requested_time': requestedTime,
-        'confirm_over_capacity': confirmOverCapacity,
+        if (slotKey != null) 'slot_key': slotKey,
+        ...confirmations.toBody(),
       },
     );
+  }
+
+  /// الأوقات المتاحة لحجز جديد الآن (§7.9a). `null` إن لم يكن الخادم يدعم
+  /// الميزة بعد (`404`/`405`) — تعود الشاشة حينها لإدخال الوقت يدويًا.
+  Future<AvailableSlots?> availableSlots(int sessionId) async {
+    try {
+      final data = await _client.get(
+        ApiConstants.sessionAvailableSlotsEndpoint(sessionId),
+      );
+      return AvailableSlots.fromJson(data);
+    } on ApiException catch (e) {
+      if (e.statusCode == 404 || e.statusCode == 405) return null;
+      rethrow;
+    }
   }
 
   /// طابور الجلسة (§7.3). يصل مرتَّبًا بـ`internal_queue_number` تصاعديًا،
@@ -68,7 +88,8 @@ class SessionService {
     bool includeCancelled = false,
   }) async {
     // الملغاة مستثناة افتراضيًا من الخادم؛ إظهارها خيار صريح للموظفة (§7.3).
-    final url = ApiConstants.sessionVisitsEndpoint(sessionId) +
+    final url =
+        ApiConstants.sessionVisitsEndpoint(sessionId) +
         (includeCancelled ? '?include_cancelled=1' : '');
     final data = await _client.get(url);
     return SessionQueue.fromJson(data);
@@ -95,29 +116,35 @@ class SessionService {
   /// §8.1 — القيم المقبولة `completed`/`no_show`/`deferred` فقط.
   /// `completed` يُنهي المعاينة **ويُدخل التالي تلقائيًا**؛ `no_show` يُفرغ
   /// الغرفة بلا إدخال أحد (قرار الموظفة عبر [examineNow]).
-  Future<void> updateVisitStatus(int visitId, String status) =>
-      _client.patch(
-        ApiConstants.visitStatusEndpoint(visitId),
-        body: {'status': status},
-      );
+  Future<void> updateVisitStatus(int visitId, String status) => _client.patch(
+    ApiConstants.visitStatusEndpoint(visitId),
+    body: {'status': status},
+  );
 
   /// §8.1a — جعل هذا الموعد المريض الحالي، في الدور أو خارجه.
   ///
-  /// إن كان هناك مريض قيد المعاينة يُرفض الطلب بـ
-  /// `409 CURRENT_PATIENT_EXISTS` حاملًا اسمي المريضين، ولا يُعاد الإرسال
-  /// بـ`confirmEndCurrent: true` إلا بتأكيد صريح — فهو يُنهي معاينة الأول.
-  Future<void> examineNow(int visitId, {bool confirmEndCurrent = false}) =>
-      _client.post(
-        ApiConstants.visitExamineNowEndpoint(visitId),
-        body: {'confirm_end_current': confirmEndCurrent},
-      );
+  /// المحاولة الأولى بلا أعلام. الخادم يسأل بـ409: `SESSION_ACTIVATION_REQUIRED`
+  /// (الجلسة لم تبدأ أو متوقفة) و/أو `CURRENT_PATIENT_EXISTS` (مريض في
+  /// الغرفة)، ولا يُرفع أيّ علم إلا بتأكيد صريح من الموظفة.
+  Future<void> examineNow(
+    int visitId, {
+    bool confirmSessionActivation = false,
+    bool confirmEndCurrent = false,
+  }) => _client.post(
+    ApiConstants.visitExamineNowEndpoint(visitId),
+    body: {
+      if (confirmSessionActivation) 'confirm_session_activation': true,
+      if (confirmEndCurrent) 'confirm_end_current': true,
+    },
+  );
 
   /// تأجيل موعد أو مجموعة (§7.7). الحالات الأربع تتحدد بحقلين:
   /// `mode` (فردي/جماعي) ووجود `targetSessionId` من عدمه (نفس اليوم/يوم آخر).
   ///
   /// `confirm` يبقى `false` في المحاولة الأولى دومًا: الخادم يردّ حينها
   /// بـ`409 POSTPONE_CONFIRMATION_REQUIRED` مع معاينة كل موعد (وقته قبل
-  /// وبعد)، ولا يُعاد الإرسال بـ`true` إلا بقرار بشري صريح.
+  /// وبعد)، ولا يُعاد الإرسال بـ`true` إلا بقرار بشري صريح. بقية التأكيدات
+  /// (السعة، انحراف الموضع، حصة المسبق) تُجمَع في [confirmations].
   ///
   /// `Idempotency-Key` مطلوب لأن مسار "يوم آخر" يُنشئ حجزًا، ويُعاد استخدام
   /// نفس المفتاح في التأكيد — الردّ الفاشل لا يُخزَّن فلا يقع تعارض (§2).
@@ -132,7 +159,7 @@ class SessionService {
     String? targetTime,
     int? shiftMinutes,
     bool confirm = false,
-    bool confirmOverCapacity = false,
+    BookingConfirmations confirmations = const BookingConfirmations(),
   }) {
     return _client.post(
       ApiConstants.sessionPostponeEndpoint(sessionId),
@@ -147,15 +174,44 @@ class SessionService {
         // `shift_minutes` ممنوع مع يوم آخر — الاستدعاء لا يمرّره أصلًا حينها.
         if (shiftMinutes != null) 'shift_minutes': shiftMinutes,
         'confirm': confirm,
-        if (confirmOverCapacity) 'confirm_over_capacity': true,
+        ...confirmations.toBody(),
       },
     );
   }
 
-  /// §8.2 — السبب مطلوب (`required|string|max:255`) للإلغاء من الطاقم.
-  /// الموعد الملغى يحتفظ برقمه، ولا يُعاد ترقيم أحد.
-  Future<void> cancelVisit(int visitId, String reason) => _client.post(
-    ApiConstants.visitCancelEndpoint(visitId),
-    body: {'cancellation_reason': reason},
-  );
+  /// §8.2 — السبب اختياري منذ 2026-10-06. الفارغ لا يُرسَل أصلًا، ولا
+  /// يُرسَل بدله نصّ بديل كـ"-" (يُخزَّن ويُعرض كأن أحدًا كتبه). الموعد
+  /// الملغى يفقد رقمه ويبقى موضعه محجوزًا، ولا يُعاد ترقيم أحد (Spec v8).
+  Future<void> cancelVisit(int visitId, {String? reason}) {
+    final trimmed = reason?.trim() ?? '';
+    return _client.post(
+      ApiConstants.visitCancelEndpoint(visitId),
+      body: {if (trimmed.isNotEmpty) 'cancellation_reason': trimmed},
+    );
+  }
+
+  /// §8.3 — تصحيح رقم هاتف (واسم الحاضر اختياريًا) أُدخل خطأً على موعد
+  /// واحد. لا يمسّ الرقم ولا الترتيب ولا الوقت المتوقع.
+  ///
+  /// إن طابق الرقم مريضًا آخر يُرفض أولًا بـ
+  /// `409 IDENTITY_RELINK_CONFIRMATION_REQUIRED`، ولا يُعاد بـ`confirmRelink`
+  /// إلا بقرار صريح من الموظفة بعد رؤية اسم صاحب الرقم.
+  Future<QueueVisit> correctIdentity(
+    int visitId, {
+    required String phone,
+    String? attendeeName,
+    bool confirmRelink = false,
+  }) async {
+    final name = attendeeName?.trim() ?? '';
+    final data = await _client.post(
+      ApiConstants.visitCorrectIdentityEndpoint(visitId),
+      body: {
+        'phone': phone,
+        // غيابه يُبقي الاسم كما هو لدى الخادم.
+        if (name.isNotEmpty) 'attendee_name': name,
+        if (confirmRelink) 'confirm_relink': true,
+      },
+    );
+    return QueueVisit.fromJson(data['visit'] as Map<String, dynamic>);
+  }
 }

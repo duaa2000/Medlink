@@ -4,11 +4,14 @@ import 'package:get/get.dart';
 import '../../controllers/home_controller.dart';
 import '../../controllers/notifications_controller.dart';
 import '../../core/constants/app_colors.dart';
+import '../../core/utils/wall_clock.dart';
 import '../../models/queue_visit.dart';
 import '../../widgets/appointment_list_item.dart';
+import '../../widgets/cancel_visit_dialog.dart';
+import '../../widgets/correct_identity_dialog.dart';
+import '../../widgets/gradient_button.dart';
 import '../../widgets/notifications_bottom_sheet.dart';
 import 'add_patient.dart';
-import 'login_screen.dart';
 import 'postponing_appointments.dart';
 import 'setting1.dart';
 import 'table_appointments.dart';
@@ -54,11 +57,13 @@ class _HomeScreenState extends State<HomeScreen> {
     await controller.load();
   }
 
-  void _openTableAppointments() {
-    Navigator.push(
+  Future<void> _openTableAppointments() async {
+    await Navigator.push(
       context,
       MaterialPageRoute(builder: (context) => const TableAppointmentsScreen()),
     );
+    // إلغاء موعد ليوم اليوم من تلك الشاشة يجب أن ينعكس هنا فور العودة.
+    await controller.load();
   }
 
   /// تأجيل موعد بعينه — يُفتَح مُحدَّدًا مسبقًا، تمامًا كرابط
@@ -83,8 +88,9 @@ class _HomeScreenState extends State<HomeScreen> {
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) =>
-            PostponingAppointmentsScreen(initialSourceDate: controller.today.value),
+        builder: (context) => PostponingAppointmentsScreen(
+          initialSourceDate: controller.today.value,
+        ),
       ),
     );
     await controller.load();
@@ -94,84 +100,79 @@ class _HomeScreenState extends State<HomeScreen> {
   // الحوارات
   // ===========================================================================
 
-  /// الإلغاء يتطلب سببًا نصيًا يرسله الخادم كحقل مطلوب (§8.2)، فالحوار
-  /// يجمعه ولا يسمح بالمتابعة بدونه.
+  /// السبب اختياري (§8.2) — `''` إلغاء بلا سبب، `null` تراجع.
   Future<void> _confirmCancel(QueueVisit visit) async {
-    final reasonController = TextEditingController();
-    final reason = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) {
-        return Directionality(
-          textDirection: TextDirection.rtl,
-          child: StatefulBuilder(
-            builder: (context, setDialogState) {
-              final canSubmit = reasonController.text.trim().isNotEmpty;
-              return AlertDialog(
-                title: const Text('إلغاء الموعد'),
-                content: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text('إلغاء موعد ${visit.patientName} نهائيًا.'),
-                    const SizedBox(height: 14),
-                    TextField(
-                      controller: reasonController,
-                      textDirection: TextDirection.rtl,
-                      maxLength: 255,
-                      onChanged: (_) => setDialogState(() {}),
-                      decoration: const InputDecoration(
-                        labelText: 'سبب الإلغاء (مطلوب)',
-                        hintText: 'مثال: المريض اعتذر عن الحضور',
-                      ),
-                    ),
-                  ],
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(dialogContext),
-                    child: const Text('تراجع'),
-                  ),
-                  TextButton(
-                    onPressed: canSubmit
-                        ? () => Navigator.pop(
-                            dialogContext,
-                            reasonController.text.trim(),
-                          )
-                        : null,
-                    child: const Text(
-                      'إلغاء الموعد',
-                      style: TextStyle(color: Color(0xFFD32F2F)),
-                    ),
-                  ),
-                ],
-              );
-            },
-          ),
-        );
-      },
-    );
-
-    reasonController.dispose();
-    if (reason != null) await controller.cancelVisit(visit, reason);
+    final reason = await showCancelVisitDialog(context, visit.displayName);
+    if (reason != null) await controller.cancelVisit(visit, reason: reason);
   }
 
-  /// "معاينة الآن": إن كان هناك مريض قيد المعاينة يرفض الخادم الطلب ويُعيد
-  /// اسمي المريضين، فنطلب تأكيدًا صريحًا لأن المتابعة **تُنهي معاينة
-  /// الأول** (§8.1a).
-  Future<void> _examineNow(QueueVisit visit) async {
-    final conflict = await controller.examineNow(visit);
-    if (conflict == null || !mounted) return;
+  /// تصحيح رقم هاتف/اسم أُدخل خطأً (§8.3) — يُبدَّل الصف وحده بعد النجاح.
+  Future<void> _correctIdentity(QueueVisit visit) async {
+    final updated = await showCorrectIdentityDialog(context, visit);
+    if (updated == null || !mounted) return;
+    controller.replaceVisit(updated);
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('تم تصحيح بيانات المريض.')));
+  }
 
+  /// "معاينة الآن" (§8.1a): لا تقييد مسبق على حالة الجلسة — الخادم يسأل
+  /// بنفسه (تفعيل الجلسة، إنهاء معاينة الحالي)، وكل حوار مبني من ردّه. كل
+  /// موافقة تُعيد الطلب بأعلامه كاملة؛ "تراجع" يُنهي التبادل بلا أي طلب.
+  Future<void> _examineNow(QueueVisit visit) async {
+    var outcome = await controller.examineNow(visit);
+
+    while (outcome is ExamineNowNeedsConfirmation && mounted) {
+      final prompt = outcome.prompt;
+      final confirmed = await _showExaminePrompt(prompt);
+      if (!confirmed || !mounted) return;
+      outcome = await controller.examineNow(
+        visit,
+        confirmSessionActivation: prompt.confirmSessionActivation,
+        confirmEndCurrent: prompt.confirmEndCurrent,
+      );
+    }
+  }
+
+  Future<bool> _showExaminePrompt(ExamineNowPrompt prompt) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) {
         return Directionality(
           textDirection: TextDirection.rtl,
           child: AlertDialog(
-            title: const Text('يوجد مريض قيد المعاينة'),
-            content: Text(
-              'المتابعة ستُنهي معاينة ${conflict.currentPatientName} '
-              'وتبدأ معاينة ${conflict.targetPatientName}.',
+            title: Text(prompt.title),
+            content: Text(prompt.body),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('تراجع'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: Text(prompt.confirmLabel),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    return confirmed ?? false;
+  }
+
+  /// الإيقاف يمنع كل حجز جديد وتُضاف مدته للتأخير عند الاستئناف، فيُؤكَّد
+  /// أولًا. الاستئناف لا يحتاج تأكيدًا (§7.4).
+  Future<void> _confirmPause() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: const Text('إيقاف الاستقبال مؤقتاً؟'),
+            content: const Text(
+              'لن يُقبل أي حجز جديد أثناء الإيقاف، وتُضاف مدة الإيقاف إلى '
+              'تأخير المواعيد عند الاستئناف.',
             ),
             actions: [
               TextButton(
@@ -180,59 +181,14 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               TextButton(
                 onPressed: () => Navigator.pop(dialogContext, true),
-                child: const Text('إنهاء والبدء'),
+                child: const Text('إيقاف'),
               ),
             ],
           ),
         );
       },
     );
-
-    if (confirmed == true) {
-      await controller.examineNow(visit, confirmEndCurrent: true);
-    }
-  }
-
-  /// تسجيل الخروج بتأكيد: الإجراء يُبطل الجلسة على الخادم ويُعيد الموظفة
-  /// لشاشة الدخول، فالضغط الخاطئ عليه مكلف.
-  Future<void> _confirmLogout() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) {
-        return Directionality(
-          textDirection: TextDirection.rtl,
-          child: AlertDialog(
-            title: const Text('تسجيل الخروج'),
-            content: const Text('سيتم إنهاء الجلسة والعودة لشاشة تسجيل الدخول.'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext, false),
-                child: const Text('تراجع'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext, true),
-                child: const Text(
-                  'تسجيل الخروج',
-                  style: TextStyle(color: Color(0xFFD32F2F)),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-
-    if (confirmed != true || !mounted) return;
-
-    final navigator = Navigator.of(context);
-    await controller.logout();
-
-    // إزالة كل الشاشات السابقة: العودة للخلف بعد الخروج يجب ألا تُظهر
-    // طابور الجلسة المنتهية.
-    navigator.pushAndRemoveUntil(
-      MaterialPageRoute(builder: (context) => const LoginScreen()),
-      (route) => false,
-    );
+    if (confirmed == true) await controller.pauseSession();
   }
 
   // ===========================================================================
@@ -333,7 +289,11 @@ class _HomeScreenState extends State<HomeScreen> {
           bottomRight: Radius.circular(38),
         ),
         boxShadow: [
-          BoxShadow(color: Color(0x25000000), blurRadius: 5, offset: Offset(0, 2)),
+          BoxShadow(
+            color: Color(0x25000000),
+            blurRadius: 5,
+            offset: Offset(0, 2),
+          ),
         ],
       ),
       child: Padding(
@@ -354,21 +314,14 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
             IconButton(
-              onPressed: _confirmLogout,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-              tooltip: 'تسجيل الخروج',
-              icon: const Icon(
-                Icons.logout_rounded,
-                color: AppColors.white,
-                size: 25,
-              ),
-            ),
-            IconButton(
               onPressed: _openSettings,
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-              icon: const Icon(Icons.settings_outlined, color: AppColors.white, size: 27),
+              icon: const Icon(
+                Icons.settings_outlined,
+                color: AppColors.white,
+                size: 27,
+              ),
             ),
             Obx(() {
               // تنبيه محلي لِما وصل بعد آخر فتح للقائمة على هذا الجهاز —
@@ -381,7 +334,10 @@ class _HomeScreenState extends State<HomeScreen> {
                   IconButton(
                     onPressed: () => showNotificationsSheet(context),
                     padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                    constraints: const BoxConstraints(
+                      minWidth: 40,
+                      minHeight: 40,
+                    ),
                     icon: const Icon(
                       Icons.notifications_none_rounded,
                       color: AppColors.white,
@@ -392,7 +348,10 @@ class _HomeScreenState extends State<HomeScreen> {
                     const Positioned(
                       top: 6,
                       left: 6,
-                      child: CircleAvatar(radius: 5, backgroundColor: Color(0xFFFF5252)),
+                      child: CircleAvatar(
+                        radius: 5,
+                        backgroundColor: Color(0xFFFF5252),
+                      ),
                     ),
                 ],
               );
@@ -450,7 +409,7 @@ class _HomeScreenState extends State<HomeScreen> {
               style: const TextStyle(
                 fontFamily: 'Tajawal',
                 fontSize: 12,
-                color: AppColors.darkGray,
+                color: AppColors.navyBlue,
               ),
             ),
             const SizedBox(height: 2),
@@ -480,7 +439,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       child: Row(
         children: [
-          const Icon(Icons.search_rounded, size: 20, color: AppColors.darkGray),
+          const Icon(Icons.search_rounded, size: 20, color: AppColors.navyBlue),
           const SizedBox(width: 8),
           Expanded(
             child: TextField(
@@ -565,18 +524,14 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           SizedBox(
             height: 54,
-            child: ElevatedButton(
+            child: GradientButton(
               // التفعيل من can_start حصرًا: الخادم يملك توقيت العيادة
               // ويرفض البدء المبكر بـ422 (§7.8).
               onPressed: (!session.canStart || busy)
                   ? null
                   : controller.startSession,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.navyBlue,
-                foregroundColor: AppColors.white,
-                disabledBackgroundColor: AppColors.navyBlue.withValues(alpha: 0.4),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              ),
+              dimWhenDisabled: true,
+              borderRadius: 16,
               child: busy
                   ? const SizedBox(
                       width: 22,
@@ -592,6 +547,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         fontFamily: 'Tajawal',
                         fontSize: 16,
                         fontWeight: FontWeight.w700,
+                        color: Colors.white,
                       ),
                     ),
             ),
@@ -600,13 +556,13 @@ class _HomeScreenState extends State<HomeScreen> {
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text(
-                'يبدأ الدوام المخطط الساعة ${_formatClock(plannedStart)}',
+                'يبدأ الدوام المخطط الساعة ${WallClock.format(plannedStart)}',
                 textDirection: TextDirection.rtl,
                 textAlign: TextAlign.center,
                 style: const TextStyle(
                   fontFamily: 'Tajawal',
                   fontSize: 12,
-                  color: AppColors.darkGray,
+                  color: AppColors.navyBlue,
                 ),
               ),
             ),
@@ -641,7 +597,7 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Text(
                 startedAt == null
                     ? 'الجلسة جارية'
-                    : 'بدأت الجلسة ${_formatClock(startedAt)}',
+                    : 'بدأت الجلسة ${WallClock.format(startedAt)}',
                 textDirection: TextDirection.rtl,
                 style: const TextStyle(
                   fontFamily: 'Tajawal',
@@ -651,23 +607,27 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             ),
-            TextButton.icon(
-              onPressed: busy
-                  ? null
-                  : (session.isPaused
-                        ? controller.resumeSession
-                        : controller.pauseSession),
-              icon: Icon(
-                session.isPaused
-                    ? Icons.play_arrow_rounded
-                    : Icons.pause_rounded,
-                size: 20,
+            // يظهر فقط لجلسة جارية، ونصّه من حالة الخادم لا من مفتاح محلي.
+            if (session.canControlIntake)
+              TextButton.icon(
+                onPressed: busy
+                    ? null
+                    : (session.isPaused
+                          ? controller.resumeSession
+                          : _confirmPause),
+                icon: Icon(
+                  session.isPaused
+                      ? Icons.play_arrow_rounded
+                      : Icons.pause_rounded,
+                  size: 20,
+                ),
+                label: Text(
+                  session.isPaused
+                      ? 'استئناف الاستقبال'
+                      : 'إيقاف الاستقبال مؤقتاً',
+                  style: const TextStyle(fontFamily: 'Tajawal', fontSize: 13),
+                ),
               ),
-              label: Text(
-                session.isPaused ? 'استئناف' : 'إيقاف مؤقت',
-                style: const TextStyle(fontFamily: 'Tajawal', fontSize: 13),
-              ),
-            ),
           ],
         ),
         if (session.isPaused)
@@ -686,13 +646,6 @@ class _HomeScreenState extends State<HomeScreen> {
         const SizedBox(height: 10),
       ],
     );
-  }
-
-  static String _formatClock(DateTime time) {
-    final hour = time.hour % 12 == 0 ? 12 : time.hour % 12;
-    final minute = time.minute.toString().padLeft(2, '0');
-    final period = time.hour < 12 ? 'ص' : 'م';
-    return '$period ${hour.toString().padLeft(2, '0')}:$minute';
   }
 
   Widget _buildActionError() {
@@ -736,14 +689,13 @@ class _HomeScreenState extends State<HomeScreen> {
               fontFamily: 'Tajawal',
               fontSize: 15,
               fontWeight: FontWeight.w600,
-              color: Color(0xFF3D3D3D),
+              color: AppColors.navyBlue,
             ),
           ),
           if (withRetry) ...[
             const SizedBox(height: 16),
-            ElevatedButton(
+            GradientButton(
               onPressed: controller.load,
-              style: ElevatedButton.styleFrom(backgroundColor: AppColors.navyBlue),
               child: const Text(
                 'إعادة المحاولة',
                 style: TextStyle(color: Colors.white),
@@ -769,7 +721,11 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       child: Column(
         children: [
-          const Icon(Icons.meeting_room_outlined, size: 34, color: AppColors.dark1Green),
+          const Icon(
+            Icons.meeting_room_outlined,
+            size: 34,
+            color: AppColors.dark1Green,
+          ),
           const SizedBox(height: 10),
           const Text(
             'لا يوجد مريض قيد المعاينة',
@@ -789,7 +745,7 @@ class _HomeScreenState extends State<HomeScreen> {
             style: TextStyle(
               fontFamily: 'Tajawal',
               fontSize: 13,
-              color: Color(0xFF686868),
+              color: AppColors.navyBlue,
             ),
           ),
         ],
@@ -805,7 +761,11 @@ class _HomeScreenState extends State<HomeScreen> {
         color: AppColors.white,
         borderRadius: BorderRadius.circular(16),
         boxShadow: const [
-          BoxShadow(color: Color(0x35000000), blurRadius: 3, offset: Offset(0, 3)),
+          BoxShadow(
+            color: Color(0x35000000),
+            blurRadius: 3,
+            offset: Offset(0, 3),
+          ),
         ],
       ),
       child: Column(
@@ -834,7 +794,7 @@ class _HomeScreenState extends State<HomeScreen> {
               fontSize: 13,
               height: 1.8,
               fontWeight: FontWeight.w400,
-              color: Color(0xFF686868),
+              color: AppColors.navyBlue,
             ),
           ),
         ],
@@ -853,7 +813,11 @@ class _HomeScreenState extends State<HomeScreen> {
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: const Color(0xFFD4DDDD)),
         boxShadow: const [
-          BoxShadow(color: Color(0x18000000), blurRadius: 2, offset: Offset(0, 1)),
+          BoxShadow(
+            color: Color(0x18000000),
+            blurRadius: 2,
+            offset: Offset(0, 1),
+          ),
         ],
       ),
       child: Column(
@@ -866,7 +830,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Padding(
                   padding: const EdgeInsets.only(left: 8),
                   child: Text(
-                    patient.patientName,
+                    patient.displayName,
                     textAlign: TextAlign.right,
                     style: const TextStyle(
                       fontFamily: 'Tajawal',
@@ -877,7 +841,11 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
               ),
-              const Icon(Icons.person_outline_rounded, color: AppColors.dark1Green, size: 27),
+              const Icon(
+                Icons.person_outline_rounded,
+                color: AppColors.dark1Green,
+                size: 27,
+              ),
             ],
           ),
           const SizedBox(height: 8),
@@ -888,7 +856,7 @@ class _HomeScreenState extends State<HomeScreen> {
               fontFamily: 'Tajawal',
               fontSize: 17,
               fontWeight: FontWeight.w500,
-              color: Color(0xFF3D3D3D),
+              color: AppColors.navyBlue,
             ),
           ),
           const SizedBox(height: 12),
@@ -910,7 +878,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     // الخادم — لا إجراء إضافي من الواجهة (§8.1).
                     child: TextButton(
                       onPressed: busy ? null : controller.completeCurrent,
-                      style: TextButton.styleFrom(foregroundColor: AppColors.white),
+                      style: TextButton.styleFrom(
+                        foregroundColor: AppColors.white,
+                      ),
                       child: const Text(
                         'انتهت المعاينة',
                         style: TextStyle(
@@ -956,7 +926,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     style: OutlinedButton.styleFrom(
                       foregroundColor: AppColors.navyBlue,
                       side: const BorderSide(color: Color(0xFFD4DDDD)),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
                     ),
                     child: const Text(
                       'لم يحضر',
@@ -994,7 +966,7 @@ class _HomeScreenState extends State<HomeScreen> {
           style: const TextStyle(
             fontFamily: 'Tajawal',
             fontSize: 13,
-            color: AppColors.darkGray,
+            color: AppColors.navyBlue,
           ),
         ),
       );
@@ -1010,6 +982,7 @@ class _HomeScreenState extends State<HomeScreen> {
               onExamineNow: () => _examineNow(visit),
               onPostpone: () => _openPostponeScreen(visit),
               onCancel: () => _confirmCancel(visit),
+              onCorrectIdentity: () => _correctIdentity(visit),
             ),
           ),
       ],
@@ -1047,7 +1020,7 @@ class _HomeActionButtonState extends State<_HomeActionButton> {
 
   @override
   Widget build(BuildContext context) {
-    final background = _pressed ? AppColors.dark1Green : AppColors.white;
+    final background = _pressed ? AppColors.navyBlue : AppColors.white;
     final foreground = _pressed ? AppColors.white : AppColors.navyBlue;
 
     return GestureDetector(
@@ -1066,7 +1039,11 @@ class _HomeActionButtonState extends State<_HomeActionButton> {
           color: background,
           borderRadius: BorderRadius.circular(15),
           boxShadow: const [
-            BoxShadow(color: Color(0x25000000), blurRadius: 3, offset: Offset(0, 2)),
+            BoxShadow(
+              color: Color(0x25000000),
+              blurRadius: 3,
+              offset: Offset(0, 2),
+            ),
           ],
         ),
         child: Column(

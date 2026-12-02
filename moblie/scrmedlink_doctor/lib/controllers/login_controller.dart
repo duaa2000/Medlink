@@ -40,7 +40,7 @@ class LoginController extends GetxController {
 
   void onPasswordChanged(String value) {
     if (hasSubmittedOnce.value) {
-      passwordError.value = Validators.testPasswordDigitsOnly(value);
+      passwordError.value = Validators.password(value);
     }
     if (serverError.value != null) serverError.value = null;
   }
@@ -48,9 +48,7 @@ class LoginController extends GetxController {
   bool _validateLocally() {
     hasSubmittedOnce.value = true;
     phoneError.value = Validators.syrianPhone(phoneController.text);
-    passwordError.value = Validators.testPasswordDigitsOnly(
-      passwordController.text,
-    );
+    passwordError.value = Validators.password(passwordController.text);
     return phoneError.value == null && passwordError.value == null;
   }
 

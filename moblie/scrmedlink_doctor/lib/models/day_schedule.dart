@@ -48,6 +48,14 @@ class DaySchedule {
   final TextEditingController advancePatientsController;
   String? advancePatientsError;
 
+  /// تغيّر حقل واحد على الأقل منذ آخر تحميل/حفظ ناجح لهذا اليوم تحديدًا —
+  /// كل يوم يُحفَظ بزرّه الخاص، لا حفظ دفعي واحد لكل الأيام (مطابقةً للوحة
+  /// الويب: `schedule-templates.js` — بطاقة كل يوم تحفظ نفسها).
+  bool isDirty = false;
+
+  /// حفظ/فتح/إغلاق هذا اليوم بعينه قيد التنفيذ — لا يُعطِّل بقية الأيام.
+  bool isSaving = false;
+
   void dispose() {
     totalPatientsController.dispose();
     advancePatientsController.dispose();

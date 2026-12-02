@@ -5,7 +5,9 @@ import 'package:get/get.dart';
 import '../../controllers/add_patient_controller.dart';
 import '../../core/utils/arabic_date.dart';
 import '../../core/constants/app_colors.dart';
+import '../../widgets/booking_prompt_dialog.dart';
 import '../../widgets/date_pill_grid.dart';
+import '../../widgets/gradient_button.dart';
 import '../../widgets/notifications_bottom_sheet.dart';
 import '../../widgets/time_pill_grid.dart';
 import '../../widgets/toggle_section_card.dart';
@@ -18,19 +20,29 @@ class AddPatientScreen extends StatefulWidget {
   State<AddPatientScreen> createState() => _AddPatientScreenState();
 }
 
-class _AddPatientScreenState extends State<AddPatientScreen> {
+class _AddPatientScreenState extends State<AddPatientScreen>
+    with WidgetsBindingObserver {
   final AddPatientController controller = Get.put(AddPatientController());
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     controller.load();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     Get.delete<AddPatientController>();
     super.dispose();
+  }
+
+  /// قائمة الأوقات لقطة قد تتقادم أثناء غياب التطبيق — تُجلب من جديد عند
+  /// العودة إليه (§7.9a).
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) controller.reloadSlots();
   }
 
   Future<void> _handleAddPressed() async {
@@ -40,78 +52,25 @@ class _AddPatientScreenState extends State<AddPatientScreen> {
 
   Future<void> _handleSubmitResult(AddPatientSubmitResult result) async {
     switch (result) {
-      case AddPatientSubmitSuccess():
-        if (mounted) Navigator.pop(context);
+      case AddPatientSubmitSuccess(:final message):
+        if (!mounted) return;
+        // ScaffoldMessenger على مستوى التطبيق، فتبقى الرسالة ظاهرة على
+        // الرئيسية بعد الرجوع.
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(message, textDirection: TextDirection.rtl)),
+        );
+        Navigator.pop(context);
       case AddPatientSubmitValidationFailed():
         break; // رسائل الحقول مملوءة أصلاً عبر controller._validate.
       case AddPatientSubmitFailure():
         break; // البانر العام (controller.saveError) يعرضها.
-      case AddPatientSubmitNeedsOverCapacityConfirm(:final capacityDetails):
-        final confirmed = await _showOverCapacityDialog(capacityDetails);
-        if (confirmed == true) {
-          final retryResult = await controller.confirmOverCapacityAndSubmit();
-          if (!mounted) return;
-          await _handleSubmitResult(retryResult);
-        }
+      case AddPatientSubmitNeedsConfirmation(:final prompt):
+        final confirmed = await showBookingPromptDialog(context, prompt);
+        if (!confirmed || !mounted) return;
+        final retryResult = await controller.confirmAndSubmit(prompt);
+        if (!mounted) return;
+        await _handleSubmitResult(retryResult);
     }
-  }
-
-  /// حوار تأكيد تجاوز السعة (STAFF_API_DOCS §7.9) — يعرض الأرقام كما وصلت
-  /// من الخادم بلا أي حساب محلي، ولا يُعيد الإرسال إلا بموافقة صريحة.
-  Future<bool?> _showOverCapacityDialog(Map<String, dynamic> capacity) {
-    final maxPatients = capacity['max_patients'];
-    final current = capacity['current'] as Map<String, dynamic>?;
-    final resulting = capacity['resulting'] as Map<String, dynamic>?;
-
-    return showDialog<bool>(
-      context: context,
-      builder: (dialogContext) {
-        return Directionality(
-          textDirection: TextDirection.rtl,
-          child: AlertDialog(
-            title: const Text(
-              'تجاوز السعة المخطَّطة',
-              textDirection: TextDirection.rtl,
-            ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text(
-                  'سيتجاوز هذا الحجز السعة المخططة لهذه الجلسة ($maxPatients مريضًا).',
-                  textDirection: TextDirection.rtl,
-                  textAlign: TextAlign.right,
-                ),
-                const SizedBox(height: 8),
-                if (current != null)
-                  Text(
-                    'الحالي: ${current['active_booked_visits']} محجوز (${current['over_capacity_count']} تجاوز)',
-                    textDirection: TextDirection.rtl,
-                  ),
-                if (resulting != null)
-                  Text(
-                    'بعد هذا الحجز: ${resulting['active_booked_visits']} محجوز (${resulting['over_capacity_count']} تجاوز)',
-                    textDirection: TextDirection.rtl,
-                  ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext, false),
-                child: const Text('تراجع'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext, true),
-                child: const Text(
-                  'تأكيد المتابعة رغم تجاوز السعة',
-                  style: TextStyle(color: Color(0xFFD32F2F)),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
   }
 
   void _openSettings() {
@@ -169,11 +128,8 @@ class _AddPatientScreenState extends State<AddPatientScreen> {
               ),
             ),
             const SizedBox(height: 16),
-            ElevatedButton(
+            GradientButton(
               onPressed: controller.load,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.navyBlue,
-              ),
               child: const Text(
                 'إعادة المحاولة',
                 style: TextStyle(color: Colors.white),
@@ -186,109 +142,168 @@ class _AddPatientScreenState extends State<AddPatientScreen> {
   }
 
   Widget _buildForm() {
-    return SingleChildScrollView(
-      physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(20, 22, 20, 30),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _buildFieldLabel('اسم المريض'),
-          const SizedBox(height: 9),
-          Obx(
-            () => _buildTextField(
-              controller: controller.nameController,
-              keyboardType: TextInputType.name,
-              rightIcon: Icons.people_alt_rounded,
-              inputFormatters: [
-                FilteringTextInputFormatter.deny(RegExp(r'[0-9٠-٩]')),
-              ],
-              onChanged: controller.onNameChanged,
-              errorText: controller.nameError.value,
-            ),
-          ),
-
-          const SizedBox(height: 22),
-
-          _buildFieldLabel('رقم الهاتف'),
-          const SizedBox(height: 9),
-          Obx(
-            () => _buildTextField(
-              controller: controller.phoneController,
-              keyboardType: TextInputType.phone,
-              rightIcon: Icons.phone_iphone_rounded,
-              hintText: '9xx xxx xxx',
-              inputFormatters: [
-                FilteringTextInputFormatter.digitsOnly,
-                LengthLimitingTextInputFormatter(10),
-              ],
-              onChanged: controller.onPhoneChanged,
-              errorText: controller.phoneError.value,
-            ),
-          ),
-
-          const SizedBox(height: 22),
-
-          Obx(
-            () => ToggleSectionCard(
-              title: 'اختر التاريخ',
-              enabled: controller.isDateSectionEnabled.value,
-              onToggle: controller.toggleDateSection,
-              errorText: controller.dateError.value,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Obx(
-                    () => DatePillGrid(
-                      options: controller.dateOptions,
-                      selectedIndex: controller.customDate.value == null
-                          ? controller.selectedDateIndex.value
-                          : null,
-                      onSelect: controller.selectDate,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  _buildCustomDatePicker(),
+    return RefreshIndicator(
+      onRefresh: controller.load,
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(
+          parent: BouncingScrollPhysics(),
+        ),
+        padding: const EdgeInsets.fromLTRB(20, 22, 20, 30),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildFieldLabel('اسم المريض'),
+            const SizedBox(height: 9),
+            Obx(
+              () => _buildTextField(
+                controller: controller.nameController,
+                keyboardType: TextInputType.name,
+                rightIcon: Icons.people_alt_rounded,
+                inputFormatters: [
+                  FilteringTextInputFormatter.deny(RegExp(r'[0-9٠-٩]')),
                 ],
+                onChanged: controller.onNameChanged,
+                errorText: controller.nameError.value,
               ),
             ),
-          ),
 
-          const SizedBox(height: 22),
+            const SizedBox(height: 22),
 
-          Obx(
-            () => ToggleSectionCard(
-              title: 'اختر الوقت',
-              enabled: controller.isTimeSectionEnabled.value,
-              onToggle: controller.toggleTimeSection,
-              errorText: controller.timeError.value,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Obx(
-                    () => TimePillGrid(
-                      options: controller.timeOptions,
-                      selectedIndex: controller.customTime.value == null
-                          ? controller.selectedTimeIndex.value
-                          : null,
-                      onSelect: controller.selectTime,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  _buildCustomTimePicker(),
+            _buildFieldLabel('رقم الهاتف'),
+            const SizedBox(height: 9),
+            Obx(
+              () => _buildTextField(
+                controller: controller.phoneController,
+                keyboardType: TextInputType.phone,
+                rightIcon: Icons.phone_iphone_rounded,
+                hintText: '9xx xxx xxx',
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(10),
                 ],
+                onChanged: controller.onPhoneChanged,
+                errorText: controller.phoneError.value,
               ),
             ),
-          ),
 
-          _buildSessionStatus(),
+            const SizedBox(height: 22),
 
-          const SizedBox(height: 26),
+            Obx(
+              () => ToggleSectionCard(
+                title: 'اختر التاريخ',
+                enabled: controller.isDateSectionEnabled.value,
+                onToggle: controller.toggleDateSection,
+                errorText: controller.dateError.value,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Obx(
+                      () => DatePillGrid(
+                        options: controller.dateOptions,
+                        selectedIndex: controller.customDate.value == null
+                            ? controller.selectedDateIndex.value
+                            : null,
+                        onSelect: controller.selectDate,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    _buildCustomDatePicker(),
+                  ],
+                ),
+              ),
+            ),
 
-          _buildSaveError(),
-          _buildAddButton(),
-        ],
+            const SizedBox(height: 22),
+
+            Obx(
+              () => ToggleSectionCard(
+                title: 'اختر الوقت',
+                enabled: controller.isTimeSectionEnabled.value,
+                onToggle: controller.toggleTimeSection,
+                errorText: controller.timeError.value,
+                child: _buildTimeChoices(),
+              ),
+            ),
+
+            _buildSessionStatus(),
+
+            const SizedBox(height: 26),
+
+            _buildSaveError(),
+            _buildAddButton(),
+          ],
+        ),
       ),
     );
+  }
+
+  /// الأوقات المتاحة من الخادم (§7.9a) — أوقات فقط، والافتراضي محدَّد
+  /// مسبقًا — ثم "تحديد وقت آخر" للإدخال اليدوي. خادم لا يعرف القائمة
+  /// بعد يُبقي الإدخال اليدوي وحده.
+  Widget _buildTimeChoices() {
+    return Obx(() {
+      final closedMessage = controller.bookingClosedMessage.value;
+      if (closedMessage != null) {
+        return Text(
+          closedMessage,
+          textDirection: TextDirection.rtl,
+          textAlign: TextAlign.right,
+          style: const TextStyle(
+            fontFamily: 'Tajawal',
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: Color(0xFFB26A00),
+          ),
+        );
+      }
+
+      final slots = controller.availableSlots.value;
+      final showList = controller.slotsSupported.value && slots != null;
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (showList) ...[
+            Text(
+              slots.slots.isEmpty
+                  ? 'لا توجد أوقات متاحة حاليًا، يمكنك تحديد وقت آخر.'
+                  : 'الوقت المتوقع',
+              textDirection: TextDirection.rtl,
+              textAlign: TextAlign.right,
+              style: const TextStyle(
+                fontFamily: 'Tajawal',
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: AppColors.navyBlue,
+              ),
+            ),
+            const SizedBox(height: 10),
+            if (slots.slots.isNotEmpty) ...[
+              TimePillGrid(
+                options: controller.slotLabels,
+                selectedIndex: controller.selectedSlotIndex,
+                onSelect: controller.selectSlot,
+              ),
+              const SizedBox(height: 12),
+            ],
+          ] else if (controller.selectedSession.value == null &&
+              !controller.isSessionLoading.value) ...[
+            const Text(
+              'اختر التاريخ أولًا لعرض الأوقات المتاحة.',
+              textDirection: TextDirection.rtl,
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                fontFamily: 'Tajawal',
+                fontSize: 13,
+                color: AppColors.navyBlue,
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          _buildCustomTimePicker(),
+        ],
+      );
+    });
   }
 
   /// حالة جلسة اليوم المختار: مؤشر تحميل أثناء جلبها، أو خطأ جلبها، أو
@@ -313,7 +328,7 @@ class _AddPatientScreenState extends State<AddPatientScreen> {
                 style: TextStyle(
                   fontFamily: 'Tajawal',
                   fontSize: 12,
-                  color: AppColors.darkGray,
+                  color: AppColors.navyBlue,
                 ),
               ),
             ],
@@ -405,19 +420,26 @@ class _AddPatientScreenState extends State<AddPatientScreen> {
         padding: const EdgeInsets.symmetric(horizontal: 12),
         child: Row(
           children: [
+            // سهم رجوع إلى الرئيسية (إضافة مطلوبة صراحة، ليست في التصميم
+            // المرجعي) — بجانب العنوان مباشرة، كبقية شاشات التطبيق.
+            IconButton(
+              onPressed: () => Navigator.pop(context),
+              icon: const Icon(
+                Icons.arrow_back_rounded,
+                color: AppColors.white,
+                size: 26,
+              ),
+            ),
             const Expanded(
-              child: Padding(
-                padding: EdgeInsets.only(right: 10),
-                child: Text(
-                  'إضافة مريض',
-                  textDirection: TextDirection.rtl,
-                  textAlign: TextAlign.right,
-                  style: TextStyle(
-                    fontFamily: 'Tajawal',
-                    fontSize: 26,
-                    fontWeight: FontWeight.w800,
-                    color: AppColors.white,
-                  ),
+              child: Text(
+                'إضافة مريض',
+                textDirection: TextDirection.rtl,
+                textAlign: TextAlign.right,
+                style: TextStyle(
+                  fontFamily: 'Tajawal',
+                  fontSize: 26,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.white,
                 ),
               ),
             ),
@@ -433,16 +455,6 @@ class _AddPatientScreenState extends State<AddPatientScreen> {
               onPressed: () => showNotificationsSheet(context),
               icon: const Icon(
                 Icons.notifications_none_rounded,
-                color: AppColors.white,
-                size: 26,
-              ),
-            ),
-            // سهم رجوع إلى الرئيسية (إضافة مطلوبة صراحة، ليست في التصميم
-            // المرجعي، وضعناها في أقصى الطرف الخارجي كعادة أزرار الرجوع).
-            IconButton(
-              onPressed: () => Navigator.pop(context),
-              icon: const Icon(
-                Icons.arrow_back_rounded,
                 color: AppColors.white,
                 size: 26,
               ),
@@ -543,7 +555,7 @@ class _AddPatientScreenState extends State<AddPatientScreen> {
               ),
               const SizedBox(width: 8),
               Text(
-                time == null ? 'أو أدخل وقتًا يدويًا' : time.format(context),
+                time == null ? 'تحديد وقت آخر' : time.format(context),
                 textDirection: TextDirection.rtl,
                 style: TextStyle(
                   fontFamily: 'Tajawal',
@@ -622,7 +634,7 @@ class _AddPatientScreenState extends State<AddPatientScreen> {
               hintText: hintText,
               hintTextDirection: TextDirection.rtl,
               hintStyle: const TextStyle(
-                color: AppColors.darkGray,
+                color: AppColors.navyHint,
                 fontSize: 15,
               ),
               contentPadding: const EdgeInsets.symmetric(
@@ -665,18 +677,8 @@ class _AddPatientScreenState extends State<AddPatientScreen> {
       return SizedBox(
         width: double.infinity,
         height: 57,
-        child: ElevatedButton(
+        child: GradientButton(
           onPressed: saving ? null : _handleAddPressed,
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.navyBlue,
-            foregroundColor: AppColors.white,
-            disabledBackgroundColor: AppColors.navyBlue,
-            elevation: 2,
-            shadowColor: Colors.black26,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
-            ),
-          ),
           child: saving
               ? const SizedBox(
                   width: 22,
@@ -692,6 +694,7 @@ class _AddPatientScreenState extends State<AddPatientScreen> {
                     fontFamily: 'Tajawal',
                     fontSize: 17,
                     fontWeight: FontWeight.w700,
+                    color: AppColors.white,
                   ),
                 ),
         ),

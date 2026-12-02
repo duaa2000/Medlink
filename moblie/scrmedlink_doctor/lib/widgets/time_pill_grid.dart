@@ -55,7 +55,11 @@ class TimePillGrid extends StatelessWidget {
     );
   }
 
-  Widget _pill({required String label, required bool isSelected, required VoidCallback onTap}) {
+  Widget _pill({
+    required String label,
+    required bool isSelected,
+    required VoidCallback onTap,
+  }) {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),

@@ -3,8 +3,12 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../../controllers/general_settings_controller.dart';
+import '../../controllers/home_controller.dart';
 import '../../controllers/weekly_schedule_controller.dart';
+import '../../core/constants/app_colors.dart';
+import '../../widgets/gradient_button.dart';
 import '../../widgets/toggle_section_card.dart';
+import 'login_screen.dart';
 import 'setting2.dart';
 
 class GeneralSettingsScreen extends StatefulWidget {
@@ -15,11 +19,13 @@ class GeneralSettingsScreen extends StatefulWidget {
 }
 
 class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
-  static const Color primary = Color(0xFF003E50);
+  // الكحلي نفسه المستخدَم في ترويسات بقية شاشات التطبيق (الرئيسية/جدول
+  // المواعيد/إضافة مريض) — كان لونًا مختلفًا هنا فقط قبل هذا التعديل.
+  static const Color primary = AppColors.navyBlue;
   static const Color background = Color(0xFFEFFFFF);
   static const Color fieldBackground = Color(0xFFE4F4F5);
   static const Color textColor = Color(0xFF073B4C);
-  static const Color secondaryText = Color(0xFF777777);
+  static const Color secondaryText = AppColors.navyBlue;
   static const Color errorColor = Color(0xFFD32F2F);
 
   final GeneralSettingsController controller = Get.put(
@@ -48,6 +54,50 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
     );
 
     if (selected != null) controller.setFromTime(selected);
+  }
+
+  /// الإلغاء يتطلب سببًا نصيًا يرسله الخادم كحقل مطلوب — نُقلت هنا من
+  /// الرئيسية لتكون كل إجراءات الحساب مجتمعة في شاشة الإعدادات.
+  Future<void> _confirmLogout() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: const Text('تسجيل الخروج'),
+            content: const Text(
+              'سيتم إنهاء الجلسة والعودة لشاشة تسجيل الدخول.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('تراجع'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text(
+                  'تسجيل الخروج',
+                  style: TextStyle(color: Color(0xFFD32F2F)),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    final navigator = Navigator.of(context);
+    await Get.find<HomeController>().logout();
+
+    // إزالة كل الشاشات السابقة: العودة للخلف بعد الخروج يجب ألا تُظهر
+    // طابور الجلسة المنتهية.
+    navigator.pushAndRemoveUntil(
+      MaterialPageRoute(builder: (context) => const LoginScreen()),
+      (route) => false,
+    );
   }
 
   Future<void> _handleContinuePressed() async {
@@ -89,20 +139,25 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
                     return _buildLoadErrorState(loadError);
                   }
 
-                  return SingleChildScrollView(
-                    physics: const BouncingScrollPhysics(),
-                    padding: const EdgeInsets.fromLTRB(23, 26, 23, 30),
-                    child: Column(
-                      children: [
-                        _buildSteps(),
-                        const SizedBox(height: 28),
-                        _buildDailySettings(),
-                        const SizedBox(height: 20),
-                        _buildDefaultsCard(),
-                        const SizedBox(height: 20),
-                        _buildSaveError(),
-                        _buildContinueButton(),
-                      ],
+                  return RefreshIndicator(
+                    onRefresh: controller.load,
+                    child: SingleChildScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(
+                        parent: BouncingScrollPhysics(),
+                      ),
+                      padding: const EdgeInsets.fromLTRB(23, 26, 23, 30),
+                      child: Column(
+                        children: [
+                          _buildSteps(),
+                          const SizedBox(height: 28),
+                          _buildDailySettings(),
+                          const SizedBox(height: 20),
+                          _buildDefaultsCard(),
+                          const SizedBox(height: 20),
+                          _buildSaveError(),
+                          _buildContinueButton(),
+                        ],
+                      ),
                     ),
                   );
                 }),
@@ -140,6 +195,17 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
               ),
             ),
             const Spacer(),
+            IconButton(
+              onPressed: _confirmLogout,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+              tooltip: 'تسجيل الخروج',
+              icon: const Icon(
+                Icons.logout_rounded,
+                color: Colors.white,
+                size: 25,
+              ),
+            ),
             const Icon(
               Icons.notifications_none_rounded,
               color: Colors.white,
@@ -194,7 +260,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
               fontFamily: 'Tajawal',
               fontSize: 16,
               fontWeight: FontWeight.w700,
-              color: active ? Colors.white : const Color(0xFF777777),
+              color: active ? Colors.white : AppColors.navyHint,
             ),
           ),
         ),
@@ -205,7 +271,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
             fontFamily: 'Tajawal',
             fontSize: 15,
             fontWeight: active ? FontWeight.w500 : FontWeight.w400,
-            color: active ? primary : const Color(0xFF777777),
+            color: active ? primary : AppColors.navyHint,
           ),
         ),
       ],
@@ -288,7 +354,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 14),
           decoration: BoxDecoration(
-            color: fieldBackground,
+            color: Colors.white,
             borderRadius: BorderRadius.circular(14),
           ),
           child: child,
@@ -472,7 +538,9 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
     required VoidCallback onTap,
   }) {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.end,
+      // `end` تحت اتجاه RTL يعني اليسار، لا اليمين — القيمة الصحيحة هنا
+      // `start` (يمين تحت RTL) لمحاذاة النص الصحيحة.
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 5),
@@ -527,7 +595,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
         height: 75,
         padding: const EdgeInsets.symmetric(horizontal: 18),
         decoration: BoxDecoration(
-          color: fieldBackground,
+          color: Colors.white,
           borderRadius: BorderRadius.circular(14),
           boxShadow: const [
             BoxShadow(
@@ -626,7 +694,8 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
         ],
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.end,
+        // `end` تحت اتجاه RTL يعني اليسار، لا اليمين.
+        crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
           Row(
@@ -669,7 +738,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
                 fontFamily: 'Tajawal',
                 fontSize: 13,
                 height: 1.8,
-                color: secondaryText,
+                color: AppColors.navyHint,
               ),
               contentPadding: EdgeInsets.zero,
               isDense: true,
@@ -690,7 +759,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
             height: 75,
             padding: const EdgeInsets.symmetric(horizontal: 17),
             decoration: BoxDecoration(
-              color: fieldBackground,
+              color: Colors.white,
               borderRadius: BorderRadius.circular(14),
               boxShadow: const [
                 BoxShadow(
@@ -800,9 +869,8 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
               ),
             ),
             const SizedBox(height: 16),
-            ElevatedButton(
+            GradientButton(
               onPressed: controller.load,
-              style: ElevatedButton.styleFrom(backgroundColor: primary),
               child: const Text(
                 'إعادة المحاولة',
                 style: TextStyle(color: Colors.white),
@@ -841,18 +909,8 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
       return SizedBox(
         width: double.infinity,
         height: 57,
-        child: ElevatedButton(
+        child: GradientButton(
           onPressed: saving ? null : _handleContinuePressed,
-          style: ElevatedButton.styleFrom(
-            backgroundColor: primary,
-            foregroundColor: Colors.white,
-            disabledBackgroundColor: primary,
-            elevation: 2,
-            shadowColor: Colors.black26,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
-            ),
-          ),
           child: saving
               ? const SizedBox(
                   width: 22,
@@ -868,6 +926,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
                     fontFamily: 'Tajawal',
                     fontSize: 17,
                     fontWeight: FontWeight.w700,
+                    color: Colors.white,
                   ),
                 ),
         ),

@@ -35,7 +35,8 @@ class TableAppointmentsController extends GetxController {
   static DateTime _dateOnly(DateTime date) =>
       DateTime(date.year, date.month, date.day);
 
-  WeeklyScheduleController get _schedule => Get.find<WeeklyScheduleController>();
+  WeeklyScheduleController get _schedule =>
+      Get.find<WeeklyScheduleController>();
 
   bool get isViewingToday => viewedDate.value == _dateOnly(DateTime.now());
 
@@ -49,7 +50,7 @@ class TableAppointmentsController extends GetxController {
 
     return visits.where((v) {
       if (status != null && v.status != status) return false;
-      if (query.isNotEmpty && !v.patientName.contains(query)) return false;
+      if (query.isNotEmpty && !v.matchesSearch(query)) return false;
       return true;
     }).toList();
   }
@@ -63,6 +64,13 @@ class TableAppointmentsController extends GetxController {
   }
 
   int get bookedCount => appointmentsForViewedDate.length;
+
+  /// يُبدّل صفًّا واحدًا بعد تصحيح بيانات المريض (§8.3): لا شيء آخر في
+  /// الطابور يتغيّر بهذا الإجراء، فلا حاجة لإعادة جلبه كله.
+  void replaceVisit(QueueVisit updated) {
+    final index = visits.indexWhere((v) => v.id == updated.id);
+    if (index != -1) visits[index] = updated;
+  }
 
   @override
   void onInit() {

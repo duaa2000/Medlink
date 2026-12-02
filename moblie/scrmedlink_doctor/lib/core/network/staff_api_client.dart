@@ -99,9 +99,7 @@ class StaffApiClient {
   /// أو يرمي [ApiException] حاملة رسالة/كود/تفاصيل الفشل (حقول لكل حقل عند
   /// 422، أو أرقام السعة عند `OVER_CAPACITY_CONFIRMATION_REQUIRED` §7.9).
   Map<String, dynamic> _unwrap(http.Response response) {
-    final Map<String, dynamic> envelope = response.body.isNotEmpty
-        ? jsonDecode(response.body) as Map<String, dynamic>
-        : <String, dynamic>{};
+    final envelope = _decodeEnvelope(response.body);
 
     final isSuccessStatus =
         response.statusCode == 200 || response.statusCode == 201;
@@ -132,6 +130,19 @@ class StaffApiClient {
       capacityDetails: errors?['capacity'] as Map<String, dynamic>?,
       details: rawDetails,
       postponement: errors?['postponement'] as Map<String, dynamic>?,
+      statusCode: response.statusCode,
     );
+  }
+
+  /// ردّ غير JSON (صفحة خطأ من الخادم الأمامي مثلًا) يُعامَل كمغلّف فارغ،
+  /// فيصل للواجهة كـ[ApiException] عادية لا كاستثناء تحليل يُسقط الشاشة.
+  static Map<String, dynamic> _decodeEnvelope(String body) {
+    if (body.isEmpty) return <String, dynamic>{};
+    try {
+      final decoded = jsonDecode(body);
+      return decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+    } on FormatException {
+      return <String, dynamic>{};
+    }
   }
 }

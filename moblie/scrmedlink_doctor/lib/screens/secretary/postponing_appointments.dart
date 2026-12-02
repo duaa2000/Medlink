@@ -4,8 +4,12 @@ import 'package:get/get.dart';
 import '../../controllers/postponing_appointment_controller.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/utils/arabic_date.dart';
+import '../../core/utils/wall_clock.dart';
+import '../../models/booking_confirmations.dart';
 import '../../models/queue_visit.dart';
+import '../../widgets/booking_prompt_dialog.dart';
 import '../../widgets/date_pill_grid.dart';
+import '../../widgets/gradient_button.dart';
 import '../../widgets/notifications_bottom_sheet.dart';
 import 'setting1.dart';
 
@@ -63,37 +67,42 @@ class _PostponingAppointmentsScreenState
     return '$period ${hour.toString().padLeft(2, '0')}:$minute';
   }
 
-  static String _formatExpected(DateTime time) {
-    final hour = time.hour % 12 == 0 ? 12 : time.hour % 12;
-    final minute = time.minute.toString().padLeft(2, '0');
-    final period = time.hour < 12 ? 'ص' : 'م';
-    return '$period ${hour.toString().padLeft(2, '0')}:$minute';
-  }
-
   // ===========================================================================
-  // الإرسال + حواري التأكيد
+  // الإرسال + حوارات التأكيد
   // ===========================================================================
 
+  /// الخادم يطلب التأكيدات واحدًا تلو الآخر (المعاينة، السعة، الوقت، حصة
+  /// المسبق) بلا ترتيب مضمون؛ كل موافقة تُضاف لما سبقها وتُعاد المحاولة،
+  /// و"تراجع" يُنهي التبادل بلا أي طلب (§7.7).
   Future<void> _handleSubmit() async {
     final blocker = controller.blockerMessage;
     if (blocker != null) return;
 
+    var confirm = false;
+    var confirmations = const BookingConfirmations();
     var result = await controller.save();
 
-    if (result.outcome == PostponeOutcome.needsConfirm) {
-      final approved = await _showConfirmDialog(result.preview);
-      if (approved != true) return;
-      result = await controller.save(confirm: true);
-    }
-
-    if (result.outcome == PostponeOutcome.needsCapacityConfirm) {
-      final approved = await _showCapacityDialog(result.capacity);
-      if (approved != true) return;
-      result = await controller.save(confirm: true, confirmOverCapacity: true);
-    }
-
-    if (result.outcome == PostponeOutcome.done && mounted) {
-      Navigator.pop(context, true);
+    while (true) {
+      if (!mounted) return;
+      switch (result.outcome) {
+        case PostponeOutcome.done:
+          Navigator.pop(context, true);
+          return;
+        case PostponeOutcome.failed:
+          return;
+        case PostponeOutcome.needsConfirm:
+          final approved = await _showConfirmDialog(result.preview);
+          if (approved != true) return;
+          confirm = true;
+        case PostponeOutcome.needsBookingConfirm:
+          final prompt = result.prompt!;
+          if (!await showBookingPromptDialog(context, prompt)) return;
+          confirmations = prompt.next;
+      }
+      result = await controller.save(
+        confirm: confirm,
+        confirmations: confirmations,
+      );
     }
   }
 
@@ -123,8 +132,8 @@ class _PostponingAppointmentsScreenState
                         padding: const EdgeInsets.only(bottom: 6),
                         child: Text(
                           'رقم الدور ${item.queueNumber ?? '—'}: '
-                          '${item.from == null ? '—' : _formatExpected(item.from!)} '
-                          '← ${item.to == null ? '—' : _formatExpected(item.to!)}',
+                          '${item.from == null ? '—' : WallClock.format(item.from!)} '
+                          '← ${item.to == null ? '—' : WallClock.format(item.to!)}',
                           textDirection: TextDirection.rtl,
                           style: const TextStyle(fontSize: 13),
                         ),
@@ -134,7 +143,7 @@ class _PostponingAppointmentsScreenState
                     'ينتج عن التأجيل رقم دور جديد للمريض، ويبقى مكانه '
                     'القديم محجوزًا فلا يتقدّم من خلفه.',
                     textDirection: TextDirection.rtl,
-                    style: TextStyle(fontSize: 12, color: Color(0xFF686868)),
+                    style: TextStyle(fontSize: 12, color: AppColors.navyBlue),
                   ),
                 ],
               ),
@@ -147,47 +156,6 @@ class _PostponingAppointmentsScreenState
               TextButton(
                 onPressed: () => Navigator.pop(dialogContext, true),
                 child: const Text('تأكيد التأجيل'),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  Future<bool?> _showCapacityDialog(Map<String, dynamic>? capacity) {
-    final current = capacity?['current'] as Map<String, dynamic>?;
-    final resulting = capacity?['resulting'] as Map<String, dynamic>?;
-
-    return showDialog<bool>(
-      context: context,
-      builder: (dialogContext) {
-        return Directionality(
-          textDirection: TextDirection.rtl,
-          child: AlertDialog(
-            title: const Text('تجاوز سعة اليوم الهدف'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text('السعة المخططة: ${capacity?['max_patients'] ?? '—'}'),
-                const SizedBox(height: 8),
-                Text(
-                  'المحجوز حاليًا: ${current?['active_booked_visits'] ?? '—'}',
-                ),
-                Text(
-                  'بعد التأجيل: ${resulting?['active_booked_visits'] ?? '—'}',
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext, false),
-                child: const Text('تراجع'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext, true),
-                child: const Text('تأكيد رغم التجاوز'),
               ),
             ],
           ),
@@ -245,26 +213,31 @@ class _PostponingAppointmentsScreenState
                       controller.sourceSession.value == null) {
                     return const Center(child: CircularProgressIndicator());
                   }
-                  return SingleChildScrollView(
-                    physics: const BouncingScrollPhysics(),
-                    padding: const EdgeInsets.fromLTRB(20, 22, 20, 30),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _buildSourceDateField(),
-                        const SizedBox(height: 6),
-                        _buildSourceSummary(),
-                        const SizedBox(height: 22),
-                        _buildAffectedSection(),
-                        const SizedBox(height: 22),
-                        _buildTargetSection(),
-                        const SizedBox(height: 22),
-                        _buildTimeSection(),
-                        const SizedBox(height: 16),
-                        _buildHint(),
-                        _buildSaveError(),
-                        _buildSubmitButton(),
-                      ],
+                  return RefreshIndicator(
+                    onRefresh: controller.reload,
+                    child: SingleChildScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(
+                        parent: BouncingScrollPhysics(),
+                      ),
+                      padding: const EdgeInsets.fromLTRB(20, 22, 20, 30),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _buildSourceDateField(),
+                          const SizedBox(height: 6),
+                          _buildSourceSummary(),
+                          const SizedBox(height: 22),
+                          _buildAffectedSection(),
+                          const SizedBox(height: 22),
+                          _buildTargetSection(),
+                          const SizedBox(height: 22),
+                          _buildTimeSection(),
+                          const SizedBox(height: 16),
+                          _buildHint(),
+                          _buildSaveError(),
+                          _buildSubmitButton(),
+                        ],
+                      ),
                     ),
                   );
                 }),
@@ -291,26 +264,36 @@ class _PostponingAppointmentsScreenState
           bottomRight: Radius.circular(38),
         ),
         boxShadow: [
-          BoxShadow(color: Color(0x25000000), blurRadius: 5, offset: Offset(0, 2)),
+          BoxShadow(
+            color: Color(0x25000000),
+            blurRadius: 5,
+            offset: Offset(0, 2),
+          ),
         ],
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12),
         child: Row(
           children: [
+            // بجانب العنوان مباشرة، كبقية شاشات التطبيق.
+            IconButton(
+              onPressed: () => Navigator.pop(context),
+              icon: const Icon(
+                Icons.arrow_back_rounded,
+                color: AppColors.white,
+                size: 26,
+              ),
+            ),
             const Expanded(
-              child: Padding(
-                padding: EdgeInsets.only(right: 10),
-                child: Text(
-                  'تأجيل المواعيد',
-                  textDirection: TextDirection.rtl,
-                  textAlign: TextAlign.right,
-                  style: TextStyle(
-                    fontFamily: 'Tajawal',
-                    fontSize: 24,
-                    fontWeight: FontWeight.w800,
-                    color: AppColors.white,
-                  ),
+              child: Text(
+                'تأجيل المواعيد',
+                textDirection: TextDirection.rtl,
+                textAlign: TextAlign.right,
+                style: TextStyle(
+                  fontFamily: 'Tajawal',
+                  fontSize: 24,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.white,
                 ),
               ),
             ),
@@ -326,14 +309,6 @@ class _PostponingAppointmentsScreenState
               onPressed: () => showNotificationsSheet(context),
               icon: const Icon(
                 Icons.notifications_none_rounded,
-                color: AppColors.white,
-                size: 26,
-              ),
-            ),
-            IconButton(
-              onPressed: () => Navigator.pop(context),
-              icon: const Icon(
-                Icons.arrow_back_rounded,
                 color: AppColors.white,
                 size: 26,
               ),
@@ -360,12 +335,20 @@ class _PostponingAppointmentsScreenState
             color: AppColors.white,
             borderRadius: BorderRadius.circular(14),
             boxShadow: const [
-              BoxShadow(color: Color(0x22000000), blurRadius: 6, offset: Offset(0, 2)),
+              BoxShadow(
+                color: Color(0x22000000),
+                blurRadius: 6,
+                offset: Offset(0, 2),
+              ),
             ],
           ),
           child: Row(
             children: [
-              const Icon(Icons.event_rounded, color: AppColors.dark1Green, size: 20),
+              const Icon(
+                Icons.event_rounded,
+                color: AppColors.dark1Green,
+                size: 20,
+              ),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
@@ -379,7 +362,11 @@ class _PostponingAppointmentsScreenState
                   ),
                 ),
               ),
-              const Icon(Icons.expand_more_rounded, color: AppColors.darkGray, size: 20),
+              const Icon(
+                Icons.expand_more_rounded,
+                color: AppColors.navyBlue,
+                size: 20,
+              ),
             ],
           ),
         ),
@@ -401,7 +388,7 @@ class _PostponingAppointmentsScreenState
           style: const TextStyle(
             fontFamily: 'Tajawal',
             fontSize: 12,
-            color: AppColors.darkGray,
+            color: AppColors.navyBlue,
           ),
         ),
       );
@@ -473,7 +460,7 @@ class _PostponingAppointmentsScreenState
           style: TextStyle(
             fontFamily: 'Tajawal',
             fontSize: 13,
-            color: AppColors.darkGray,
+            color: AppColors.navyBlue,
           ),
         ),
       );
@@ -484,7 +471,11 @@ class _PostponingAppointmentsScreenState
         color: AppColors.white,
         borderRadius: BorderRadius.circular(14),
         boxShadow: const [
-          BoxShadow(color: Color(0x18000000), blurRadius: 2, offset: Offset(0, 1)),
+          BoxShadow(
+            color: Color(0x18000000),
+            blurRadius: 2,
+            offset: Offset(0, 1),
+          ),
         ],
       ),
       child: Column(
@@ -537,7 +528,7 @@ class _PostponingAppointmentsScreenState
               ),
               Expanded(
                 child: Text(
-                  visit.attendeeName ?? visit.patientName,
+                  visit.displayName,
                   textDirection: TextDirection.rtl,
                   textAlign: TextAlign.right,
                   maxLines: 1,
@@ -552,7 +543,7 @@ class _PostponingAppointmentsScreenState
               ),
               const SizedBox(width: 8),
               Text(
-                expected == null ? '—' : _formatExpected(expected),
+                expected == null ? '—' : WallClock.format(expected),
                 style: const TextStyle(
                   fontFamily: 'Tajawal',
                   fontSize: 13,
@@ -589,8 +580,9 @@ class _PostponingAppointmentsScreenState
           () => DatePillGrid(
             options: controller.targetDateOptions,
             selectedIndex: _selectedTargetIndex(),
-            onSelect: (index) =>
-                controller.selectTargetDate(controller.targetDateOptions[index]),
+            onSelect: (index) => controller.selectTargetDate(
+              controller.targetDateOptions[index],
+            ),
           ),
         ),
         const SizedBox(height: 10),
@@ -606,7 +598,11 @@ class _PostponingAppointmentsScreenState
             ),
             child: Row(
               children: [
-                const Icon(Icons.event_rounded, size: 18, color: AppColors.dark1Green),
+                const Icon(
+                  Icons.event_rounded,
+                  size: 18,
+                  color: AppColors.dark1Green,
+                ),
                 const SizedBox(width: 8),
                 const Text(
                   'أو تاريخ آخر',
@@ -647,7 +643,7 @@ class _PostponingAppointmentsScreenState
             style: const TextStyle(
               fontFamily: 'Tajawal',
               fontSize: 12,
-              color: AppColors.darkGray,
+              color: AppColors.navyBlue,
             ),
           );
         }),
@@ -710,8 +706,10 @@ class _PostponingAppointmentsScreenState
             final selected = await showTimePicker(
               context: context,
               initialTime: controller.groupFirstTime.value ?? TimeOfDay.now(),
-              builder: (context, child) =>
-                  Directionality(textDirection: TextDirection.rtl, child: child!),
+              builder: (context, child) => Directionality(
+                textDirection: TextDirection.rtl,
+                child: child!,
+              ),
             );
             if (selected != null) controller.setGroupFirstTime(selected);
           },
@@ -777,7 +775,7 @@ class _PostponingAppointmentsScreenState
                 style: TextStyle(
                   fontFamily: 'Tajawal',
                   fontSize: 12,
-                  color: AppColors.darkGray,
+                  color: AppColors.navyBlue,
                 ),
               ),
             );
@@ -788,9 +786,12 @@ class _PostponingAppointmentsScreenState
             onTap: () async {
               final selected = await showTimePicker(
                 context: context,
-                initialTime: controller.differentDayTime.value ?? TimeOfDay.now(),
-                builder: (context, child) =>
-                    Directionality(textDirection: TextDirection.rtl, child: child!),
+                initialTime:
+                    controller.differentDayTime.value ?? TimeOfDay.now(),
+                builder: (context, child) => Directionality(
+                  textDirection: TextDirection.rtl,
+                  child: child!,
+                ),
               );
               if (selected != null) controller.setDifferentDayTime(selected);
             },
@@ -830,12 +831,20 @@ class _PostponingAppointmentsScreenState
               color: AppColors.white,
               borderRadius: BorderRadius.circular(12),
               boxShadow: const [
-                BoxShadow(color: Color(0x22000000), blurRadius: 6, offset: Offset(0, 2)),
+                BoxShadow(
+                  color: Color(0x22000000),
+                  blurRadius: 6,
+                  offset: Offset(0, 2),
+                ),
               ],
             ),
             child: Row(
               children: [
-                const Icon(Icons.access_time_rounded, size: 18, color: AppColors.dark1Green),
+                const Icon(
+                  Icons.access_time_rounded,
+                  size: 18,
+                  color: AppColors.dark1Green,
+                ),
                 const SizedBox(width: 8),
                 Text(
                   time == null ? 'اختر الوقت' : _formatClock(time, context),
@@ -872,7 +881,7 @@ class _PostponingAppointmentsScreenState
           style: const TextStyle(
             fontFamily: 'Tajawal',
             fontSize: 12,
-            color: AppColors.darkGray,
+            color: AppColors.navyBlue,
           ),
         ),
       );
@@ -907,16 +916,9 @@ class _PostponingAppointmentsScreenState
       child: Obx(() {
         final busy = controller.isSaving.value;
         final blocked = controller.blockerMessage != null;
-        return ElevatedButton(
+        return GradientButton(
           onPressed: (busy || blocked) ? null : _handleSubmit,
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.navyBlue,
-            foregroundColor: AppColors.white,
-            disabledBackgroundColor: AppColors.navyBlue.withValues(alpha: 0.4),
-            elevation: 2,
-            shadowColor: Colors.black26,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-          ),
+          dimWhenDisabled: true,
           child: busy
               ? const SizedBox(
                   width: 22,
@@ -932,6 +934,7 @@ class _PostponingAppointmentsScreenState
                     fontFamily: 'Tajawal',
                     fontSize: 17,
                     fontWeight: FontWeight.w700,
+                    color: AppColors.white,
                   ),
                 ),
         );

@@ -3,7 +3,20 @@ import 'package:get/get.dart';
 
 import '../core/network/api_exception.dart';
 import '../models/day_schedule.dart';
+import '../models/schedule_template.dart';
 import '../services/schedule_template_service.dart';
+
+/// نتيجة فتح/إغلاق/حفظ يوم واحد — تُعرض كتنبيه عابر (SnackBar) على الشاشة،
+/// لا كحالة دائمة (نفس نمط toast/toastError في لوحة الويب).
+class DayActionResult {
+  const DayActionResult({this.errorMessage, this.successMessage, this.cascade});
+
+  final String? errorMessage;
+  final String? successMessage;
+  final ScheduleTemplateCascadeSummary? cascade;
+
+  bool get isSuccess => errorMessage == null;
+}
 
 /// يحمل الجدول الأسبوعي (أيام العمل المفعّلة وفتراتها الزمنية) عبر كل
 /// شاشات التطبيق (permanent — راجع تسجيله في main.dart). كان محليًا داخل
@@ -17,8 +30,6 @@ class WeeklyScheduleController extends GetxController {
 
   final RxBool isLoading = false.obs;
   final RxnString loadError = RxnString();
-  final RxBool isSaving = false.obs;
-  final RxnString saveError = RxnString();
 
   /// كل الأيام معطّلة افتراضيًا عند الوصول لهذه الشاشة أول مرة (الحالة
   /// الابتدائية للجدول الأسبوعي — لا يوجد يوم مفعّل قبل أن يختار المستخدم).
@@ -89,6 +100,12 @@ class WeeklyScheduleController extends GetxController {
       };
 
       for (final day in days) {
+        // حالة كل يوم العابرة (تعديل غير محفوظ، أخطاء حقول) تُصفَّر عند كل
+        // تحميل — القيم التي وصلت للتو من الخادم هي الحقيقة الآن.
+        day.isDirty = false;
+        day.totalPatientsError = null;
+        day.advancePatientsError = null;
+
         final template = templatesByWeekday[day.weekday];
         if (template == null) {
           day.isEnabled = false;
@@ -117,11 +134,6 @@ class WeeklyScheduleController extends GetxController {
     return days.firstWhere((d) => d.weekday == date.weekday).isEnabled;
   }
 
-  void setDayEnabled(int dayIndex, bool value) {
-    days[dayIndex].isEnabled = value;
-    days.refresh();
-  }
-
   void setTime({
     required int dayIndex,
     required bool isFrom,
@@ -132,12 +144,15 @@ class WeeklyScheduleController extends GetxController {
     day.range = isFrom
         ? TimeRange(from: time, to: old.to)
         : TimeRange(from: old.from, to: time);
+    day.isDirty = true;
     days.refresh();
   }
 
   void clearPatientsErrors(int dayIndex) {
     final day = days[dayIndex];
+    day.isDirty = true;
     if (day.totalPatientsError == null && day.advancePatientsError == null) {
+      days.refresh();
       return;
     }
     day.totalPatientsError = null;
@@ -164,92 +179,124 @@ class WeeklyScheduleController extends GetxController {
     return null;
   }
 
-  /// يُستدعى عند الضغط على "حفظ البيانات". يتحقق فقط من الأيام المفعّلة
-  /// (عدد المرضى الكلي/المسبق مطلوبان لكل يوم مفعّل)، ويُعيد true فقط إذا
-  /// كانت كل الأيام المفعّلة صحيحة.
-  bool validate() {
-    var isValid = true;
-    for (final day in days) {
-      if (!day.isEnabled) {
-        day.totalPatientsError = null;
-        day.advancePatientsError = null;
-        continue;
-      }
-      day.totalPatientsError = _requiredPositiveNumber(
-        day.totalPatientsController.text,
-      );
-      day.advancePatientsError = _requiredPositiveNumber(
-        day.advancePatientsController.text,
-      );
-      if (day.totalPatientsError != null || day.advancePatientsError != null) {
-        isValid = false;
+  /// يتحقق من حقول يوم واحد فقط (لا كل الأيام دفعة واحدة — كل يوم يُحفَظ
+  /// بمعزل عن غيره الآن، مطابقةً للوحة الويب).
+  bool _validateDay(DaySchedule day) {
+    day.totalPatientsError = _requiredPositiveNumber(
+      day.totalPatientsController.text,
+    );
+    day.advancePatientsError = _requiredPositiveNumber(
+      day.advancePatientsController.text,
+    );
+
+    // Booking Policy §6: الحجز المسبق سقف أعلى فقط، لا يتجاوز السعة الكلية
+    // أبدًا (الخادم يرفضها بـ`lte:max_patients`). تكرار الشرط هنا محليًا
+    // فقط لعرض رسالة عربية تحت الحقل الصحيح مباشرة بدل رسالة الخادم
+    // الخام بالإنجليزية؛ الخادم يبقى المرجع الفعلي ويعيد التحقق دومًا.
+    if (day.totalPatientsError == null && day.advancePatientsError == null) {
+      final total = int.parse(day.totalPatientsController.text.trim());
+      final advance = int.parse(day.advancePatientsController.text.trim());
+      if (advance > total) {
+        day.advancePatientsError = 'يجب ألا يتجاوز عدد المرضى الكلي ($total)';
       }
     }
+
     days.refresh();
-    return isValid;
+    return day.totalPatientsError == null && day.advancePatientsError == null;
   }
 
-  /// يُستدعى عند "حفظ البيانات": يُحوّل حالة الشاشة إلى عمليات §6.2 الثلاث
-  /// بحسب الفرق بين اليوم على الشاشة وقالبه على الخادم —
-  /// مفعّل بلا قالب → إنشاء، مفعّل بقالب → تعديل، معطَّل بقالب → حذف.
-  /// يُعيد true فقط عند نجاح التحقق المحلي **و** كل نداءات الخادم.
-  ///
-  /// الأيام تُعالَج بالتسلسل لا بالتوازي: تعارض الفترات يُرفَض بـ422 لكل
-  /// يوم على حدة (§6.2)، فالتسلسل يُبقي رسالة الخطأ منسوبة ليومها بوضوح.
-  Future<bool> save() async {
-    if (!validate()) return false;
+  /// قيم يوم جديد يُفتَح للتو — مطابقة حرفيًا لِـ`DEFAULTS` في
+  /// `schedule-templates.js` (لوحة الويب)، فتتفق النتيجة أيًّا كانت الواجهة
+  /// المُستخدَمة.
+  static const _defaultStartTime = '09:00';
+  static const _defaultEndTime = '14:00';
+  static const _defaultMaxPatients = 20;
+  static const _defaultAdvanceQuota = 15;
 
-    isSaving.value = true;
-    saveError.value = null;
+  /// تفعيل يوم مغلق: إنشاء قالبه فورًا بقيم افتراضية، بلا انتظار زر حفظ —
+  /// الموظفة تُعدِّل التفاصيل وتحفظها لاحقًا بزر "حفظ اليوم" إن أرادت قيمًا
+  /// مختلفة (مطابقةً لسلوك مفتاح التفعيل في لوحة الويب).
+  Future<DayActionResult?> openDay(int dayIndex) async {
+    final day = days[dayIndex];
+    final dayOfWeek = _nameByWeekday[day.weekday]!;
 
+    day.isSaving = true;
+    days.refresh();
     try {
-      for (final day in days) {
-        final dayOfWeek = _nameByWeekday[day.weekday];
-        if (dayOfWeek == null) continue;
-
-        if (!day.isEnabled) {
-          final existingId = day.templateId;
-          if (existingId != null) {
-            await _templates.delete(existingId);
-            day.templateId = null;
-          }
-          continue;
-        }
-
-        final maxPatients = int.parse(day.totalPatientsController.text.trim());
-        final advanceQuota = int.parse(
-          day.advancePatientsController.text.trim(),
-        );
-        final startTime = _formatTime(day.range.from);
-        final endTime = _formatTime(day.range.to);
-        final existingId = day.templateId;
-
-        final saved = existingId == null
-            ? await _templates.create(
-                dayOfWeek: dayOfWeek,
-                startTime: startTime,
-                endTime: endTime,
-                maxPatients: maxPatients,
-                advanceBookingQuota: advanceQuota,
-              )
-            : await _templates.update(
-                existingId,
-                dayOfWeek: dayOfWeek,
-                startTime: startTime,
-                endTime: endTime,
-                maxPatients: maxPatients,
-                advanceBookingQuota: advanceQuota,
-              );
-        day.templateId = saved.id;
-      }
-      days.refresh();
-      return true;
+      await _templates.create(
+        dayOfWeek: dayOfWeek,
+        startTime: _defaultStartTime,
+        endTime: _defaultEndTime,
+        maxPatients: _defaultMaxPatients,
+        advanceBookingQuota: _defaultAdvanceQuota,
+      );
+      return const DayActionResult(successMessage: 'تم فتح اليوم للحجز.');
     } on ApiException catch (e) {
-      saveError.value = e.message;
-      days.refresh();
-      return false;
+      return DayActionResult(errorMessage: e.message);
     } finally {
-      isSaving.value = false;
+      day.isSaving = false;
+      // إعادة القراءة من الخادم دومًا (نجاحًا أو فشلًا) تُبقي الحالة
+      // المعروضة مطابقة للحقيقة — مفتاح التفعيل يعود لموضعه تلقائيًا إن
+      // فشل الإنشاء، بلا حاجة لعكسه يدويًا.
+      await load();
+    }
+  }
+
+  /// إغلاق يوم مفعَّل: حذف قالبه (حذف ناعم — الجلسات المولَّدة سابقًا
+  /// وحجوزاتها لا تتأثر، §6.2). تأكيد الإغلاق من الموظفة مسؤولية الشاشة.
+  Future<DayActionResult?> closeDay(int dayIndex) async {
+    final day = days[dayIndex];
+    final existingId = day.templateId;
+    if (existingId == null) return null;
+
+    day.isSaving = true;
+    days.refresh();
+    try {
+      await _templates.delete(existingId);
+      return const DayActionResult(successMessage: 'تم إغلاق اليوم.');
+    } on ApiException catch (e) {
+      return DayActionResult(errorMessage: e.message);
+    } finally {
+      day.isSaving = false;
+      await load();
+    }
+  }
+
+  /// حفظ تعديلات يوم مفعَّل فعليًا (زر "حفظ اليوم" — يبقى معطَّلاً إلى أن
+  /// يتغيّر حقل واحد على الأقل، راجع [DaySchedule.isDirty]). `null` تعني
+  /// فشل تحقق محلي بحت (الأخطاء ظاهرة بالفعل تحت الحقول) فلا داعي لتنبيه
+  /// عابر إضافي.
+  Future<DayActionResult?> saveDay(int dayIndex) async {
+    final day = days[dayIndex];
+    final existingId = day.templateId;
+    if (existingId == null || !_validateDay(day)) return null;
+
+    final dayOfWeek = _nameByWeekday[day.weekday]!;
+    final maxPatients = int.parse(day.totalPatientsController.text.trim());
+    final advanceQuota = int.parse(day.advancePatientsController.text.trim());
+    final startTime = _formatTime(day.range.from);
+    final endTime = _formatTime(day.range.to);
+
+    day.isSaving = true;
+    days.refresh();
+    try {
+      final result = await _templates.update(
+        existingId,
+        dayOfWeek: dayOfWeek,
+        startTime: startTime,
+        endTime: endTime,
+        maxPatients: maxPatients,
+        advanceBookingQuota: advanceQuota,
+      );
+      return DayActionResult(
+        successMessage: 'تم حفظ دوام اليوم.',
+        cascade: result.cascade,
+      );
+    } on ApiException catch (e) {
+      return DayActionResult(errorMessage: e.message);
+    } finally {
+      day.isSaving = false;
+      await load();
     }
   }
 

@@ -65,6 +65,10 @@ class ApiConstants {
   static String sessionVisitsEndpoint(int sessionId) =>
       '$_normalizedBaseUrl/api/v1/staff/sessions/$sessionId/visits';
 
+  /// الأوقات التي يمكن لحجز جديد أخذها الآن (STAFF_API_DOCS §7.9a، v12).
+  static String sessionAvailableSlotsEndpoint(int sessionId) =>
+      '$_normalizedBaseUrl/api/v1/staff/sessions/$sessionId/available-slots';
+
   /// تأجيل موعد واحد أو مجموعة، لنفس اليوم أو ليوم آخر (STAFF_API_DOCS §7.7).
   static String sessionPostponeEndpoint(int sessionId) =>
       '$_normalizedBaseUrl/api/v1/staff/sessions/$sessionId/postpone';
@@ -101,9 +105,13 @@ class ApiConstants {
   static String eventsStreamEndpoint(String ticket) =>
       '$_normalizedBaseUrl/api/v1/staff/events?ticket=$ticket';
 
-  /// إلغاء موعد — يتطلب سببًا نصيًا (§8.2).
+  /// إلغاء موعد — السبب اختياري منذ 2026-10-06 (§8.2).
   static String visitCancelEndpoint(int visitId) =>
       '$_normalizedBaseUrl/api/v1/staff/visits/$visitId/cancel';
+
+  /// تصحيح رقم هاتف/اسم خاطئ على موعد واحد (§8.3).
+  static String visitCorrectIdentityEndpoint(int visitId) =>
+      '$_normalizedBaseUrl/api/v1/staff/visits/$visitId/correct-identity';
 
   /// تسجيل توكن FCM لهذا الجهاز — upsert آمن عند كل إقلاع
   /// (docs/mobile/STAFF_APP_PUSH_NOTIFICATIONS.md §3.4).

@@ -56,7 +56,11 @@ class DatePillGrid extends StatelessWidget {
     );
   }
 
-  Widget _pill({required DateTime date, required bool isSelected, required VoidCallback onTap}) {
+  Widget _pill({
+    required DateTime date,
+    required bool isSelected,
+    required VoidCallback onTap,
+  }) {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
@@ -85,7 +89,7 @@ class DatePillGrid extends StatelessWidget {
               style: TextStyle(
                 fontFamily: 'Tajawal',
                 fontSize: 12,
-                color: isSelected ? AppColors.white : AppColors.darkGray,
+                color: isSelected ? AppColors.white : AppColors.navyBlue,
               ),
             ),
           ],

@@ -8,7 +8,7 @@ import 'package:get/get.dart';
 import '../../controllers/login_controller.dart';
 import '../../core/constants/app_colors.dart';
 import '../../services/push_notification_service.dart';
-import 'home_screen.dart';
+import 'setting1.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -35,15 +35,13 @@ class _LoginScreenState extends State<LoginScreen> {
     // يفشل الدخول لو رفضت الموظفة إذن الإشعارات أو تعذّر التسجيل).
     unawaited(PushNotificationService.instance.registerDevice());
 
-    // نفس وجهة الجلسة المحفوظة في main.dart (HomeScreen) — لا فرق بين
-    // "دخول جديد الآن" و"عودة بجلسة محفوظة سابقًا". التوجيه القديم لشاشة
-    // الإعدادات كان معالج إعداد أول استخدام؛ لعيادة مُفعَّلة فعليًا (لها
-    // جدول وجلسات حقيقية) هذا يقحم شاشة ونداء شبكة إضافيين بين نجاح
-    // الدخول والوصول الفعلي للتطبيق. الإعدادات تبقى متاحة من أيقونتها في
-    // ترويسة الرئيسية كما هي.
+    // دخول صريح عبر النموذج (لا استعادة جلسة محفوظة) → معالج الإعداد
+    // الأولي، وينتهي بالوصول للرئيسية من خطوة "حفظ البيانات" في الجدول
+    // الأسبوعي (setting2.dart). عودة بجلسة محفوظة سابقًا (main.dart) تبقى
+    // تذهب للرئيسية مباشرة بلا فرق — التمييز هنا فقط بين الحالتين.
     Navigator.pushAndRemoveUntil(
       context,
-      MaterialPageRoute(builder: (context) => const HomeScreen()),
+      MaterialPageRoute(builder: (context) => const GeneralSettingsScreen()),
       (route) => false,
     );
   }
@@ -63,14 +61,8 @@ class _LoginScreenState extends State<LoginScreen> {
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              colors: [
-                AppColors.dark2Green,
-                AppColors.green,
-              ],
-              stops: [
-                0.0,
-                0.45,
-              ],
+              colors: [AppColors.dark2Green, AppColors.green],
+              stops: [0.0, 0.45],
             ),
           ),
           child: SafeArea(
@@ -80,25 +72,15 @@ class _LoginScreenState extends State<LoginScreen> {
                 // =========================================================
                 // Header
                 // =========================================================
-
-                SizedBox(
-                  height: size.height * 0.345,
-                  child: _buildHeader(),
-                ),
+                SizedBox(height: size.height * 0.345, child: _buildHeader()),
 
                 // =========================================================
                 // Login Form
                 // =========================================================
-
                 Expanded(
                   child: Container(
                     width: double.infinity,
-                    padding: const EdgeInsets.fromLTRB(
-                      28,
-                      30,
-                      28,
-                      20,
-                    ),
+                    padding: const EdgeInsets.fromLTRB(28, 30, 28, 20),
                     decoration: const BoxDecoration(
                       color: AppColors.lightGreen,
                       borderRadius: BorderRadius.only(
@@ -114,7 +96,6 @@ class _LoginScreenState extends State<LoginScreen> {
                           // =================================================
                           // Phone
                           // =================================================
-
                           _buildFieldLabel('رقم الهاتف'),
 
                           const SizedBox(height: 9),
@@ -151,7 +132,6 @@ class _LoginScreenState extends State<LoginScreen> {
                           // =================================================
                           // Password
                           // =================================================
-
                           _buildFieldLabel('كلمة سر العيادة'),
 
                           const SizedBox(height: 9),
@@ -159,7 +139,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           Obx(
                             () => _buildInputField(
                               controller: controller.passwordController,
-                              keyboardType: TextInputType.number,
+                              keyboardType: TextInputType.visiblePassword,
                               textInputAction: TextInputAction.done,
                               obscureText: controller.obscurePassword.value,
 
@@ -177,14 +157,6 @@ class _LoginScreenState extends State<LoginScreen> {
 
                               onRightIconPressed:
                                   controller.toggleObscurePassword,
-
-                              // TODO(auth-policy): مؤقتًا أرقام فقط للتجربة
-                              // مع الحسابات التجريبية الحالية (راجع
-                              // Validators.testPasswordDigitsOnly). يُستبدل
-                              // بسياسة تعقيد كاملة (حرف+رقم+رمز) لاحقًا.
-                              inputFormatters: [
-                                FilteringTextInputFormatter.digitsOnly,
-                              ],
                               onChanged: controller.onPasswordChanged,
                               errorText: controller.passwordError.value,
                             ),
@@ -195,7 +167,6 @@ class _LoginScreenState extends State<LoginScreen> {
                           // =================================================
                           // Server Error (فشل تسجيل الدخول من الباكند)
                           // =================================================
-
                           Obx(() {
                             final error = controller.serverError.value;
                             if (error == null || error.isEmpty) {
@@ -220,7 +191,6 @@ class _LoginScreenState extends State<LoginScreen> {
                           // =================================================
                           // Login Button
                           // =================================================
-
                           Container(
                             height: 58,
                             decoration: BoxDecoration(
@@ -276,10 +246,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                         mainAxisAlignment:
                                             MainAxisAlignment.center,
                                         children: const [
-                                          Icon(
-                                            Icons.login_rounded,
-                                            size: 21,
-                                          ),
+                                          Icon(Icons.login_rounded, size: 21),
                                           SizedBox(width: 6),
                                           Text(
                                             'دخول',
@@ -299,7 +266,6 @@ class _LoginScreenState extends State<LoginScreen> {
                           // =================================================
                           // Forgot Password
                           // =================================================
-
                           const Text(
                             'هل نسيت كلمة السر؟ تواصل مع الإدارة',
                             textAlign: TextAlign.center,
@@ -341,7 +307,6 @@ class _LoginScreenState extends State<LoginScreen> {
         // Blur = 4
         // Black = 25%
         // =========================================================
-
         SizedBox(
           height: 135,
           child: Center(
@@ -356,10 +321,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   child: Opacity(
                     opacity: 0.25,
                     child: ImageFiltered(
-                      imageFilter: ui.ImageFilter.blur(
-                        sigmaX: 2,
-                        sigmaY: 2,
-                      ),
+                      imageFilter: ui.ImageFilter.blur(sigmaX: 2, sigmaY: 2),
                       child: ColorFiltered(
                         colorFilter: const ColorFilter.mode(
                           Colors.black,
@@ -401,7 +363,6 @@ class _LoginScreenState extends State<LoginScreen> {
         // =========================================================
         // App Title
         // =========================================================
-
         const Text(
           'مدير العيادة الذكي',
           textAlign: TextAlign.center,
@@ -422,10 +383,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Widget _buildFieldLabel(String text) {
     return Padding(
-      padding: const EdgeInsetsDirectional.only(
-        start: 8,
-        end: 4,
-      ),
+      padding: const EdgeInsetsDirectional.only(start: 8, end: 4),
       child: Text(
         text,
         textAlign: TextAlign.right,
@@ -483,7 +441,7 @@ class _LoginScreenState extends State<LoginScreen> {
             textAlign: TextAlign.right,
 
             style: const TextStyle(
-              color: Color(0xFF78909C),
+              color: AppColors.navyBlue,
               fontSize: 16,
               fontWeight: FontWeight.w500,
             ),
@@ -492,7 +450,7 @@ class _LoginScreenState extends State<LoginScreen> {
               border: InputBorder.none,
               hintText: hintText,
               hintStyle: const TextStyle(
-                color: AppColors.darkGray,
+                color: AppColors.navyHint,
                 fontSize: 16,
                 fontWeight: FontWeight.w500,
               ),
@@ -513,7 +471,6 @@ class _LoginScreenState extends State<LoginScreen> {
               // ---------------------------------------------------------------
               // الأيقونة الموجودة في اليمين (تُعرض فقط إذا وُجدت)
               // ---------------------------------------------------------------
-
               suffixIcon: rightIcon == null
                   ? null
                   : GestureDetector(
@@ -539,7 +496,6 @@ class _LoginScreenState extends State<LoginScreen> {
               // ---------------------------------------------------------------
               // الأيقونة الموجودة في اليسار
               // ---------------------------------------------------------------
-
               prefixIcon: leftIcon,
 
               prefixIconConstraints: const BoxConstraints(
@@ -552,11 +508,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
         if (errorText != null && errorText.isNotEmpty)
           Padding(
-            padding: const EdgeInsetsDirectional.only(
-              top: 6,
-              start: 4,
-              end: 8,
-            ),
+            padding: const EdgeInsetsDirectional.only(top: 6, start: 4, end: 8),
             child: Text(
               errorText,
               textAlign: TextAlign.right,

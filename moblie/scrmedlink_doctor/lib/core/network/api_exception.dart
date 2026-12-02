@@ -11,9 +11,14 @@ class ApiException implements Exception {
     this.capacityDetails,
     this.details,
     this.postponement,
+    this.statusCode,
   });
 
   final String message;
+
+  /// حالة HTTP — `null` لفشل الشبكة. تُقرأ حين لا يحمل الردّ مغلّفًا أصلًا
+  /// (خادم أقدم لا يعرف المسار فيردّ بصفحة 404 عامة).
+  final int? statusCode;
 
   /// `errors.code` من المغلّف — للتفرّع البرمجي، لا `message` (قد تتغيّر).
   final String? code;

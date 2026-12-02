@@ -73,10 +73,15 @@ class ToggleSectionCard extends StatelessWidget {
               ],
             ),
           ),
-          if (isBodyVisible) Padding(padding: const EdgeInsets.all(14), child: child),
+          if (isBodyVisible)
+            Padding(padding: const EdgeInsets.all(14), child: child),
           if (errorText != null && errorText!.isNotEmpty)
             Padding(
-              padding: const EdgeInsetsDirectional.only(start: 14, end: 14, bottom: 12),
+              padding: const EdgeInsetsDirectional.only(
+                start: 14,
+                end: 14,
+                bottom: 12,
+              ),
               child: Text(
                 errorText!,
                 textDirection: TextDirection.rtl,

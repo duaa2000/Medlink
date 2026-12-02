@@ -4,10 +4,14 @@ import 'package:get/get.dart';
 import '../../controllers/notifications_controller.dart';
 import '../../controllers/table_appointments_controller.dart';
 import '../../core/constants/app_colors.dart';
+import '../../core/network/api_exception.dart';
 import '../../core/utils/arabic_date.dart';
 import '../../models/queue_visit.dart';
 import '../../services/session_service.dart';
 import '../../widgets/appointment_list_item.dart';
+import '../../widgets/cancel_visit_dialog.dart';
+import '../../widgets/correct_identity_dialog.dart';
+import '../../widgets/gradient_button.dart';
 import 'postponing_appointments.dart';
 import 'setting1.dart';
 
@@ -18,11 +22,14 @@ class TableAppointmentsScreen extends StatefulWidget {
   const TableAppointmentsScreen({super.key});
 
   @override
-  State<TableAppointmentsScreen> createState() => _TableAppointmentsScreenState();
+  State<TableAppointmentsScreen> createState() =>
+      _TableAppointmentsScreenState();
 }
 
 class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
-  final TableAppointmentsController controller = Get.put(TableAppointmentsController());
+  final TableAppointmentsController controller = Get.put(
+    TableAppointmentsController(),
+  );
 
   @override
   void dispose() {
@@ -50,70 +57,57 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
     await controller.load();
   }
 
-  /// الإلغاء يتطلب سببًا نصيًا مطلوبًا على الخادم (§8.2).
-  Future<void> _confirmCancel(QueueVisit visit) async {
-    final reasonController = TextEditingController();
-    final reason = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) {
-        return Directionality(
-          textDirection: TextDirection.rtl,
-          child: StatefulBuilder(
-            builder: (context, setDialogState) {
-              final canSubmit = reasonController.text.trim().isNotEmpty;
-              return AlertDialog(
-                title: const Text('إلغاء الموعد'),
-                content: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text('إلغاء موعد ${visit.patientName} نهائيًا.'),
-                    const SizedBox(height: 14),
-                    TextField(
-                      controller: reasonController,
-                      textDirection: TextDirection.rtl,
-                      maxLength: 255,
-                      onChanged: (_) => setDialogState(() {}),
-                      decoration: const InputDecoration(
-                        labelText: 'سبب الإلغاء (مطلوب)',
-                      ),
-                    ),
-                  ],
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(dialogContext),
-                    child: const Text('تراجع'),
-                  ),
-                  TextButton(
-                    onPressed: canSubmit
-                        ? () => Navigator.pop(
-                            dialogContext,
-                            reasonController.text.trim(),
-                          )
-                        : null,
-                    child: const Text(
-                      'إلغاء الموعد',
-                      style: TextStyle(color: Color(0xFFD32F2F)),
-                    ),
-                  ),
-                ],
-              );
-            },
-          ),
-        );
-      },
-    );
+  /// تصحيح رقم هاتف/اسم أُدخل خطأً (§8.3) — يُبدَّل الصف وحده بعد النجاح.
+  Future<void> _correctIdentity(QueueVisit visit) async {
+    final updated = await showCorrectIdentityDialog(context, visit);
+    if (updated == null || !mounted) return;
+    controller.replaceVisit(updated);
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('تم تصحيح بيانات المريض.')));
+  }
 
-    reasonController.dispose();
+  /// السبب اختياري (§8.2) — `''` إلغاء بلا سبب، `null` تراجع.
+  Future<void> _confirmCancel(QueueVisit visit) async {
+    final reason = await showCancelVisitDialog(context, visit.displayName);
     if (reason == null) return;
 
-    await SessionService().cancelVisit(visit.id, reason);
+    // بلا هذا الالتقاط، أي فشل (شبكة، 422، استجابة غير متوقَّعة، إلخ) يخرج
+    // غير مُعالَج من دالة async ويُسقط الشاشة الحمراء بدل رسالة عربية مفهومة.
+    try {
+      await SessionService().cancelVisit(visit.id, reason: reason);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(e.message)));
+      return;
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('حدث خطأ غير متوقَّع، حاول مرة أخرى.')),
+      );
+      return;
+    }
+
     Get.find<NotificationsController>().addAppointmentCancelledNotification(
-      patientName: visit.patientName,
+      patientName: visit.displayName,
       reason: reason,
     );
-    await controller.load();
+
+    // العودة مباشرة للرئيسية بدل البقاء هنا — هذه الشاشة تُفتَح منها حصرًا،
+    // وهي من تُحدِّث طابورها بنفسها عند العودة (راجع _openTableAppointments).
+    if (!mounted) return;
+
+    // بلا هذا: حقل السبب في الحوار المُغلَق للتو قد يترك تركيزًا (focus)
+    // معلَّقًا لم يُفكَّك بعد، وطيّ الشاشة كاملةً فوقه يُسقط
+    // "'_dependents.isEmpty': is not true" من إطار فلاتر نفسه — شاشة حمراء
+    // لا يلتقطها أي try/catch لأنها تحدث في شجرة الودجت لا في نداء الشبكة.
+    FocusManager.instance.primaryFocus?.unfocus();
+    await Future<void>.delayed(Duration.zero);
+    if (!mounted) return;
+
+    Navigator.of(context).pop();
   }
 
   Future<void> _openDatePicker() async {
@@ -127,7 +121,9 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
         return Directionality(
           textDirection: TextDirection.rtl,
           child: Container(
-            constraints: BoxConstraints(maxHeight: MediaQuery.of(sheetContext).size.height * 0.6),
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(sheetContext).size.height * 0.6,
+            ),
             decoration: const BoxDecoration(
               color: AppColors.white,
               borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -165,14 +161,21 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
                     child: Text(
                       'لا توجد أيام مفعّلة في الجدول الأسبوعي حاليًا.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(fontFamily: 'Tajawal', fontSize: 14, color: AppColors.darkGray),
+                      style: TextStyle(
+                        fontFamily: 'Tajawal',
+                        fontSize: 14,
+                        color: AppColors.navyBlue,
+                      ),
                     ),
                   )
                 else
                   Flexible(
                     child: ListView.builder(
                       shrinkWrap: true,
-                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 8,
+                      ),
                       itemCount: options.length,
                       itemBuilder: (context, index) {
                         final date = options[index];
@@ -215,38 +218,43 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
             children: [
               _buildHeader(),
               Expanded(
-                child: SingleChildScrollView(
-                  physics: const BouncingScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(20, 22, 20, 30),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _buildDateNavigationCard(),
-                      const SizedBox(height: 14),
-                      _buildDateActionsRow(),
-                      const SizedBox(height: 18),
-                      _buildSearchField(),
-                      const SizedBox(height: 12),
-                      _buildStatusFilters(),
-                      const SizedBox(height: 22),
-                      const Align(
-                        alignment: Alignment.centerRight,
-                        child: Text(
-                          'قائمة المواعيد',
-                          textDirection: TextDirection.rtl,
-                          style: TextStyle(
-                            fontFamily: 'Tajawal',
-                            fontSize: 20,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.navyBlue,
+                child: RefreshIndicator(
+                  onRefresh: controller.load,
+                  child: SingleChildScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(
+                      parent: BouncingScrollPhysics(),
+                    ),
+                    padding: const EdgeInsets.fromLTRB(20, 22, 20, 30),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _buildDateNavigationCard(),
+                        const SizedBox(height: 14),
+                        _buildDateActionsRow(),
+                        const SizedBox(height: 18),
+                        _buildSearchField(),
+                        const SizedBox(height: 12),
+                        _buildStatusFilters(),
+                        const SizedBox(height: 22),
+                        const Align(
+                          alignment: Alignment.centerRight,
+                          child: Text(
+                            'قائمة المواعيد',
+                            textDirection: TextDirection.rtl,
+                            style: TextStyle(
+                              fontFamily: 'Tajawal',
+                              fontSize: 20,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.navyBlue,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 11),
-                      _buildAppointmentsList(),
-                      const SizedBox(height: 26),
-                      _buildSaveButton(),
-                    ],
+                        const SizedBox(height: 11),
+                        _buildAppointmentsList(),
+                        const SizedBox(height: 26),
+                        _buildSaveButton(),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -258,8 +266,8 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
   }
 
   // =========================================================================
-  // Header — أيقونة الإعدادات (يسار)، العنوان، سهم الرجوع (يمين، كما في
-  // التصميم: سهم يشير لليمين عند الحافة اليمنى، لا سهم يسار معتاد).
+  // Header — سهم الرجوع (يمين، بجانب العنوان)، العنوان، أيقونة الإعدادات
+  // (يسار) — سهم الرجوع بنفس اتجاه بقية شاشات التطبيق.
   // =========================================================================
 
   Widget _buildHeader() {
@@ -273,7 +281,11 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
           bottomRight: Radius.circular(38),
         ),
         boxShadow: [
-          BoxShadow(color: Color(0x25000000), blurRadius: 5, offset: Offset(0, 2)),
+          BoxShadow(
+            color: Color(0x25000000),
+            blurRadius: 5,
+            offset: Offset(0, 2),
+          ),
         ],
       ),
       child: Padding(
@@ -282,7 +294,11 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
           children: [
             IconButton(
               onPressed: () => Navigator.pop(context),
-              icon: const Icon(Icons.arrow_forward_rounded, color: AppColors.white, size: 26),
+              icon: const Icon(
+                Icons.arrow_back_rounded,
+                color: AppColors.white,
+                size: 26,
+              ),
             ),
             const Expanded(
               child: Text(
@@ -299,7 +315,11 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
             ),
             IconButton(
               onPressed: _openSettings,
-              icon: const Icon(Icons.settings_outlined, color: AppColors.white, size: 26),
+              icon: const Icon(
+                Icons.settings_outlined,
+                color: AppColors.white,
+                size: 26,
+              ),
             ),
           ],
         ),
@@ -320,14 +340,22 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
           color: AppColors.white,
           borderRadius: BorderRadius.circular(16),
           boxShadow: const [
-            BoxShadow(color: Color(0x18000000), blurRadius: 3, offset: Offset(0, 2)),
+            BoxShadow(
+              color: Color(0x18000000),
+              blurRadius: 3,
+              offset: Offset(0, 2),
+            ),
           ],
         ),
         child: Row(
           children: [
             IconButton(
               onPressed: controller.goToNextDay,
-              icon: const Icon(Icons.chevron_right_rounded, color: AppColors.navyBlue, size: 28),
+              icon: const Icon(
+                Icons.chevron_right_rounded,
+                color: AppColors.navyBlue,
+                size: 28,
+              ),
             ),
             Expanded(
               child: Column(
@@ -349,7 +377,7 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
                     style: const TextStyle(
                       fontFamily: 'Tajawal',
                       fontSize: 13,
-                      color: AppColors.darkGray,
+                      color: AppColors.navyBlue,
                     ),
                   ),
                 ],
@@ -358,7 +386,11 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
             if (controller.canGoToPreviousDay)
               IconButton(
                 onPressed: controller.goToPreviousDay,
-                icon: const Icon(Icons.chevron_left_rounded, color: AppColors.navyBlue, size: 28),
+                icon: const Icon(
+                  Icons.chevron_left_rounded,
+                  color: AppColors.navyBlue,
+                  size: 28,
+                ),
               )
             else
               const SizedBox(width: 48),
@@ -390,7 +422,11 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
                 ),
               ),
               SizedBox(width: 6),
-              Icon(Icons.calendar_month_rounded, color: AppColors.dark1Green, size: 18),
+              Icon(
+                Icons.calendar_month_rounded,
+                color: AppColors.dark1Green,
+                size: 18,
+              ),
             ],
           ),
         ),
@@ -420,7 +456,10 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
                   onTap: controller.goToToday,
                   borderRadius: BorderRadius.circular(20),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
                     decoration: BoxDecoration(
                       color: AppColors.lightGray,
                       borderRadius: BorderRadius.circular(20),
@@ -452,7 +491,11 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
         color: AppColors.white,
         borderRadius: BorderRadius.circular(16),
         boxShadow: const [
-          BoxShadow(color: Color(0x14000000), blurRadius: 3, offset: Offset(0, 2)),
+          BoxShadow(
+            color: Color(0x14000000),
+            blurRadius: 3,
+            offset: Offset(0, 2),
+          ),
         ],
       ),
       child: TextField(
@@ -464,9 +507,13 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
           border: InputBorder.none,
           hintText: 'البحث باسم المريض',
           hintTextDirection: TextDirection.rtl,
-          hintStyle: TextStyle(color: AppColors.darkGray, fontSize: 14),
+          hintStyle: TextStyle(color: AppColors.navyHint, fontSize: 14),
           contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          suffixIcon: Icon(Icons.search_rounded, color: AppColors.darkGray, size: 22),
+          suffixIcon: Icon(
+            Icons.search_rounded,
+            color: AppColors.navyBlue,
+            size: 22,
+          ),
         ),
       ),
     );
@@ -583,7 +630,11 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
             'لا توجد مواعيد في هذا اليوم.',
             textDirection: TextDirection.rtl,
             textAlign: TextAlign.center,
-            style: TextStyle(fontFamily: 'Tajawal', fontSize: 13, color: AppColors.darkGray),
+            style: TextStyle(
+              fontFamily: 'Tajawal',
+              fontSize: 13,
+              color: AppColors.navyBlue,
+            ),
           ),
         );
       }
@@ -597,6 +648,7 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
                 visit: visit,
                 onPostpone: () => _openPostponeScreen(visit),
                 onCancel: () => _confirmCancel(visit),
+                onCorrectIdentity: () => _correctIdentity(visit),
               ),
             ),
         ],
@@ -612,18 +664,16 @@ class _TableAppointmentsScreenState extends State<TableAppointmentsScreen> {
     return SizedBox(
       width: double.infinity,
       height: 57,
-      child: ElevatedButton(
+      child: GradientButton(
         onPressed: () => Navigator.pop(context),
-        style: ElevatedButton.styleFrom(
-          backgroundColor: AppColors.navyBlue,
-          foregroundColor: AppColors.white,
-          elevation: 2,
-          shadowColor: Colors.black26,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        ),
         child: const Text(
           'حفظ التغييرات',
-          style: TextStyle(fontFamily: 'Tajawal', fontSize: 17, fontWeight: FontWeight.w700),
+          style: TextStyle(
+            fontFamily: 'Tajawal',
+            fontSize: 17,
+            fontWeight: FontWeight.w700,
+            color: AppColors.white,
+          ),
         ),
       ),
     );

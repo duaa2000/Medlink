@@ -108,13 +108,21 @@ class NotificationsController extends GetxController {
     required String dateLabel,
     required String dayLabel,
   }) {
-    addCustom('تمت إضافة المريض $patientName، بتاريخ $dateLabel، يوم $dayLabel.');
+    addCustom(
+      'تمت إضافة المريض $patientName، بتاريخ $dateLabel، يوم $dayLabel.',
+    );
   }
 
+  /// السبب اختياري (§8.2) — يُذكر فقط إن كُتب.
   void addAppointmentCancelledNotification({
     required String patientName,
-    required String reason,
+    String? reason,
   }) {
-    addCustom('تم إلغاء موعد $patientName. السبب: $reason');
+    final trimmed = reason?.trim() ?? '';
+    addCustom(
+      trimmed.isEmpty
+          ? 'تم إلغاء موعد $patientName.'
+          : 'تم إلغاء موعد $patientName. السبب: $trimmed',
+    );
   }
 }

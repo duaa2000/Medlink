@@ -4,6 +4,9 @@ import 'package:flutter/material.dart' show TimeOfDay;
 import 'package:get/get.dart';
 
 import '../core/network/api_exception.dart';
+import '../core/utils/wall_clock.dart';
+import '../models/booking_confirmations.dart';
+import '../models/booking_prompt.dart';
 import '../models/clinic_session.dart';
 import '../models/queue_visit.dart';
 import '../services/session_service.dart';
@@ -21,10 +24,11 @@ class PostponePreviewItem {
 
   factory PostponePreviewItem.fromJson(Map<String, dynamic> json) {
     final expected = json['expected_time'] as Map<String, dynamic>?;
+    // ساعة العيادة حرفيًا لا تحويل UTC — وإلا ظهرت المعاينة بفارق 3 ساعات.
     return PostponePreviewItem(
       queueNumber: json['queue_number'] as int?,
-      from: DateTime.tryParse(expected?['from'] as String? ?? ''),
-      to: DateTime.tryParse(expected?['to'] as String? ?? ''),
+      from: WallClock.parse(expected?['from'] as String?),
+      to: WallClock.parse(expected?['to'] as String?),
     );
   }
 
@@ -54,19 +58,16 @@ class PostponePreview {
   final List<PostponePreviewItem> items;
 }
 
-enum PostponeOutcome { done, needsConfirm, needsCapacityConfirm, failed }
+/// `needsConfirm`: معاينة التأجيل الإلزامية (§7.7). `needsBookingConfirm`:
+/// تأكيد سعة أو وقت مختلف عن المطلوب أو حصة المسبق ([PostponeResult.prompt]).
+enum PostponeOutcome { done, needsConfirm, needsBookingConfirm, failed }
 
 class PostponeResult {
-  const PostponeResult(
-    this.outcome, {
-    this.preview,
-    this.capacity,
-    this.message,
-  });
+  const PostponeResult(this.outcome, {this.preview, this.prompt, this.message});
 
   final PostponeOutcome outcome;
   final PostponePreview? preview;
-  final Map<String, dynamic>? capacity;
+  final BookingPrompt? prompt;
   final String? message;
 }
 
@@ -84,7 +85,8 @@ class PostponeResult {
 /// لها في from_time/to_time (نطاق واحد لا يعبر عن فجوة).
 ///
 /// قيد آخر من العقد: التأجيل لا يحرك موضع الموعد؛ يلغى في مكانه محتفظا
-/// بمفتاحه ورقمه، ويُنشأ موعد جديد بالوقت الجديد برقم دور جديد دائما.
+/// بمفتاحه (ويفقد رقمه، Spec v8) فيبقى مكانه محجوزًا، ويُنشأ موعد جديد
+/// بالوقت الجديد برقم دور جديد دائما.
 class PostponingAppointmentController extends GetxController {
   PostponingAppointmentController({
     required this.initialSourceDate,
@@ -337,9 +339,11 @@ class PostponingAppointmentController extends GetxController {
       '${time.hour.toString().padLeft(2, '0')}:'
       '${time.minute.toString().padLeft(2, '0')}';
 
+  /// [confirm] و[confirmations] تتراكم عبر حوارات التبادل الواحد: كل
+  /// موافقة تُضاف لما سبقها في المحاولة التالية (§7.7).
   Future<PostponeResult> save({
     bool confirm = false,
-    bool confirmOverCapacity = false,
+    BookingConfirmations confirmations = const BookingConfirmations(),
   }) async {
     final blocker = blockerMessage;
     if (!confirm && blocker != null) {
@@ -377,31 +381,35 @@ class PostponingAppointmentController extends GetxController {
         targetTime: _resolvedTargetTime(grouped),
         shiftMinutes: (isSameDay && grouped) ? groupShiftMinutes : null,
         confirm: confirm,
-        confirmOverCapacity: confirmOverCapacity,
+        confirmations: confirmations,
       );
 
       _recordNotification(run);
       return const PostponeResult(PostponeOutcome.done);
     } on ApiException catch (e) {
+      final prompt = BookingPrompt.fromException(e, confirmations);
+      if (prompt != null) {
+        return PostponeResult(
+          PostponeOutcome.needsBookingConfirm,
+          prompt: prompt,
+        );
+      }
+
       switch (e.code) {
-        case 'POSTPONE_CONFIRMATION_REQUIRED':
+        // بعد إرسال `confirm` لا يُعاد عرض المعاينة — حلقة لا تنتهي.
+        case 'POSTPONE_CONFIRMATION_REQUIRED' when !confirm:
           final raw = e.postponement;
           return PostponeResult(
             PostponeOutcome.needsConfirm,
             preview: raw == null ? null : PostponePreview.fromJson(raw),
           );
-        case 'OVER_CAPACITY_CONFIRMATION_REQUIRED':
-          return PostponeResult(
-            PostponeOutcome.needsCapacityConfirm,
-            capacity: e.capacityDetails,
-          );
         case 'POSTPONE_WOULD_MOVE_EARLIER':
-          final publishedAt =
-              e.details?['published_expected_time'] as String?;
-          final parsed = publishedAt == null
-              ? null
-              : DateTime.tryParse(publishedAt);
-          final label = parsed == null ? '' : ' الساعة ${_clockOf(parsed)}';
+          final parsed = WallClock.parse(
+            e.details?['published_expected_time'] as String?,
+          );
+          final label = parsed == null
+              ? ''
+              : ' الساعة ${WallClock.format(parsed)}';
           saveError.value =
               'هذا المريض موعود له بالفعل$label. اختر وقتًا لاحقًا لهذا الموعد.';
           return PostponeResult(
@@ -442,7 +450,7 @@ class PostponingAppointmentController extends GetxController {
     notifications.addCustom(
       count > 1
           ? 'تم تأجيل $count مواعيد إلى $dayLabel.'
-          : 'تم تأجيل موعد ${run.first.patientName} إلى $dayLabel.',
+          : 'تم تأجيل موعد ${run.first.displayName} إلى $dayLabel.',
     );
   }
 
@@ -461,4 +469,9 @@ class PostponingAppointmentController extends GetxController {
     _buildTargetDateOptions();
     await _loadSource();
   }
+
+  /// إعادة تحميل يدوية (زر التحديث في الترويسة) — نفس تسلسل الإقلاع تمامًا.
+  /// اسمها `reload` لا `refresh`: الأخيرة عضو موروث من GetxController بدلالة
+  /// مختلفة تمامًا (إعادة رسم GetBuilder)، فتسميتها بنفس الاسم تُضلِّل.
+  Future<void> reload() => _initialize();
 }

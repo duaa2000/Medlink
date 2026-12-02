@@ -1,3 +1,5 @@
+import '../core/utils/wall_clock.dart';
+
 /// أرقام سعة الجلسة (STAFF_API_DOCS.md §7.1/§7.2) — كلها للعرض فقط، لا
 /// حساب محليًا لأي قرار قبول/رفض (الخادم هو المرجع الوحيد للسعة).
 class SessionCapacity {
@@ -64,12 +66,9 @@ class ClinicSession {
       isStarted: json['is_started'] as bool? ?? false,
       canStart: json['can_start'] as bool? ?? false,
       delayMinutes: json['delay_minutes'] as int? ?? 0,
-      plannedStartAt: DateTime.tryParse(
-        json['planned_start_at'] as String? ?? '',
-      ),
-      actualStartedAt: DateTime.tryParse(
-        json['actual_started_at'] as String? ?? '',
-      ),
+      // تُعرض كساعة على الرئيسية — قراءة حرفية لا تحويل UTC (راجع WallClock).
+      plannedStartAt: WallClock.parse(json['planned_start_at'] as String?),
+      actualStartedAt: WallClock.parse(json['actual_started_at'] as String?),
       capacity: SessionCapacity.fromJson(
         json['capacity'] as Map<String, dynamic>,
       ),
@@ -108,4 +107,8 @@ class ClinicSession {
   bool get isPaused => status == 'paused';
 
   bool get isOpen => status == 'open';
+
+  /// تحكّم الاستقبال (إيقاف/استئناف) يظهر فقط لجلسة بدأت فعلًا وما زالت
+  /// مفتوحة أو متوقفة — قبل البدء لا شيء يُوقَف، واليوم المنتهي لا يُستأنف (§7.4).
+  bool get canControlIntake => isStarted && (isOpen || isPaused);
 }
